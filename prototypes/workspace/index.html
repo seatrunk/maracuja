@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Maracujá · Engenharia</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.mjs"></script>
+</head>
+<body>
+  <header>
+    <strong class="brand">
+      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
+        <circle cx="15" cy="15" r="14" fill="#f5cd46"/>
+        <circle cx="15" cy="15" r="7" stroke="#18171c" stroke-width="5" stroke-dasharray="3 2.5" fill="none"/>
+        <circle cx="15" cy="15" r="2" fill="#18171c"/>
+      </svg>maracujá
+    </strong>
+    <span class="breadcrumb">/ &nbsp; Produto</span>
+    <span class="spacer"></span>
+    <span class="demo">Simulação local</span>
+    <span class="avatar">RP</span>
+  </header>
+  <main>
+    <aside>
+      <h2><span>#</span> engenharia</h2>
+      <div id="messages" aria-live="polite"></div>
+      <form id="send">
+        <textarea name="text" maxlength="300" aria-label="Mensagem" placeholder="Mensagem para #engenharia" required></textarea>
+        <footer><small>Enter para enviar</small><button class="primary" aria-label="Enviar">↑</button></footer>
+      </form>
+    </aside>
+    <section class="project">
+      <p class="eyebrow">MARACUJÁ CORE</p>
+      <div class="bar"><h1>Quadro da equipe</h1><span class="spacer"></span><button id="new" class="primary">＋ Nova tarefa</button></div>
+      <div class="bar filters">
+        <button id="all" aria-pressed="true">Todas</button>
+        <button id="pending" aria-pressed="false">Aguardando revisão</button>
+        <span class="spacer"></span><small id="summary" aria-live="polite"></small>
+      </div>
+      <div id="board"></div>
+    </section>
+  </main>
+  <dialog aria-labelledby="title">
+    <div class="bar"><strong id="tag"></strong><span class="spacer"></span><button aria-label="Fechar" id="close">✕</button></div>
+    <h2 id="title"></h2>
+    <div id="detail"></div>
+  </dialog>
+</body>
+</html>
