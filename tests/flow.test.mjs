@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { fromMessage, advance } from '../prototypes/workspace/flow.mjs'
+import { fromMessage, advance } from '../web/flow.mjs'
 
 const message = { id: 'm1', text: '  Revisar o fluxo de convite  ' }
 const task = fromMessage(message, [])

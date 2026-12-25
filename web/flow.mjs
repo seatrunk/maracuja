@@ -6,18 +6,17 @@ export const columns = {
 }
 
 const transitions = {
-  queued:  { start: ['human', 'running'] },
+  queued:  { complete: ['human', 'done'], start: ['human', 'running'] },
   running: { submit: ['agent', 'review'] },
   review:  { approve: ['human', 'done'], revise: ['human', 'queued'] },
 }
 
-// Pure demonstration model. In production, the server derives actor and membership.
 export function fromMessage(message, tasks) {
   const title = message.text.trim()
   if (!title || !message.id) throw new Error('Mensagem inválida')
   if (tasks.some(t => t.source === message.id)) throw new Error('Mensagem já vinculada')
   return {
-    id: 'MAR-' + (1 + Math.max(0, ...tasks.map(t => Number(t.id.slice(4))))),
+    id: 'MAR-' + (1 + tasks.reduce((max, t) => Math.max(max, Number(t.id.slice(4))), 0)),
     source: message.id, title, status: 'queued', attempt: 0, history: [],
   }
 }

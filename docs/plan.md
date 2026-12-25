@@ -1,19 +1,20 @@
-# Da conversa à entrega
+# Arquitetura local e evolução
 
-## Primeiro corte
+## Versão 0.1
 
-Cada mensagem pode originar uma tarefa. A tarefa tem uma origem estável e várias tentativas. A aprovação encerra a tarefa. Pedir ajustes registra o motivo e devolve a tarefa à fila com o histórico intacto.
+- A interface em `web/` usa módulos JavaScript nativos. O servidor entrega apenas quatro arquivos estáticos de uma lista explícita.
+- `server.mjs` escuta no endereço de loopback. Cada aba recebe um estado inicial pelo fluxo de eventos HTTP em `GET /api/events`. O cliente ignora estados de revisão anterior. A reconexão reenvia o estado atual. `GET /api/state` fornece a mesma visão sob demanda.
+- `POST /api/commands` recebe mensagens, cria tarefas e registra ações. O cliente envia a versão do histórico para alterar uma tarefa. O servidor responde com 409 se a versão mudou.
+- `backend/store.mjs` usa transações SQLite para salvar cada mudança com a revisão do espaço. O vínculo único com a mensagem impede cartões duplicados. A aprovação se aplica à proposta mais recente.
+- `backend/atlas.mjs` gera planos e resumos por regras. Após reiniciar, o servidor procura tarefas em execução e retoma a tentativa sem criar outra. Apenas o próprio servidor pode registrar uma entrega de Atlas.
 
-O protótipo em JavaScript puro permite experimentar o fluxo sem instalar dependências da aplicação. Ele é descartável. Os cenários de teste documentam o comportamento esperado.
+## Próximas decisões
 
-## Próximas entregas propostas
+1. Antes de expor a aplicação em rede, implementar autenticação, isolamento por workspace e permissões verificadas no servidor. Separar aceitação do plano e conclusão da implementação ao introduzir execução real.
+2. Substituir o envio do histórico completo por paginação, eventos incrementais e recuperação por cursor. Medir o custo com conversas longas antes de trocar a stack. Avaliar React, TypeScript e Vite para a interface e Go com PostgreSQL para uso compartilhado.
+3. Tornar a execução independente do processo HTTP. Incluir limites de tempo, cancelamento, auditoria e autorização de cada ferramenta.
+4. Integrar GitHub por MCP inicialmente em leitura e validar quais APIs de OpenBot e GrokBot serão usadas. Manter segredos fora do navegador.
 
-1. Criar o aplicativo React com TypeScript e Vite, com navegação por teclado e versão responsiva. Medir o tamanho inicial comprimido e investigar se ultrapassar 150 KB.
-2. Adicionar API Go e PostgreSQL com autenticação, papéis e isolamento por workspace. Testar acesso cruzado, criação concorrente e aprovação por identidade sem permissão.
-3. Persistir mensagens e tarefas. Usar chave única por workspace e mensagem de origem. Validar a reconexão de dois clientes e deduplicar eventos.
-4. Executar tentativas em worker com cancelamento, limite de tempo e registro de eventos. Exigir autorização no servidor e associar cada decisão à tentativa e versão do artefato revisado.
-5. Conectar GitHub via MCP com leitura limitada ao repositório escolhido. Validar as APIs de OpenBot e GrokBot antes de implementar adaptadores.
+## Para contribuir
 
-## Trabalho em paralelo
-
-O responsável pela integração define exemplos de entrada, saída e erro antes de distribuir a tarefa. Uma frente cuida da interface, outra da API e persistência e uma terceira dos testes de aceitação. Alterações de contrato voltam para o integrador. Cada PR descreve como reproduzir o fluxo, resultados dos testes e limitações. A revisão humana antecede o merge.
+Use uma branch por entrega. Rode `npm test` e confira o fluxo com duas abas antes do merge. Ao mudar a interface, verifique as larguras de 390, 820 e 1440 px. Registre no PR as limitações de teste e as mudanças no banco. Preserve os bancos existentes e nunca inclua dados locais em commits.
