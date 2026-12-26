@@ -1,6 +1,31 @@
-# GitHub no Maracujá 1.1
+# GitHub no Maracujá 1.2
 
-## Primeiro repositório pelo navegador
+A página **GitHub** é exclusiva do administrador. A instalação pode usar um app compartilhado para várias contas, apps privados por proprietário ou tokens granulares. Atualizar o Maracujá mantém as conexões anteriores e não cadastra nada no GitHub.
+
+## Piloto com um GitHub App compartilhado
+
+### Cadastro pelo operador
+
+1. Confira o endereço público HTTPS do servidor. O GitHub exibirá esse endereço na página do app e usará a raiz com barra final para os retornos. No piloto o endereço é `https://maracuja.margalho.xyz/`.
+2. Abra **GitHub → Configurar app compartilhado**. Informe o usuário ou a organização que será dono do cadastro. Marque a opção de organização somente se for o caso. Use uma conta que possa registrar o aplicativo.
+3. A configuração inicial pede leitura de código, issues, pull requests e Actions. Se o serviço for executar alterações aprovadas, solicite escrita em código, issues e pull requests. Essa escolha vale para todas as instalações do app. O webhook do aplicativo fica inativo.
+4. Confira o endereço, confirme a visibilidade pública do app e clique em **Revisar no GitHub**. Confira o nome sugerido, `Maracuja`. Se estiver indisponível, edite-o no GitHub. Só confirme se o proprietário e as permissões estiverem corretos. Volte na mesma aba.
+5. O cadastro fica vinculado a este servidor. O administrador verá o nome e o proprietário no painel de todos os projetos. O GitHub permite que outras contas instalem um app público. A visibilidade dos repositórios, a entrada de pessoas no Maracujá e os acessos de bots continuam independentes.
+
+A instalação compartilhada permite **um cadastro por banco de dados**. Não há substituição pela interface. Se o domínio mudar, atualize a página e os retornos do aplicativo no GitHub antes de mudar a origem do servidor. Preserve o banco e a chave de integrações. A instalação de outro servidor self-hosted não usa o cadastro deste servidor.
+
+### Conectar um repositório ao projeto
+
+1. Selecione o projeto e clique em **GitHub → Conectar repositório**. No primeiro acesso, abra **Instalar ou ajustar acesso**. No GitHub, escolha a conta ou organização e libere só os repositórios desejados. Aguarde a aprovação da organização, se necessária.
+2. Volte ao Maracujá e clique em **Autorizar e escolher repositório**. Autorize com uma conta que também tenha acesso aos repositórios. O navegador volta ao projeto original.
+3. Escolha a conta, se houver várias, e clique no repositório. A lista usa os [acessos concedidos ao aplicativo e à pessoa](https://docs.github.com/en/rest/apps/installations). Se o repositório não aparecer, ajuste a instalação e atualize a lista.
+4. O servidor confere novamente a seleção com o GitHub e testa a leitura de pull requests pelo MCP antes de salvar. Repita a autorização para conectar outro repositório. Cada bot começa sem acesso. Para liberar um bot específico, abra **Configurar** no repositório.
+
+A seleção temporária dura dez minutos, pertence à sessão e ao projeto e é consumida ao concluir uma conexão. O navegador recebe uma referência temporária. O servidor usa a API de instalações do GitHub para listar contas e repositórios, e o MCP para consultar e operar o repositório. O fluxo compartilhado usa OAuth com PKCE e as permissões do GitHub App, sem solicitar o escopo geral `repo`.
+
+## Self-hosting com app privado
+
+Se já houver um app compartilhado, selecione **Usar app privado ou token** no diálogo de conexão para acessar as alternativas.
 
 1. Entre como administrador, selecione o projeto e abra **GitHub → Conectar repositório**. Informe o proprietário e o repositório, por exemplo `seatrunk/maracuja`.
 2. Se for uma organização, marque **O repositório pertence a uma organização**. Para uma conta pessoal, entre no GitHub como o dono da conta e deixe essa opção desmarcada. Comece com leitura de código, issues, pull requests e Actions. Se precisar executar alterações aprovadas, solicite também escrita ao cadastrar o aplicativo.

@@ -3,6 +3,7 @@ use rusqlite::{OptionalExtension, params};
 mod connect;
 mod hooks;
 mod protocol;
+mod shared;
 mod vault;
 pub use hooks::hook;
 pub use protocol::query;
@@ -23,6 +24,8 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     CREATE TABLE IF NOT EXISTS linked_cards(repo INTEGER REFERENCES repos(id) ON DELETE CASCADE,kind TEXT,number INTEGER,task TEXT REFERENCES tasks(id),PRIMARY KEY(repo,kind,number));
     CREATE TABLE IF NOT EXISTS deliveries(repo INTEGER REFERENCES repos(id) ON DELETE CASCADE,digest BLOB,PRIMARY KEY(repo,digest));
     CREATE TABLE IF NOT EXISTS github_apps(account TEXT PRIMARY KEY COLLATE NOCASE,slug TEXT NOT NULL,client TEXT NOT NULL,secret BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS github_shared(id INTEGER PRIMARY KEY CHECK(id=1),account TEXT NOT NULL,slug TEXT NOT NULL,client TEXT NOT NULL,secret BLOB NOT NULL);
+    CREATE TEMP TABLE IF NOT EXISTS github_choices(session BLOB PRIMARY KEY,pid INTEGER NOT NULL,ticket BLOB NOT NULL,credential BLOB NOT NULL,expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS oauth(state BLOB PRIMARY KEY, session BLOB NOT NULL,pid INTEGER,repo TEXT,verifier TEXT,expires INTEGER);
     CREATE TRIGGER IF NOT EXISTS revoke_git AFTER UPDATE OF token ON bots WHEN NEW.token IS NULL BEGIN
       DELETE FROM grants WHERE handle=NEW.handle;
@@ -51,7 +54,10 @@ pub fn summary(db: &Connection, u: &auth::User) -> Result<Value> {
             Ok(json!({"account":r.get::<_,String>(0)?,"slug":r.get::<_,String>(1)?}))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(json!({"apps":apps,"repos":rows,"grants":grants,"queue":queue,"oauth":oauth_ready()}))
+    let shared = shared::summary(db)?;
+    Ok(
+        json!({"shared":shared,"apps":apps,"repos":rows,"grants":grants,"queue":queue,"oauth":oauth_ready()}),
+    )
 }
 struct Repo {
     id: i64,
@@ -102,8 +108,13 @@ pub async fn api(
     let pid = u.pid;
     let action = text(&v, "action");
     let id = v["id"].as_i64().unwrap_or_default();
+    let notify = !matches!(
+        action,
+        "setup_shared" | "authorize_shared" | "browse" | "setup" | "oauth"
+    );
     let out = match action {
-        "connect" | "oauth" | "setup" | "callback" => connect::start(&app, u, &h, v).await?,
+        "connect" | "oauth" | "setup" | "setup_shared" | "authorize_shared" | "browse"
+        | "select" | "callback" => connect::start(&app, u, &h, v).await?,
         "query" | "request" | "import" => {
             let repo = app.sql(move |db| Repo::get(db, pid, id)).await?;
             run(&app, repo, u.name, None, v).await?
@@ -114,7 +125,7 @@ pub async fn api(
             app.sql(move |db| configure(db, &vault, u, id, v)).await?
         }
     };
-    if out.get("items").is_none() {
+    if out.get("items").is_none() && notify {
         app.notify(pid)
     }
     Ok(Json(out))

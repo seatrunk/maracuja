@@ -39,7 +39,7 @@ fn callback_url(app: &App) -> String {
             .unwrap_or_else(|| format!("http://127.0.0.1:{}", app.site.port))
     )
 }
-fn registration(repo: &str, org: bool, write: bool, url: &str, state: &str) -> Result<Value> {
+fn registration(repo: &str, org: bool, write: bool, url: &str, state: &str, shared: bool) -> Value {
     let account = owner(repo);
     let target = if org {
         format!("organizations/{account}/settings/apps/new")
@@ -50,16 +50,31 @@ fn registration(repo: &str, org: bool, write: bool, url: &str, state: &str) -> R
     // repository webhooks are configured separately after authorization.
     let hook_url = format!("{url}hooks/github/app");
     let mode = if write { "write" } else { "read" };
-    Ok(
-        json!({"url":format!("https://github.com/{target}?state={state}"),
-        "manifest":{"name":format!("Maracuja-{}",&auth::random()[..10]),"url":url,"redirect_url":url,
-        "callback_urls":[url],"public":false,"hook_attributes":{"url":hook_url,"active":false},
+    let name = if shared {
+        "Maracuja".to_owned()
+    } else {
+        format!("Maracuja-{}", &auth::random()[..10])
+    };
+    let description = if shared {
+        "Conecte os repositórios selecionados aos seus projetos no Maracujá."
+    } else {
+        "Conexão privada do Maracujá ao GitHub MCP."
+    };
+    json!({"url":format!("https://github.com/{target}?state={state}"),
+        "manifest":{"name":name,"url":url,"redirect_url":url,
+        "callback_urls":[url],"public":shared,"hook_attributes":{"url":hook_url,"active":false},
         "default_permissions":{"contents":mode,"issues":mode,"pull_requests":mode,"actions":"read"},
-        "description":"Conexão privada do Maracujá ao GitHub MCP."}}),
-    )
+        "description":description}})
 }
 async fn begin(app: &App, pid: i64, session: Vec<u8>, repo: String, v: &Value) -> Result<Value> {
-    let setup = v["action"] == "setup";
+    let shared = matches!(text(v, "action"), "setup_shared" | "authorize_shared");
+    let setup = matches!(text(v, "action"), "setup" | "setup_shared");
+    if shared && setup && v["confirmPublic"] != true {
+        return Err(Error(
+            400,
+            "Confirme que outras contas poderão instalar o aplicativo.",
+        ));
+    }
     let state = auth::random();
     let verifier = auth::random();
     let challenge = URL_SAFE_NO_PAD.encode(auth::digest(&verifier));
@@ -72,7 +87,8 @@ async fn begin(app: &App, pid: i64, session: Vec<u8>, repo: String, v: &Value) -
             v["write"] == true,
             &url,
             &state,
-        )?)
+            shared,
+        ))
     } else {
         None
     };
@@ -80,7 +96,15 @@ async fn begin(app: &App, pid: i64, session: Vec<u8>, repo: String, v: &Value) -
     let client_id = app
         .sql(move |db| {
             let tx = db.transaction()?;
-            let (id, binding) = if setup {
+            let (id, binding) = if setup && shared {
+                if shared::summary(&tx)?.is_some() {
+                    return Err(Error(
+                        409,
+                        "Já existe um aplicativo compartilhado nesta instalação.",
+                    ));
+                }
+                (String::new(), "public-manifest".to_owned())
+            } else if setup {
                 if oauth_ready()
                     || tx.query_row(
                         "SELECT EXISTS(SELECT 1 FROM github_apps WHERE account=?)",
@@ -92,9 +116,17 @@ async fn begin(app: &App, pid: i64, session: Vec<u8>, repo: String, v: &Value) -
                 }
                 (String::new(), "manifest".to_owned())
             } else {
-                let (id, _) = client(&tx, &vault, &repo)?;
+                let (id, _) = if shared {
+                    shared::client(&tx, &vault)?
+                } else {
+                    client(&tx, &vault, &repo)?
+                };
                 (id.clone(), format!("{id}:{verifier}"))
             };
+            tx.execute(
+                "DELETE FROM github_choices WHERE expires<=unixepoch() OR session=?",
+                [&session],
+            )?;
             tx.execute(
                 "DELETE FROM oauth WHERE expires<=unixepoch() OR session=?",
                 [&session],
@@ -118,7 +150,7 @@ async fn begin(app: &App, pid: i64, session: Vec<u8>, repo: String, v: &Value) -
         .append_pair("state", &state)
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256");
-    if oauth_ready() {
+    if !shared && oauth_ready() {
         auth_url.query_pairs_mut().append_pair("scope", "repo");
     }
     Ok(json!({"url":auth_url.as_str()}))
@@ -129,12 +161,13 @@ fn save_app(
     u: &auth::User,
     repo: &str,
     response: &Value,
+    shared: bool,
 ) -> Result<Value> {
     let account = owner(repo);
     if !text(&response["owner"], "login").eq_ignore_ascii_case(&account) {
         return Err(Error(
             409,
-            "O proprietário do aplicativo deve ser o mesmo do repositório. Confira se escolheu conta pessoal ou organização.",
+            "O proprietário do aplicativo é diferente da conta informada. Confira se escolheu conta pessoal ou organização.",
         ));
     }
     let slug = text(response, "slug");
@@ -143,11 +176,16 @@ fn save_app(
     if !agents::valid_id(slug)
         || !agents::valid_id(id)
         || secret.is_empty()
-        || response["public"] == true
+        || response["public"]
+            .as_bool()
+            .is_some_and(|public| public != shared)
     {
         return Err(BAD);
     }
     // Only the OAuth secret is needed. Never persist the private key or webhook secret.
+    if shared {
+        return shared::save(db, vault, u, &account, slug, id, secret);
+    }
     let encrypted = vault.seal(&format!("app:{account}:{id}"), secret)?;
     let tx = db.transaction()?;
     if tx.execute(
@@ -207,7 +245,11 @@ impl Repo {
         let (latest, (client, secret)) = app
             .sql(move |db| {
                 let r = Repo::get(db, pid, id)?;
-                let auth = client(db, &vault, &r.name)?;
+                let auth = if shared::is_client(db, text(&current, "client"))? {
+                    shared::client(db, &vault)?
+                } else {
+                    client(db, &vault, &r.name)?
+                };
                 Ok((r, auth))
             })
             .await?;
@@ -245,7 +287,18 @@ pub(super) async fn start(app: &App, u: auth::User, h: &HeaderMap, v: Value) -> 
     let pid = u.pid;
     let mut name = text(&v, "repo").to_owned();
     let action = text(&v, "action");
-    if action != "callback" && !protocol::repo_name(&name) {
+    if action == "setup_shared" {
+        name = text(&v, "owner").to_owned();
+        if !protocol::repo_name(&format!("{name}/app")) {
+            return Err(Error(
+                400,
+                "Informe o usuário ou organização que será dono do aplicativo.",
+            ));
+        }
+    } else if action == "authorize_shared" {
+        // Empty repository is reserved for the shared-app picker in the OAuth binding.
+        name.clear();
+    } else if !matches!(action, "callback" | "browse") && !protocol::repo_name(&name) {
         return Err(Error(
             400,
             "Confira o nome. Use proprietário/repositório, por exemplo seatrunk/maracuja.",
@@ -256,10 +309,28 @@ pub(super) async fn start(app: &App, u: auth::User, h: &HeaderMap, v: Value) -> 
         .try_acquire()
         .map_err(|_| Error(429, "Aguarde as consultas em andamento."))?;
     let session = auth::cookie(h);
-    if matches!(action, "setup" | "oauth") {
+    if matches!(
+        action,
+        "setup" | "oauth" | "setup_shared" | "authorize_shared"
+    ) {
         return begin(app, pid, session, name, &v).await;
     }
-    let (token, stored) = if action == "callback" {
+    let mut choice = None;
+    let (token, stored) = if matches!(action, "browse" | "select") {
+        let picker = shared::load(app, pid, session.clone(), text(&v, "ticket")).await?;
+        let page = shared::browse(app, &picker.token, &v).await?;
+        if action == "browse" {
+            return Ok(page);
+        }
+        if !page["repositories"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|r| r["name"] == name))
+        {
+            return Err(DENIED);
+        }
+        choice = Some((session, picker.digest));
+        (picker.token, picker.stored)
+    } else if action == "callback" {
         let state = auth::digest(text(&v, "state"));
         let (target,binding)=app.sql(move|db|{
             db.query_row("DELETE FROM oauth WHERE state=? AND session=? AND pid=? AND expires>unixepoch() RETURNING repo,verifier",params![state,session,pid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?.ok_or(DENIED)
@@ -275,16 +346,24 @@ pub(super) async fn start(app: &App, u: auth::User, h: &HeaderMap, v: Value) -> 
             return Err(BAD);
         }
         let vault = app.vault.clone();
-        if binding == "manifest" {
+        if binding == "manifest" || binding == "public-manifest" {
             let url = format!("https://api.github.com/app-manifests/{code}/conversions");
             let data = exchange(app.agents.client.post(url).header("Content-Length", "0")).await?;
             return app
-                .sql(move |db| save_app(db, &vault, &u, &name, &data))
+                .sql(move |db| save_app(db, &vault, &u, &name, &data, binding == "public-manifest"))
                 .await;
         }
         let (expected, verifier) = binding.split_once(':').ok_or(REAUTH)?;
         let repo = name.clone();
-        let (client, secret) = app.sql(move |db| client(db, &vault, &repo)).await?;
+        let (client, secret) = app
+            .sql(move |db| {
+                if repo.is_empty() {
+                    shared::client(db, &vault)
+                } else {
+                    client(db, &vault, &repo)
+                }
+            })
+            .await?;
         if expected != client {
             return Err(REAUTH);
         }
@@ -296,7 +375,11 @@ pub(super) async fn start(app: &App, u: auth::User, h: &HeaderMap, v: Value) -> 
             ("code_verifier", verifier),
         ]))
         .await?;
-        credential(&body, &client)?
+        let credentials = credential(&body, &client)?;
+        if name.is_empty() {
+            return shared::issue(app, pid, auth::cookie(h), &credentials.1).await;
+        }
+        credentials
     } else {
         let token = text(&v, "token");
         if token.len() < 8 || token.starts_with('{') || !token.bytes().all(|c| c.is_ascii_graphic())
@@ -311,6 +394,9 @@ pub(super) async fn start(app: &App, u: auth::User, h: &HeaderMap, v: Value) -> 
     let encrypted = app.vault.seal(&format!("{pid}:{name}"), &stored)?;
     app.sql(move |db| {
         let tx = db.transaction()?;
+        if let Some((session, ticket)) = choice {
+            shared::consume(&tx, pid, &session, &ticket)?;
+        }
         if tx.execute(
             "INSERT OR IGNORE INTO repos(pid,name,credential) VALUES(?,?,?)",
             params![pid, name, encrypted],
@@ -346,8 +432,8 @@ mod tests {
         };
         // GitHub need not include the public flag in the conversion response.
         let reply = json!({"owner":{"login":"Seatrunk"},"slug":"maracuja-test","client_id":"Iv1.client","client_secret":"fake-test-secret","pem":"ignore","webhook_secret":"ignore"});
-        assert!(save_app(&mut db, &vault, &user, "outro/repo", &reply).is_err());
-        let output = save_app(&mut db, &vault, &user, "seatrunk/piloto", &reply).unwrap();
+        assert!(save_app(&mut db, &vault, &user, "outro/repo", &reply, false).is_err());
+        let output = save_app(&mut db, &vault, &user, "seatrunk/piloto", &reply, false).unwrap();
         assert_eq!(output, json!({"registered":true,"repo":"seatrunk/piloto"}));
         let saved: Vec<u8> = db
             .query_row("SELECT secret FROM github_apps", [], |r| r.get(0))
@@ -361,7 +447,30 @@ mod tests {
             summary(&db, &user).unwrap()["apps"],
             json!([{"account":"seatrunk","slug":"maracuja-test"}])
         );
-        assert!(save_app(&mut db, &vault, &user, "seatrunk/outro", &reply).is_err());
+        assert!(save_app(&mut db, &vault, &user, "seatrunk/outro", &reply, false).is_err());
+        // Same account may retain its private app while operating a shared one.
+        let mut public = reply.clone();
+        public["public"] = json!(true);
+        public["client_id"] = json!("Iv1.shared");
+        public["slug"] = json!("maracuja");
+        assert!(save_app(&mut db, &vault, &user, "seatrunk", &public, false).is_err());
+        let res = save_app(&mut db, &vault, &user, "seatrunk", &public, true).unwrap();
+        assert_eq!(res, json!({"registered":true,"shared":true}));
+        assert_eq!(
+            summary(&db, &user).unwrap()["shared"],
+            json!({"account":"seatrunk","slug":"maracuja"})
+        );
+        assert_eq!(
+            shared::client(&db, &vault).unwrap(),
+            ("Iv1.shared".into(), "fake-test-secret".into())
+        );
+        assert!(shared::is_client(&db, "Iv1.shared").unwrap());
+        assert!(!shared::is_client(&db, "Iv1.client").unwrap());
+        assert!(save_app(&mut db, &vault, &user, "seatrunk", &public, true).is_err());
+        let sealed: Vec<u8> = db
+            .query_row("SELECT secret FROM github_shared", [], |r| r.get(0))
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&sealed).contains("fake-test-secret"));
         std::fs::remove_dir_all(dir).unwrap()
     }
     #[test]
