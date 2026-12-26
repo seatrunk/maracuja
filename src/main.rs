@@ -2,6 +2,7 @@ mod agents;
 mod auth;
 mod board;
 mod bots;
+mod channels;
 mod github;
 mod projects;
 mod site;
@@ -153,6 +154,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     bots::start(&app);
     let routes = Router::new()
         .route("/mcp", post(bots::mcp))
+        .route("/api/channels", post(channels::manage))
         .route("/api/projects", post(projects::manage))
         .route("/api/bots", post(bots::manage))
         .route(

@@ -1,6 +1,12 @@
 # Projetos e acessos
 
-Uma instalação é um workspace. Dentro dele, cada projeto tem a própria equipe, o canal **#engenharia**, o quadro, a fila de revisão e seus bots. O primeiro projeto se chama **Maracujá Core**. Para começar o piloto sem compartilhar dados antigos, clique no **+** do seletor na barra lateral e crie um projeto vazio.
+Uma instalação é um workspace. Dentro dele, cada projeto tem a própria equipe, os canais de conversa, o quadro, a fila de revisão e seus bots. O primeiro projeto se chama **Maracujá Core**. Para começar o piloto sem compartilhar dados antigos, clique no **+** do seletor na barra lateral e crie um projeto vazio.
+
+## Canais do projeto
+
+Cada projeto começa com **#engenharia**. O administrador pode criar canais pelo **+** ao lado de **Canais** e usar **•••** para renomear ou remover um canal. As pessoas e os bots compartilham os canais conforme as permissões do projeto. Para restringir a equipe, use projetos separados.
+
+A remoção arquiva as mensagens no banco e encerra as menções pendentes naquele canal. As tarefas já criadas continuam no quadro. Um novo canal com o mesmo nome começa vazio. É preciso manter pelo menos um canal. O canal ativo mais antigo recebe as mensagens automáticas do quadro e as publicações sem canal especificado.
 
 ## Convidar alguém
 

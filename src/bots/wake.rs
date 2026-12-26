@@ -10,13 +10,14 @@ struct Route {
     agent: Option<String>,
 }
 
-pub fn start(app: &App) {
+static ROUTES: std::sync::LazyLock<HashMap<String, Route>> = std::sync::LazyLock::new(|| {
+    let mut valid_routes = HashMap::new();
     let Ok(raw) = env::var("MARACUJA_WAKES") else {
-        return;
+        return valid_routes;
     };
     let Ok(routes) = serde_json::from_str::<HashMap<String, Route>>(&raw) else {
         eprintln!("Avisos desativados. Confira MARACUJA_WAKES.");
-        return;
+        return valid_routes;
     };
     for (handle, route) in routes {
         let Ok(url) = reqwest::Url::parse(&route.url) else {
@@ -31,11 +32,29 @@ pub fn start(app: &App) {
         {
             continue;
         }
+        valid_routes.insert(handle, route);
+    }
+    valid_routes
+});
+
+pub(super) fn configured(handle: &str, platform: &str) -> bool {
+    ROUTES.get(handle).is_some_and(|route| {
+        platform
+            == if route.agent.is_some() {
+                "OpenBot"
+            } else {
+                "Grok Bot"
+            }
+    })
+}
+
+pub fn start(app: &App) {
+    for (handle, route) in ROUTES.iter() {
         let app = app.clone();
         let mut changes = app.changes.subscribe();
         tokio::spawn(async move {
             loop {
-                if let Err(e) = dispatch_one(&app, &handle, &route).await {
+                if let Err(e) = dispatch_one(&app, handle, route).await {
                     eprintln!("{}", e.1)
                 }
                 tokio::select! {

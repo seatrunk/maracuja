@@ -24,15 +24,15 @@ fn schemas(board: bool) -> Vec<Value> {
     };
     add(
         "maracuja_members",
-        "Sua identidade e os bots ativos no espaço.",
+        "Sua identidade, os bots ativos e os canais do projeto. O primeiro canal é o padrão.",
         json!({}),
         &[],
         false,
     );
     add(
         "maracuja_channel",
-        "Últimas 30 mensagens públicas em #engenharia, ou as 30 seguintes a after.",
-        json!({"after":mid}),
+        "Últimas 30 mensagens do canal, ou as 30 seguintes a after. Consulte os IDs em maracuja_members.",
+        json!({"after":mid,"channelId":mid}),
         &[],
         false,
     );
@@ -59,8 +59,8 @@ fn schemas(board: bool) -> Vec<Value> {
     );
     add(
         "maracuja_send",
-        "Publique em #engenharia. Use @nome para mencionar e replyTo para responder. Toda a equipe verá o texto.",
-        json!({"text":text,"replyTo":mid}),
+        "Publique no canal indicado ou no padrão. Use @nome para mencionar e replyTo para responder no canal original.",
+        json!({"text":text,"replyTo":mid,"channelId":mid}),
         &["text"],
         true,
     );
@@ -104,24 +104,63 @@ fn schemas(board: bool) -> Vec<Value> {
     }
     tools
 }
-fn messages(db: &Connection, bot: &Bot, inbox: bool, after: Option<i64>) -> Result<Value> {
+fn messages(
+    db: &Connection,
+    bot: &Bot,
+    inbox: bool,
+    after: Option<i64>,
+    requested: Option<i64>,
+) -> Result<(Value, bool)> {
+    let channel = if inbox {
+        None
+    } else {
+        Some(channels::destination(db, bot.pid, requested, None)?)
+    };
     let direction = if inbox || after.is_some() {
         "ASC"
     } else {
         "DESC"
     };
-    let mut q=db.prepare(&format!("SELECT m.id,m.author,m.bot,m.text,m.created,m.related,r.parent
-        FROM messages m LEFT JOIN bot_replies r ON r.message=m.id
-        WHERE m.pid=? AND m.id>? AND (?=0 OR m.id IN (SELECT message FROM bot_inbox WHERE handle=? AND pending=1))
-        ORDER BY m.id {direction} LIMIT 30"))?;
-    let mut rows=q.query_map(params![bot.pid,after.unwrap_or(0).max(bot.since),inbox,bot.handle],|r|Ok(json!({
+    let filter = if inbox {
+        "m.id IN (SELECT message FROM bot_inbox WHERE handle=?3 AND pending=1)"
+    } else {
+        "m.channel_id=?3"
+    };
+    let selector = if let Some(id) = channel {
+        rusqlite::types::Value::Integer(id)
+    } else {
+        rusqlite::types::Value::Text(bot.handle.clone())
+    };
+    let mut q = db.prepare_cached(&format!(
+        "SELECT m.id,m.author,m.bot,m.text,m.created,m.related,r.parent,c.id,c.name
+        FROM messages m JOIN channels c ON c.id=m.channel_id AND c.pid=m.pid AND c.archived=0
+        LEFT JOIN bot_replies r ON r.message=m.id
+        WHERE m.pid=?1 AND m.id>?2 AND {filter}
+        ORDER BY m.id {direction} LIMIT 30"
+    ))?;
+    let mut rows=q.query_map(params![bot.pid,after.unwrap_or(0).max(bot.since),selector],|r|Ok(json!({
         "id":r.get::<_,i64>(0)?,"author":r.get::<_,String>(1)?,"bot":r.get::<_,bool>(2)?,"text":r.get::<_,String>(3)?,
-        "created":r.get::<_,u64>(4)?,"task":r.get::<_,Option<String>>(5)?,"replyTo":r.get::<_,Option<i64>>(6)?
+        "created":r.get::<_,u64>(4)?,"task":r.get::<_,Option<String>>(5)?,"replyTo":r.get::<_,Option<i64>>(6)?,
+        "channelId":r.get::<_,i64>(7)?,"channel":r.get::<_,String>(8)?
     })))?.collect::<rusqlite::Result<Vec<_>>>()?;
     if direction == "DESC" {
         rows.reverse()
     }
-    Ok(json!({"channel":"engenharia","messages":rows}))
+    if let Some(id) = channel {
+        return Ok((
+            json!({"channel":channels::name(db,bot.pid,id)?,"channelId":id,"messages":rows}),
+            false,
+        ));
+    }
+    // Only record mentions included in this page. Fetching never acknowledges them.
+    let mut fetched = false;
+    let mut mark = db.prepare_cached(
+        "UPDATE bot_inbox SET fetched=? WHERE handle=? AND message=? AND fetched IS NULL",
+    )?;
+    for row in &rows {
+        fetched |= mark.execute(params![now(), bot.handle, row["id"].as_i64()])? > 0;
+    }
+    Ok((json!({"messages":rows}), fetched))
 }
 fn tasks(db: &Connection, bot: &Bot, id: Option<&str>) -> Result<Value> {
     let mut q = db.prepare(
@@ -179,7 +218,7 @@ pub(super) fn call(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<
     match name {
         "maracuja_members" => {
             return Ok((
-                json!({"you":bot.handle,"bots":roster(db,bot.pid,false,None)?}),
+                json!({"you":bot.handle,"channels":channels::list(db,bot.pid)?,"bots":roster(db,bot.pid,false,None)?}),
                 false,
             ));
         }
@@ -190,10 +229,13 @@ pub(super) fn call(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<
             ));
         }
         "maracuja_channel" | "maracuja_inbox" => {
-            return Ok((
-                messages(db, bot, name == "maracuja_inbox", a["after"].as_i64())?,
-                false,
-            ));
+            return messages(
+                db,
+                bot,
+                name == "maracuja_inbox",
+                a["after"].as_i64(),
+                a["channelId"].as_i64(),
+            );
         }
         "maracuja_tasks" => return Ok((tasks(db, bot, a["id"].as_str())?, false)),
         _ => (),
@@ -257,8 +299,8 @@ fn write(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<Value> {
         if parent.is_some_and(|id| id <= bot.since) {
             return Err(Error(404, "Mensagem indisponível."));
         }
-        board::check_parent(db, pid, parent)?;
-        let mid = post(db, pid, &actor, text, true, None)?;
+        let channel = channels::destination(db, pid, a["channelId"].as_i64(), parent)?;
+        let mid = board::post_in(db, pid, channel, &actor, text, true, None)?;
         if let Some(id) = parent {
             board::link_reply(db, mid, id)?;
             ack(id)?;
