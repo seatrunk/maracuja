@@ -325,3 +325,12 @@ article .robot{background:linear-gradient(145deg,#593c8b,#30214b);border-radius:
 #detail .botPolicy .scope{margin:10px 0}
 #settings .squad{background:linear-gradient(110deg,#192c2b,var(--panel));border-color:#26413e}
 .squad .icon{color:var(--mint)}
+
+.mcpConnect{padding:18px;background:linear-gradient(120deg,#302446,#211f2b);border:1px solid #52416f;border-radius:16px}
+.mcpConnect strong{font-size:16px;overflow-wrap:anywhere}
+#detail .mcpConnect p{margin:8px 0 15px;font-size:13px}
+#detail .mcpConnect .scope{margin:12px 0}
+.mcpConnect .primary{display:flex;width:100%;margin-top:16px}
+.mcpConnect small{display:block}
+.gitManual{margin-top:20px;padding:0 3px}
+.gitManual summary{color:#c0bccd;cursor:pointer;font-size:13px}

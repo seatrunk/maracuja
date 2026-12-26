@@ -22,6 +22,7 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     CREATE INDEX IF NOT EXISTS proposal_queue ON proposals(repo,status);
     CREATE TABLE IF NOT EXISTS linked_cards(repo INTEGER REFERENCES repos(id) ON DELETE CASCADE,kind TEXT,number INTEGER,task TEXT REFERENCES tasks(id),PRIMARY KEY(repo,kind,number));
     CREATE TABLE IF NOT EXISTS deliveries(repo INTEGER REFERENCES repos(id) ON DELETE CASCADE,digest BLOB,PRIMARY KEY(repo,digest));
+    CREATE TABLE IF NOT EXISTS github_apps(account TEXT PRIMARY KEY COLLATE NOCASE,slug TEXT NOT NULL,client TEXT NOT NULL,secret BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS oauth(state BLOB PRIMARY KEY, session BLOB NOT NULL,pid INTEGER,repo TEXT,verifier TEXT,expires INTEGER);
     CREATE TRIGGER IF NOT EXISTS revoke_git AFTER UPDATE OF token ON bots WHEN NEW.token IS NULL BEGIN
       DELETE FROM grants WHERE handle=NEW.handle;
@@ -44,7 +45,13 @@ pub fn summary(db: &Connection, u: &auth::User) -> Result<Value> {
     let rows=db.prepare_cached("SELECT id,name,hook IS NOT NULL FROM repos WHERE pid=? ORDER BY name")?.query_map([u.pid],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"hook":r.get::<_,bool>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let grants=db.prepare_cached("SELECT repo,handle,code,propose FROM grants g JOIN repos r ON r.id=g.repo WHERE r.pid=?")?.query_map([u.pid],|r|Ok(json!({"repo":r.get::<_,i64>(0)?,"handle":r.get::<_,String>(1)?,"code":r.get::<_,bool>(2)?,"propose":r.get::<_,bool>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let queue=db.prepare_cached("SELECT q.id,r.name,q.actor,q.kind,q.status,q.created FROM proposals q JOIN repos r ON q.repo=r.id WHERE r.pid=? AND q.status IN ('pending','sending','unknown') ORDER BY q.id DESC")?.query_map([u.pid],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"repo":r.get::<_,String>(1)?,"actor":r.get::<_,String>(2)?,"kind":r.get::<_,String>(3)?,"status":r.get::<_,String>(4)?,"created":r.get::<_,i64>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(json!({"repos":rows,"grants":grants,"queue":queue,"oauth":oauth_ready()}))
+    let apps = db
+        .prepare_cached("SELECT account,slug FROM github_apps ORDER BY account")?
+        .query_map([], |r| {
+            Ok(json!({"account":r.get::<_,String>(0)?,"slug":r.get::<_,String>(1)?}))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(json!({"apps":apps,"repos":rows,"grants":grants,"queue":queue,"oauth":oauth_ready()}))
 }
 struct Repo {
     id: i64,
@@ -68,10 +75,6 @@ impl Repo {
         )
         .optional()?
         .ok_or(DENIED)
-    }
-    fn token(&self, app: &App) -> Result<String> {
-        app.vault
-            .open(&format!("{}:{}", self.pid, self.name), self.key.clone())
     }
     fn rights(&self, db: &Connection, actor: &str, kind: &str, write: bool) -> Result<()> {
         if let Some(handle) = actor.strip_prefix('@') {
@@ -100,7 +103,7 @@ pub async fn api(
     let action = text(&v, "action");
     let id = v["id"].as_i64().unwrap_or_default();
     let out = match action {
-        "connect" | "oauth" | "callback" => connect::start(&app, u, &h, v).await?,
+        "connect" | "oauth" | "setup" | "callback" => connect::start(&app, u, &h, v).await?,
         "query" | "request" | "import" => {
             let repo = app.sql(move |db| Repo::get(db, pid, id)).await?;
             run(&app, repo, u.name, None, v).await?
@@ -247,7 +250,7 @@ async fn run(
         .slots
         .try_acquire()
         .map_err(|_| Error(429, "Aguarde as consultas em andamento."))?;
-    let key = repo.token(app)?;
+    let key = repo.token(app).await?;
     let data = query(&app.agents, &key, &repo.name, &kind, &v)
         .await
         .map_err(|s| Error(502, s))?;
@@ -356,7 +359,7 @@ async fn decide(app: &App, u: auth::User, num: i64, v: Value) -> Result<Value> {
     // No automatic retries. Finish recording the outcome even if the browser disconnects.
     let app = app.clone();
     tokio::spawn(async move {
-        let outcome = match repo.token(&app) {
+        let outcome = match repo.token(&app).await {
             Ok(token) => protocol::perform(&app.agents, &token, &repo.name, &kind, &args).await,
             Err(e) => Err(e.1),
         };

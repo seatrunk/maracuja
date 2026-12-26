@@ -3,6 +3,7 @@ import os
 import re
 import json
 import urllib.request
+from urllib.parse import parse_qs
 from pathlib import Path
 import subprocess
 import tempfile
@@ -270,6 +271,24 @@ def run(browser, url, width):
     menu('[data-view=github]')
     click('Conectar repositório')
     p.get_by_label('Organização/repositório').fill("seatrunk/piloto")
+    expect(p.locator('#detail-title')).to_have_text('Conectar pelo GitHub MCP')
+    expect(p.get_by_role('button',name='Continuar no GitHub')).to_be_visible()
+    expect(p.get_by_label('Token do GitHub')).to_be_hidden()
+    if os.environ.get('CHAT_SCREENSHOTS'):
+        p.screenshot(path='/tmp/mcp-'+str(width)+'.png')
+    if width==1440:
+        p.route('https://github.com/**',lambda route:route.fulfill(content_type='text/html',body=f'<a href="{url}/?state=demo&amp;error=cancelled">Voltar</a>'))
+        with p.expect_request('https://github.com/settings/apps/new**') as posted:
+            click('Continuar no GitHub')
+        assert posted.value.method=='POST'
+        manifest=json.loads(parse_qs(posted.value.post_data)['manifest'][0])
+        assert manifest['public'] is False and manifest['default_permissions']['contents']=='read'
+        p.get_by_role('link',name='Voltar').click()
+        expect(p.locator('#toast')).to_have_text('Autorização cancelada.')
+        expect(p.locator('#currentProject')).to_have_text('CaixaKM')
+        click('Conectar repositório')
+        p.get_by_label('Organização/repositório').fill("seatrunk/piloto")
+    p.locator('.gitManual summary').click()
     p.get_by_label('Token do GitHub').fill('test-provider')
     click('Testar e conectar')
     expect(p.locator('.repoCard')).to_have_count(1)

@@ -1027,21 +1027,58 @@ async function gitAction(b,data,finish){
   }catch(e){showError(e.message);await refresh().catch(()=>{})}
   finally{b.disabled=false}
 }
-function connectGit(){
-  modal(projectName(),'Conectar repositório')
+function connectGit(initial=''){
+  modal(projectName(),'Conectar pelo GitHub MCP')
   const root=$('#detail')
   const repo=gitField('Organização/repositório','seatrunk/maracuja')
-  root.append(gitLink('https://github.com/settings/personal-access-tokens/new','Criar token de acesso granular ↗'),
-    el('p','Selecione somente o repositório desejado. Comece com leitura de pull requests. O servidor guarda a credencial cifrada e testa a conexão antes de salvá-la.'))
+  repo.value=initial
+  const panel=el('section','','mcpConnect')
+  root.append(panel)
+  const manual=el('details','','gitManual')
+  manual.append(el('summary','Usar token manualmente'),
+    el('p','O token também usa o MCP. Selecione somente o repositório desejado e comece com leitura de pull requests.'),
+    gitLink('https://github.com/settings/personal-access-tokens/new','Criar token de acesso granular ↗'))
   const token=gitField('Token do GitHub','github_pat_…','password')
-  root.append(button('Testar e conectar',e=>gitAction(e.currentTarget,{action:'connect',repo:repo.value,token:token.value}),'primary'))
-  if(state.integrations.oauth){
-    root.append(el('p','OAuth solicita o escopo repo da conta. Para limitar o acesso no GitHub, prefira o token granular.'),
-      button('Autorizar pelo GitHub',e=>gitAction(e.currentTarget,{action:'oauth',repo:repo.value},res=>{
-        sessionStorage.setItem('gitProject',String(projectId));location.assign(res.url)
-      })))
+  manual.append(token.parentNode,button('Testar e conectar',e=>gitAction(e.currentTarget,{action:'connect',repo:repo.value,token:token.value}),'primary'))
+  root.append(manual)
+  const org=checkbox('O repositório pertence a uma organização')
+  const write=checkbox('Solicitar também escrita para ações aprovadas')
+  const authButton=button('Autorizar pelo GitHub',e=>gitAction(e.currentTarget,{action:'oauth',repo:repo.value},res=>{
+    sessionStorage.setItem('gitProject',String(projectId))
+    location.assign(res.url)
+  }),'primary')
+  const setup=button('Continuar no GitHub',e=>gitAction(e.currentTarget,{action:'setup',repo:repo.value,org:org.input.checked,write:write.input.checked},res=>{
+    const form=el('form')
+    form.method='post'
+    form.action=res.url
+    const field=el('input')
+    field.type='hidden'
+    field.name='manifest'
+    field.value=JSON.stringify(res.manifest)
+    form.append(field)
+    sessionStorage.setItem('gitProject',String(projectId))
+    document.body.append(form)
+    form.hidden=true
+    form.submit()
+  }),'primary')
+  function pick(){
+    panel.replaceChildren()
+    const owner=repo.value.trim().split('/')[0].toLowerCase()
+    const app=state.integrations.apps.find(a=>a.account===owner)
+    if(state.integrations.oauth){
+      panel.append(el('strong','Entrar com GitHub'),el('p','O aplicativo configurado na instalação solicita o escopo repo da sua conta.'),authButton)
+    }else if(app){
+      panel.append(el('strong','GitHub MCP · '+owner),
+        el('p','Na primeira vez, instale o app privado e escolha os repositórios. Depois, volte a esta aba para autorizar a conexão.'),
+        gitLink('https://github.com/apps/'+app.slug+'/installations/new','Instalar ou escolher repositórios ↗'),authButton)
+    }else{
+      panel.append(el('strong','Configurar uma vez'),el('p','Confirme um app privado no GitHub como dono do repositório. Você escolhe os repositórios na instalação. Nenhuma chave precisa ser copiada.'),
+        org.label,write.label,el('small','Por padrão, somente leitura de código, issues, pull requests e Actions.'),setup)
+    }
   }
-  repo.focus()
+  repo.oninput=pick
+  pick()
+  if(!initial)repo.focus()
 }
 function gitPermission(repo,bot){
   modal(repo.name,'@'+bot.handle)
@@ -1139,7 +1176,7 @@ function gitPage(root){
   const head=el('div','','projectHead')
   const info=el('div','','grow')
   info.append(el('small','GITHUB MCP'),el('h2',projectName()),el('p',repos.length===1?'1 repositório conectado':repos.length+' repositórios conectados'))
-  head.append(info,button('Conectar repositório',connectGit,'primary'))
+  head.append(info,button('Conectar repositório',()=>connectGit(),'primary'))
   root.append(head)
   gitQueue(root)
   if(!repos.length)root.append(el('p','Vincule os repositórios deste projeto. Você decide quais bots podem consultar dados ou propor alterações.'))
@@ -1312,8 +1349,9 @@ async function boot(){
     sessionStorage.removeItem('gitProject')
     try{
       if(params.has('error'))throw Error('Autorização cancelada.')
-      await api('repos',{action:'callback',state:params.get('state'),code:params.get('code')})
+      const response=await api('repos',{action:'callback',state:params.get('state'),code:params.get('code')})
       await refresh()
+      if(response.registered)connectGit(response.repo)
     }catch(e){showError(e.message)}
   }
   events=new EventSource('/api/events?project='+projectId)

@@ -219,6 +219,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.req()["messages"][0]["author"], "ana")
         self.req("commands", {}, 403, Origin="https://invalid.example")
         self.req(status=403, Host="evil.example")
+        self.req("state?state=test",status=403,**{"Sec-Fetch-Site":"cross-site","Sec-Fetch-Mode":"navigate"})
 
     def test_board(self):
         self.command("message", 400, text=" ")
@@ -670,6 +671,31 @@ class Workspace(unittest.TestCase):
         self.assertEqual(len(self.req()["project"]["squads"][0]["handles"]),2)
         self.req("bots",dict(action="revoke",handle="qa-bot"))
         self.assertEqual(self.req()["project"]["squads"],[dict(name="Dev",handles=["dev-bot"])])
+
+    def test_registration_private_scope_and_session(self):
+        from urllib.parse import urlsplit,parse_qs
+        self.stop(self.app)
+        for k in ("GITHUB_CLIENT_ID","GITHUB_CLIENT_SECRET"):
+            self.env.pop(k,None)
+        self.start()
+        request=dict(action="setup",repo="seatrunk/maracuja")
+        data=self.req("repos",request)
+        dest=urlsplit(data["url"])
+        self.assertEqual((dest.scheme,dest.netloc,dest.path),("https","github.com","/settings/apps/new"))
+        manifest=data["manifest"]
+        self.assertIs(manifest["public"],False)
+        self.assertEqual(set(manifest["default_permissions"].values()),{"read"})
+        self.assertEqual(manifest["callback_urls"],[f"http://127.0.0.1:{self.port}/"])
+        data=self.req("repos",dict(request,org=True,write=True))
+        self.assertEqual(urlsplit(data["url"]).path,"/organizations/seatrunk/settings/apps/new")
+        self.assertEqual(data["manifest"]["default_permissions"]["contents"],"write")
+        self.req("repos",dict(request,repo="../example"),400)
+        self.req("repos",dict(request,action="oauth"),409)
+        callback=dict(action="callback",code="invalid/path",state=parse_qs(urlsplit(data["url"]).query)["state"][0])
+        self.req("repos",callback,400)
+        self.req("repos",callback,403)
+        self.login("outro",self.req("invite",{})["code"])
+        self.req("repos",request,403)
 
     def test_oauth_state_binding(self):
         import urllib.parse
