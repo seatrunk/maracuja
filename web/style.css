@@ -335,20 +335,35 @@ article .robot{background:linear-gradient(145deg,#593c8b,#30214b);border-radius:
 .gitManual{margin-top:20px;padding:0 3px}
 .gitManual summary{color:#c0bccd;cursor:pointer;font-size:13px}
 
-.sharedBanner,.sharedBadge,.sharedInfo .bar,.gitNav{flex-wrap:wrap}
-.sharedBanner{margin:20px 0;padding:18px;border:1px solid #4f4265;border-radius:16px;background:linear-gradient(110deg,#302541,#1c1a26)}
-.sharedBanner>.icon,.sharedInfo .icon{color:var(--lilac)}
-.sharedBanner .grow{min-width:min(230px,100%)}
-#settings .sharedBanner p{margin:4px 0 0;font-size:13px}
-.sharedBanner button{color:#f4edff;background:#493962}
-.sharedBadge{color:var(--mint);margin:16px 0;font-size:13px}
-.sharedBadge a,.sharedInfo strong,.sharedInfo small,.gitChoices strong{overflow-wrap:anywhere;min-width:0}
-.sharedInfo small{margin-left:auto}
-#detail .gitAlt{padding:10px 0;color:var(--lilac);font-size:13px}
 .gitChoices{max-height:42vh;overflow:auto}
 .gitChoices button{width:100%;padding:13px 10px;border-bottom:1px solid var(--line);border-radius:8px;text-align:left}
 .gitChoices .icon{color:var(--lilac)}
 .gitChoices [aria-busy]{color:var(--gold)}
 .gitNav{margin:16px 0;gap:6px}
 .gitNav button{background:#312a40;font-size:13px}
-@media(max-width:580px){.sharedBanner button{width:100%}.sharedBanner>.icon{display:none}}
+
+.hubHead{flex-wrap:wrap;margin-bottom:12px}
+.hubHead button,.hubActions button:not(.primary),.hubCard>button{color:var(--lilac);border-color:#ffffff20}
+.hubGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.hubCard{min-width:0;padding:22px;background:linear-gradient(125deg,#20212b,#18181f);border:1px solid #353543;border-radius:18px;display:flex;flex-direction:column;align-items:flex-start}
+.hubCard>.bar{width:100%;flex-wrap:wrap}
+.hubCard strong{font-size:17px;min-width:86px}
+.hubCard small{overflow-wrap:anywhere}
+.hubCard .icon{width:34px;height:34px;padding:7px;border-radius:10px;color:var(--mint);background:#64ddad15}
+.hubCard:last-child .icon{color:var(--lilac);background:#bf9eff1c}
+.hubCard .hubOn{color:var(--mint);background:#64ddad12;border-radius:9px;padding:4px 9px}
+.hubGit{grid-column:1/-1;background:radial-gradient(ellipse at 93% -17%,#603a8977,transparent 60%),linear-gradient(120deg,#282139,#201d2b);border-color:#55466e}
+.hubGit .icon{color:var(--gold);background:#ffda611a}
+#settings .hubCard p{font-size:13px;flex:1;margin:14px 0 18px;align-self:stretch;color:#c1becd}
+.gitSecondary,.gitDanger{display:flex;border-color:#ffffff20;margin:14px 0}
+.gitDanger{color:#ffa5a9}
+.gitOption{padding:13px 8px;border-radius:8px;border-bottom:1px solid var(--line);cursor:pointer}
+.gitOption:hover,.gitOption:has(input:checked){background:#342a485e}
+.gitOption:has(input:disabled){opacity:.6;cursor:default}
+#detail .gitOption input{accent-color:var(--gold);width:17px;height:17px;margin:0;flex:none}
+.gitOption strong{font-weight:520;font-size:13px}
+.gitNav,.gitFooter{flex-wrap:wrap}
+.gitNav a{font-size:12px}
+.gitFooter{padding:14px 0 0;border-top:1px solid var(--line)}
+.gitFooter button:disabled{cursor:default}
+@media(max-width:600px){.hubGrid{grid-template-columns:1fr;gap:11px}.hubCard{padding:17px}.hubHead h2{font-size:20px}.hubHead button{font-size:12px;padding:7px}.gitFooter .primary{width:100%}.gitChoices{max-height:35vh}}

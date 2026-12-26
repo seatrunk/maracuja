@@ -3,7 +3,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
 const TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
 const REAUTH: Error = Error(409, "Autorize o acesso novamente pelo GitHub.");
-static ROTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static ROTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn owner(repo: &str) -> String {
     repo.split('/').next().unwrap_or("").to_ascii_lowercase()
@@ -62,12 +62,13 @@ fn registration(repo: &str, org: bool, write: bool, url: &str, state: &str, shar
     };
     json!({"url":format!("https://github.com/{target}?state={state}"),
         "manifest":{"name":name,"url":url,"redirect_url":url,
-        "callback_urls":[url],"public":shared,"hook_attributes":{"url":hook_url,"active":false},
+        "callback_urls":[url],"public":shared,"request_oauth_on_install":shared,"hook_attributes":{"url":hook_url,"active":false},
         "default_permissions":{"contents":mode,"issues":mode,"pull_requests":mode,"actions":"read"},
         "description":description}})
 }
 async fn begin(app: &App, pid: i64, session: Vec<u8>, repo: String, v: &Value) -> Result<Value> {
-    let shared = matches!(text(v, "action"), "setup_shared" | "authorize_shared");
+    let install = v["action"] == "install_shared";
+    let shared = install || matches!(text(v, "action"), "setup_shared" | "authorize_shared");
     let setup = matches!(text(v, "action"), "setup" | "setup_shared");
     if shared && setup && v["confirmPublic"] != true {
         return Err(Error(
@@ -104,6 +105,13 @@ async fn begin(app: &App, pid: i64, session: Vec<u8>, repo: String, v: &Value) -
                     ));
                 }
                 (String::new(), "public-manifest".to_owned())
+            } else if install {
+                let registered = shared::summary(&tx)?.ok_or(BAD)?;
+                let (id, _) = shared::client(&tx, &vault)?;
+                (
+                    text(&registered, "slug").to_owned(),
+                    format!("{id}:installation"),
+                )
             } else if setup {
                 if oauth_ready()
                     || tx.query_row(
@@ -141,6 +149,11 @@ async fn begin(app: &App, pid: i64, session: Vec<u8>, repo: String, v: &Value) -
         .await?;
     if let Some(request) = request {
         return Ok(request);
+    }
+    if install {
+        return Ok(
+            json!({"url":format!("https://github.com/apps/{client_id}/installations/new?state={state}")}),
+        );
     }
     let mut auth_url = reqwest::Url::parse("https://github.com/login/oauth/authorize").unwrap();
     auth_url
@@ -224,12 +237,33 @@ fn credential(body: &Value, client: &str) -> Result<(String, String)> {
     };
     Ok((token.to_owned(), stored))
 }
+pub(super) async fn renew(
+    app: &App,
+    client: &str,
+    secret: &str,
+    data: &Value,
+) -> Result<(String, String)> {
+    if data["client"] != client {
+        return Err(REAUTH);
+    }
+    let reply = exchange(app.agents.client.post(TOKEN_URL).form(&[
+        ("client_id", client),
+        ("client_secret", secret),
+        ("grant_type", "refresh_token"),
+        ("refresh_token", text(data, "refresh")),
+    ]))
+    .await?;
+    credential(&reply, client)
+}
 impl Repo {
     fn decrypt(&self, app: &App) -> Result<String> {
         app.vault
             .open(&format!("{}:{}", self.pid, self.name), self.key.clone())
     }
     pub(super) async fn token(&self, app: &App) -> Result<String> {
+        if let Some(account) = self.account {
+            return shared::token(app, account).await;
+        }
         let raw = self.decrypt(app)?;
         if !raw.starts_with('{') {
             return Ok(raw);
@@ -260,14 +294,7 @@ impl Repo {
         if data["expires"].as_u64().unwrap_or(0) > board::now() / 1000 + 120 {
             return Ok(text(&data, "access").to_owned());
         }
-        let reply = exchange(app.agents.client.post(TOKEN_URL).form(&[
-            ("client_id", client.as_str()),
-            ("client_secret", &secret),
-            ("grant_type", "refresh_token"),
-            ("refresh_token", text(&data, "refresh")),
-        ]))
-        .await?;
-        let (token, stored) = credential(&reply, &client)?;
+        let (token, stored) = renew(app, &client, &secret, &data).await?;
         let sealed = app.vault.seal(&format!("{pid}:{}", self.name), &stored)?;
         app.sql(move |db| {
             if db.execute(
@@ -295,10 +322,12 @@ pub(super) async fn start(app: &App, u: auth::User, h: &HeaderMap, v: Value) -> 
                 "Informe o usuário ou organização que será dono do aplicativo.",
             ));
         }
-    } else if action == "authorize_shared" {
+    } else if matches!(action, "authorize_shared" | "install_shared") {
         // Empty repository is reserved for the shared-app picker in the OAuth binding.
         name.clear();
-    } else if !matches!(action, "callback" | "browse") && !protocol::repo_name(&name) {
+    } else if !matches!(action, "callback" | "browse" | "pick" | "select")
+        && !protocol::repo_name(&name)
+    {
         return Err(Error(
             400,
             "Confira o nome. Use proprietário/repositório, por exemplo seatrunk/maracuja.",
@@ -311,26 +340,17 @@ pub(super) async fn start(app: &App, u: auth::User, h: &HeaderMap, v: Value) -> 
     let session = auth::cookie(h);
     if matches!(
         action,
-        "setup" | "oauth" | "setup_shared" | "authorize_shared"
+        "setup" | "oauth" | "setup_shared" | "authorize_shared" | "install_shared"
     ) {
         return begin(app, pid, session, name, &v).await;
     }
-    let mut choice = None;
-    let (token, stored) = if matches!(action, "browse" | "select") {
-        let picker = shared::load(app, pid, session.clone(), text(&v, "ticket")).await?;
-        let page = shared::browse(app, &picker.token, &v).await?;
-        if action == "browse" {
-            return Ok(page);
-        }
-        if !page["repositories"]
-            .as_array()
-            .is_some_and(|items| items.iter().any(|r| r["name"] == name))
-        {
-            return Err(DENIED);
-        }
-        choice = Some((session, picker.digest));
-        (picker.token, picker.stored)
-    } else if action == "callback" {
+    if action == "pick" {
+        return shared::issue(app, &u, session).await;
+    }
+    if matches!(action, "browse" | "select") {
+        return shared::picker(app, u, session, &v).await;
+    }
+    let (token, stored) = if action == "callback" {
         let state = auth::digest(text(&v, "state"));
         let (target,binding)=app.sql(move|db|{
             db.query_row("DELETE FROM oauth WHERE state=? AND session=? AND pid=? AND expires>unixepoch() RETURNING repo,verifier",params![state,session,pid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?.ok_or(DENIED)
@@ -367,17 +387,22 @@ pub(super) async fn start(app: &App, u: auth::User, h: &HeaderMap, v: Value) -> 
         if expected != client {
             return Err(REAUTH);
         }
-        let body = exchange(app.agents.client.post(TOKEN_URL).form(&[
+        let callback = callback_url(app);
+        let mut fields = vec![
             ("client_id", client.as_str()),
-            ("client_secret", &secret),
+            ("client_secret", secret.as_str()),
             ("code", code),
-            ("redirect_uri", callback_url(app).as_str()),
-            ("code_verifier", verifier),
-        ]))
-        .await?;
+            ("redirect_uri", callback.as_str()),
+        ];
+        // GitHub starts the OAuth leg after install. Only an authorization
+        // started by us has a PKCE challenge. Both paths require bound state.
+        if verifier != "installation" {
+            fields.push(("code_verifier", verifier));
+        }
+        let body = exchange(app.agents.client.post(TOKEN_URL).form(&fields)).await?;
         let credentials = credential(&body, &client)?;
         if name.is_empty() {
-            return shared::issue(app, pid, auth::cookie(h), &credentials.1).await;
+            return shared::remember(app, &u, auth::cookie(h), credentials).await;
         }
         credentials
     } else {
@@ -394,9 +419,6 @@ pub(super) async fn start(app: &App, u: auth::User, h: &HeaderMap, v: Value) -> 
     let encrypted = app.vault.seal(&format!("{pid}:{name}"), &stored)?;
     app.sql(move |db| {
         let tx = db.transaction()?;
-        if let Some((session, ticket)) = choice {
-            shared::consume(&tx, pid, &session, &ticket)?;
-        }
         if tx.execute(
             "INSERT OR IGNORE INTO repos(pid,name,credential) VALUES(?,?,?)",
             params![pid, name, encrypted],
