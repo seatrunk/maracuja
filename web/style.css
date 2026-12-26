@@ -272,3 +272,35 @@ article .robot{background:linear-gradient(145deg,#593c8b,#30214b);border-radius:
  .shortcutRow strong{min-width:78px}
  #send>.bar:last-child small{display:none}
 }
+
+/* Project navigation and membership */
+.projectPicker{margin:5px 0 13px;gap:4px;border-radius:10px;background:#211e2c;border:1px solid #443659;padding:3px}
+.projectPicker select{flex:1;width:100%;font-weight:590;background:transparent;color:#e4d5ff;padding:7px 5px;text-overflow:ellipsis;border:none}
+.projectPicker option{background:#19181e}
+.projectPicker button{width:auto;margin:0;padding:7px;color:var(--lilac)}
+#currentProject{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;max-width:38%}
+#requestCount{margin-left:auto;background:var(--gold);border-radius:10px;color:#251b00;font-weight:650;padding:0 7px;font-size:12px}
+.projectHead{display:flex;gap:12px;align-items:center;flex-wrap:wrap;border:1px solid #54427d;background:radial-gradient(ellipse at 15% -20%,#553488,transparent 65%),linear-gradient(120deg,#271c3e,#19181f);padding:24px;border-radius:18px}
+.projectHead small{font-size:10px;letter-spacing:.14em;font-weight:680;color:#d9bdff}
+.projectHead h2{margin-top:6px;font-size:25px;overflow-wrap:anywhere}
+.projectHead .grow{min-width:140px}
+#settings .projectHead p{margin:5px 0 0;font-size:13px}
+#settings .person,.audit{padding:14px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.person .grow,.audit .grow{min-width:0}
+.person small{display:block}
+.person button,.projectHead button:not(.primary){border-color:#ffffff20}
+.audit{font-size:13px;color:#c7c8d2;flex-wrap:wrap}
+.audit small{font-variant-numeric:tabular-nums}
+#settings .request small{color:var(--gold)}
+.request button.primary:first-of-type{color:#211c10}
+#detail .remove{color:#ffadac;margin-left:8px}
+#noProject{margin:30vh auto;padding:24px;max-width:420px}
+#noProject p{margin:15px 0}
+#ref,#detail-title{overflow-wrap:anywhere}
+@media(max-width:680px){.projectHead .grow{flex-basis:100%}.projectHead{padding:18px;gap:8px}.projectHead button{padding:8px}.person button{padding:7px}.audit small{font-size:10px}}
+
+.botActions{flex-wrap:wrap}
+#settings .rosterHead h3{margin:0}
+#settings .rosterHead:not(:first-child){margin-top:28px}
+#settings .person:last-child{border-bottom:0}
+#detail button.line{display:flex;width:100%;justify-content:flex-start;padding:12px}

@@ -58,7 +58,8 @@ function showError(message){
   }
 }
 async function api(route,body,method=body?'POST':'GET'){
-  const res=await fetch('/api/'+route,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})
+  const res=await fetch('/api/'+route,{method,headers:{'Content-Type':'application/json',...(projectId?{'X-Maracuja-Project':String(projectId)}:{})},body:body?JSON.stringify(body):undefined})
+  if(res.status===403&&route==='state'){location.replace('/');throw Error('Projeto indisponível.')}
   if(res.status===401 && route!=='session'){location.reload();throw Error('Sessão expirada')}
   if(!res.ok)throw Error((await res.json().catch(()=>null))?.error || 'Não foi possível concluir a ação.')
   return res.headers.get('Content-Type')?.includes('application/json')?res.json():null
@@ -92,19 +93,154 @@ $('#login').onsubmit=async e=>{
   finally{$('#enter').disabled=false}
 }
 $('#exit').onclick=async()=>{try{await api('session',null,'DELETE');location.reload()}catch(e){showError(e.message)}}
-$('#invite').onclick=async()=>{
-  $('#shell').classList.remove('expanded')
+let projectId
+const projectName=()=>state.projects.find(p=>p.id===projectId).name
+const readOnly=()=>state.project.role==='viewer'
+const switchProject=id=>location.assign('/?project='+id)
+$('#workspace').onchange=e=>switchProject(e.target.value)
+$('#addProject').onclick=()=>projectForm(false)
+function checkbox(text,on=false){
+  const label=el('label','','scope')
+  const input=el('input')
+  input.type='checkbox'
+  input.checked=on
+  label.append(input,el('span',text))
+  return {label,input}
+}
+async function saveAccess(body,b){
+  b.disabled=true
   try{
-    const {code}=await api('invite',{})
-    modal('Equipe','Convite de uso único')
-    const value=el('input')
-    value.readOnly=true
-    value.value=code
-    value.onclick=()=>value.select()
-    $('#detail').append(el('p','Compartilhe este código em privado. Ele expira em 30 minutos e permite entrar no espaço compartilhado.'),value,button('Copiar código',async e=>{
-      try{await navigator.clipboard.writeText(code);e.target.textContent='Copiado'}catch{value.select()}
-    },'primary'))
+    const data=await api('projects',body)
+    if(body.action==='create')return switchProject(data.id)
+    dialog.close()
+    await refresh()
   }catch(e){showError(e.message)}
+  finally{b.disabled=false}
+}
+function projectForm(rename){
+  $('#shell').classList.remove('expanded')
+  modal('WORKSPACE',rename?'Renomear projeto':'Novo projeto')
+  const field=el('input')
+  field.maxLength=48
+  field.placeholder='Ex. CaixaKM'
+  field.setAttribute('aria-label','Nome do projeto')
+  if(rename)field.value=projectName()
+  const submit=button(rename?'Salvar nome':'Criar projeto',()=>saveAccess({action:rename?'rename':'create',name:field.value},submit),'primary')
+  field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)submit.click()}
+  $('#detail').append(field,el('p',rename?'A equipe e o histórico serão mantidos.':'O projeto começa com um quadro vazio e um canal #engenharia. Só você terá acesso até incluir outras pessoas.'),submit)
+  field.focus()
+}
+function accessForm(person){
+  $('#shell').classList.remove('expanded')
+  modal(projectName(),person?person.name:'Convidar pessoa')
+  const root=$('#detail')
+  const role=el('select')
+  role.setAttribute('aria-label','Função no projeto')
+  role.add(new Option('Membro · chat e tarefas','member'))
+  role.add(new Option('Observador · somente leitura','viewer'))
+  role.value=person?.role||'member'
+  const bots=checkbox('Permitir solicitar bots para este projeto',!!person?.proposals)
+  role.onchange=()=>{bots.label.hidden=role.value==='viewer'}
+  role.onchange()
+  root.append(el('p','A pessoa verá o histórico do canal e o quadro deste projeto. Cada bot precisa de aprovação individual.'),role,bots.label)
+  const submit=button(person?'Salvar acesso':'Gerar convite',async()=>{
+    const grant={role:role.value,proposals:role.value==='member'&&bots.input.checked}
+    if(person){
+      if(person.proposals&&!grant.proposals&&!confirm('Revogar também todas as chaves e solicitações de bots desta pessoa no projeto?'))return
+      return saveAccess({action:'grant',name:person.name,grant},submit)
+    }
+    submit.disabled=true
+    try{
+      const {code}=await api('invite',grant)
+      modal(projectName(),'Convite de uso único')
+      const value=el('input')
+      value.readOnly=true
+      value.value=code
+      value.onclick=()=>value.select()
+      root.append(el('p','Compartilhe em privado. O código vale por 30 minutos para uma nova conta. Quem já tem conta pode ser incluído em Acessos.'),value,
+        button('Copiar código',async e=>{
+          try{await navigator.clipboard.writeText(code);e.target.textContent='Copiado'}catch{value.select()}
+        },'primary'))
+    }catch(e){showError(e.message)}
+    finally{submit.disabled=false}
+  },'primary')
+  root.append(submit)
+  if(person?.role){
+    const remove=button('Remover acesso',()=>{
+      if(confirm('Remover '+person.name+' deste projeto e revogar as chaves dos bots desta pessoa aqui?'))saveAccess({action:'remove',name:person.name},remove)
+    },'remove')
+    root.append(remove)
+  }
+}
+$('#invite').onclick=()=>accessForm()
+function reviewBot(bot){
+  modal(projectName(),'Analisar @'+bot.handle)
+  const root=$('#detail')
+  root.append(el('p',bot.owner+' solicitou acesso para '+(bot.displayName||'@'+bot.handle)+' via '+bot.platform+'. O bot poderá ler e publicar em #engenharia. A plataforma externa pode reter o que receber.'))
+  const board=checkbox('Permitir leitura, criação, delegação e entrega de tarefas')
+  if(bot.board)root.append(board.label)
+  const history=checkbox('Incluir mensagens e tarefas anteriores à ativação')
+  const approve=button('Aprovar acesso',()=>changeBot({action:'approve',handle:bot.handle,board:board.input.checked,history:history.input.checked},approve),'primary')
+  const deny=button('Recusar',()=>changeBot({action:'deny',handle:bot.handle},deny),'remove')
+  root.append(history.label,el('p','Após a aprovação, somente '+bot.owner+' poderá gerar a chave.'),approve,deny)
+}
+function requests(root){
+  const list=state.project.requests
+  if(!list.length)return
+  root.append(el('h3','Solicitações de bots'))
+  for(const bot of list){
+    const row=el('div','','bar botRow request')
+    const box=el('div','','grow')
+    const status={pending:'Aguardando aprovação',ready:'Aprovado · aguardando chave',denied:'Recusado'}[bot.phase]
+    box.append(el('strong','@'+bot.handle),el('p',bot.owner+' · '+bot.platform+' · '+(bot.board?'Canal e quadro':'Canal')),el('small',status))
+    if(bot.phase==='ready')box.append(el('p',bot.history?'Inclui histórico':'A partir da ativação'))
+    row.append(avatar(bot.handle,true),box)
+    if(state.admin&&bot.phase==='pending')row.append(button('Analisar',()=>reviewBot(bot)))
+    else{
+      if(!state.admin&&bot.phase==='ready'){
+        const key=button('Gerar chave',()=>changeBot({action:'claim',handle:bot.handle,platform:bot.platform},key),'primary')
+        row.append(key)
+      }
+      const cancel=button(bot.phase==='denied'?'Dispensar':'Cancelar',()=>{
+        if(confirm('Encerrar a solicitação de @'+bot.handle+'? O identificador continuará reservado.'))changeBot({action:'revoke',handle:bot.handle},cancel)
+      })
+      row.append(cancel)
+    }
+    root.append(row)
+  }
+}
+function accessPage(root){
+  const head=el('div','','projectHead')
+  const title=el('div','','grow')
+  title.append(el('small','PROJETO'),el('h2',projectName()),el('p',state.members+(state.members===1?' pessoa':' pessoas')+' · '+state.bots.length+' bots ativos'))
+  head.append(title,button('Renomear',()=>projectForm(true)),button('Convidar pessoa',()=>accessForm(),'primary'))
+  root.append(head)
+  requests(root)
+  const directory=state.project.directory
+  const people=el('div','','bar rosterHead')
+  people.append(el('h3','Pessoas com acesso'),el('div','','grow'))
+  const others=directory.filter(p=>!p.role)
+  if(others.length)people.append(button('Incluir pessoa',()=>{
+    modal(projectName(),'Escolha uma pessoa do workspace')
+    for(const person of others)$('#detail').append(button(person.name,()=>accessForm(person),'line'))
+  }))
+  root.append(people)
+  const members=[{name:state.name,role:'admin'},...directory.filter(p=>p.role)]
+  for(const person of members){
+    const row=el('div','','bar person')
+    const text=el('div','','grow')
+    text.append(el('strong',person.name),el('small',({admin:'Administrador',member:person.proposals?'Membro · pode solicitar bots':'Membro',viewer:'Observador'})[person.role]))
+    row.append(avatar(person.name),text)
+    if(person.role!=='admin')row.append(button('Editar acesso',()=>accessForm(person)))
+    root.append(row)
+  }
+  root.append(el('h3','Atividade de acesso'))
+  if(!state.project.log.length)root.append(el('p','As alterações de acesso aparecerão aqui.'))
+  for(const entry of state.project.log){
+    const row=el('div','','bar audit')
+    row.append(el('span',entry.actor+' · '+entry.action+' '+entry.subject,'grow'),el('small',new Date(entry.created).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'})))
+    root.append(row)
+  }
 }
 function modal(ref,title){
   selected=null
@@ -119,8 +255,9 @@ dialog.onclose=()=>{selected=null;$('#detail').replaceChildren()}
 async function refresh(){
   const data=await api('state')
   if(state && data.revision<state.revision)return
-  if(state && state.name!==data.name)return location.reload()
-  if(state && state.revision===data.revision && state.members===data.members &&
+  if(state && (state.name!==data.name||state.project.role!==data.project.role||state.project.proposals!==data.project.proposals))return location.reload()
+  if(state && state.revision===data.revision && state.members===data.members && JSON.stringify(state.projects)===JSON.stringify(data.projects)&&
+      JSON.stringify(state.project.directory)===JSON.stringify(data.project.directory)&&
       state.github===data.github && JSON.stringify(state.transports)===JSON.stringify(data.transports) && state.agents.join()===data.agents.join())return
   const old=state?.tasks.find(t=>t.id===selected)
   if(data.bots.length!==botNames.size||data.bots.some(b=>botNames.get('@'+b.handle)!==b.displayName)){
@@ -128,8 +265,17 @@ async function refresh(){
     namesVersion++
   }
   state=data
+  $('#workspace').replaceChildren(...state.projects.map(p=>new Option(p.name,p.id,false,p.id===projectId)))
+  $('#currentProject').textContent=projectName()
+  if($('#title').textContent)document.title=$('#title').textContent+' · '+projectName()
+  $('#addProject').hidden=$('[data-view=access]').hidden=!state.admin
+  $('[data-view=github]').hidden=!state.admin||projectId!==1
+  const pending=state.project.requests.filter(b=>b.phase===(state.admin?'pending':'ready')).length
+  $('#requestCount').hidden=!pending
+  $('#requestCount').textContent=pending
+  $('#send').hidden=readOnly()
   $('#who').textContent=state.name
-  $('#role').textContent=state.admin?'Administrador':'Membro'
+  $('#role').textContent=state.admin?'Administrador':readOnly()?'Observador':'Membro'
   $('#invite').hidden=!state.admin
   $('#initial').replaceChildren(avatar(state.name))
   $('#count').textContent=state.tasks.filter(t=>t.status==='review').length
@@ -144,11 +290,12 @@ async function refresh(){
     if(bot.displayName)identity.append(el('small','@'+bot.handle))
     row.append(avatar(bot.handle,true),identity)
     if(bot.pending)row.append(el('small',bot.pending,'inboxCount'))
+    if(readOnly())row.disabled=true
     row.title='Mencionar @'+bot.handle
     return row
   }))
   if(view==='board'||view==='review')renderBoard()
-  if(view==='agents')settings()
+  if(view==='agents'||view==='access')settings()
   updateContact()
   if(view==='chat')renderMessages()
   const next=state.tasks.find(t=>t.id===selected)
@@ -236,12 +383,13 @@ function openTask(id){
     if(event.note)line.append(el('p',event.note))
     detail.append(line)
   }
+  if(readOnly())return
   const row=el('div','','bar actions')
   if(t.status==='queued'){
     const agent=el('select')
     agent.setAttribute('aria-label','Agente')
     for(const a of state.agents)agent.add(new Option(a==='GrokBot'?'Grok · plano':a,a))
-    if(state.admin)for(const bot of state.bots.filter(b=>b.board))agent.add(new Option(memberLabel('@'+bot.handle),'@'+bot.handle))
+    if(state.admin)for(const bot of state.bots.filter(b=>b.board&&t.source>b.since))agent.add(new Option(memberLabel('@'+bot.handle),'@'+bot.handle))
     const hint=el('p')
     const start=button('',()=>act(agent.value.startsWith('@')?'delegate':'start',{agent:agent.value}),'primary')
     agent.onchange=()=>{
@@ -282,7 +430,7 @@ function create(data){
   })
 }
 function newTask(){
-  modal('MARACUJÁ CORE','Nova tarefa')
+  modal(projectName(),'Nova tarefa')
   const title=el('textarea')
   title.placeholder='O que precisa ser feito?'
   title.maxLength=800
@@ -438,10 +586,10 @@ function messageLine(m,compact=false){
     startReply(m)
   })
   reply.prepend(icon('reply'))
-  actions.append(reply)
+  if(!readOnly())actions.append(reply)
   if(!compact){
     if(m.related)actions.append(button('Abrir '+m.related,()=>openTask(m.related)))
-    else if(!m.bot)actions.append(button('Criar tarefa',()=>create({source:m.id})))
+    else if(!m.bot&&!readOnly())actions.append(button('Criar tarefa',()=>create({source:m.id})))
     if(m.replyTo)actions.append(button('Ver conversa',()=>showContext(m.id)))
     for(const [handle,status] of Object.entries(m.receipts||{})){
       const flag=el('small','@'+handle+' · '+receiptNames[status],'receipt '+status)
@@ -707,10 +855,10 @@ function addBot(){
   const board=el('input')
   board.type='checkbox'
   scope.append(board,el('span','Permitir leitura, criação, delegação e entrega de tarefas'))
-  const submit=button('Gerar chave',()=>changeBot({action:'add',displayName:field.value,handle:handle.value,board:board.checked,platform:platform.value},submit),'primary')
+  const submit=button(state.admin?'Gerar chave':'Enviar solicitação',()=>changeBot({action:state.admin?'add':'request',displayName:field.value,handle:handle.value,board:board.checked,platform:platform.value},submit),'primary')
   $('#detail').append(label,mentionLabel,
     el('p','O nome aceita espaços e acentos. O identificador é fixo e serve para as @menções. Ele pode ser diferente do nome na plataforma.','botHint'),platform,
-    el('p','O bot poderá ler o histórico de #engenharia e publicar mensagens para toda a equipe. A memória privada fica na origem.'),scope,submit)
+    el('p',!state.admin?'O administrador decide sobre o canal, o quadro e o histórico de '+projectName()+'. Você gera a chave após a aprovação.':'O bot poderá ler o histórico de #engenharia e publicar mensagens para toda a equipe. A memória privada fica na origem.'),scope,submit)
   field.focus()
 }
 function editBot(bot){
@@ -721,9 +869,10 @@ function editBot(bot){
   field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();save.click()}}
   const edit=el('div','','editName')
   edit.append(label,save)
-  $('#detail').append(edit,el('p','O identificador @'+handle+' e a chave permanecem iguais. Deixe o nome em branco para exibir só o identificador.','botHint'))
-  const buttons=el('div','','bar actions')
+  if(state.admin)$('#detail').append(edit,el('p','O identificador @'+handle+' e a chave permanecem iguais. Deixe o nome em branco para exibir só o identificador.','botHint'))
+  const buttons=el('div','','bar actions botActions')
   for(const [action,name] of [['rotate','Trocar chave'],['revoke','Revogar acesso']]){
+    if(action==='rotate'&&!bot.mine)continue
     const b=button(name,()=>{
       const go=button('Confirmar',()=>changeBot({action,handle},go),'primary')
       buttons.replaceChildren(button('Cancelar',()=>editBot(bot)),go)
@@ -731,7 +880,13 @@ function editBot(bot){
     })
     buttons.append(b)
   }
-  connectionSteps(handle,bot.platform)
+  if(state.admin&&bot.board){
+    const restrict=button('Retirar quadro',()=>{
+      if(confirm('Manter somente o canal para @'+handle+'?'))changeBot({action:'restrict',handle},restrict)
+    })
+    buttons.append(restrict)
+  }
+  if(bot.mine)connectionSteps(handle,bot.platform)
   $('#detail').append(
     el('p',({sending:'Enviando aviso à plataforma…',accepted:'Último aviso aceito pela plataforma. A resposta pode demorar.',unknown:'Aviso sem confirmação. Confira a rotina na plataforma.'})[bot.wake]||'Sem avisos automáticos registrados.'),
     el('p','Para manter a identidade do bot, use uma chave exclusiva na plataforma de origem.'),buttons)
@@ -739,30 +894,34 @@ function editBot(bot){
 function botRoster(root){
   const head=el('div','','bar rosterHead')
   head.append(el('strong','Bots da equipe'),el('span',String(state.bots.length),'botCount'),el('div','','grow'))
-  if(state.admin)head.append(button('Conectar bot',addBot,'primary'))
+  if(state.project.proposals)head.append(button(state.admin?'Conectar bot':'Solicitar bot',addBot,'primary'))
   root.append(head)
-  if(!state.bots.length)root.append(el('p','Conecte um bot do OpenBot ou do Grok Bot para conversar em #engenharia usando @menções.'))
+  requests(root)
+  if(!state.bots.length&&!state.project.requests.length)root.append(el('p',state.project.proposals?'Conecte um bot do OpenBot ou do Grok Bot para conversar em #engenharia usando @menções.':'Nenhum bot conectado a este projeto.'))
   for(const bot of state.bots){
     const row=el('div','','botRow bar')
     const box=el('div','','grow')
     const title=el('strong',bot.displayName||'@'+bot.handle)
     if(bot.displayName)title.append(el('small','@'+bot.handle,'botHandle'))
-    box.append(title,el('p',bot.platform+' · '+(bot.board?'Canal e quadro':'Canal')))
-    if(state.admin)box.append(el('small',bot.seen?(bot.identityChecked?'Identidade consultada':'Contato MCP')+' · '+new Date(bot.seen).toLocaleString('pt-BR'):'Aguardando conexão',bot.identityChecked?'verified':''))
+    box.append(title,el('p',bot.platform+' · '+(bot.board?'Canal e quadro':'Canal')+' · '+bot.owner),el('small',bot.since?'Desde a ativação':'Histórico disponível'))
+    if(state.admin||bot.mine)box.append(el('small',bot.seen?(bot.identityChecked?'Identidade consultada':'Contato MCP')+' · '+new Date(bot.seen).toLocaleString('pt-BR'):'Aguardando conexão',bot.identityChecked?'verified':''))
     if(bot.pending)box.append(el('small',bot.pending+(bot.pending===1?' pendente':' pendentes'),'inboxCount'))
     const chat=button('Mencionar',()=>mention(bot.handle))
-    row.append(avatar(bot.handle,true),box,chat)
-    if(state.admin)row.append(button(bot.seen?'Gerenciar':'Vincular',()=>editBot(bot)))
+    row.append(avatar(bot.handle,true),box)
+    if(!readOnly())row.append(chat)
+    if(state.admin||bot.mine)row.append(button(bot.seen||!bot.mine?'Gerenciar':'Vincular',()=>editBot(bot)))
     root.append(row)
   }
-  root.append(el('h3','Assistentes de planejamento'),el('p','Estes adaptadores geram planos para cartões. Funcionam separadamente dos bots da equipe.'))
+  if(projectId===1&&state.admin)root.append(el('h3','Assistentes de planejamento'),el('p','Estes adaptadores geram planos para cartões. Funcionam separadamente dos bots da equipe.'))
 }
 
 function settings(){
   const root=$('#settings')
   root.replaceChildren()
+  if(view==='access')return accessPage(root)
   if(view==='agents'){
     botRoster(root)
+    if(!state.admin||projectId!==1)return
     const via=state.transports||{}
     const agents={
       OpenBot:via.OpenBot==='Team API'?'Conversa local com a Team API do OpenBot.':'Tarefas delegadas a um agente do openbot.run via MCP.',
@@ -829,16 +988,16 @@ function go(next){
   view=next
   $('#shell').classList.remove('expanded')
   for(const b of all('[data-view]'))b.classList.toggle('active',b.dataset.view===view)
-  const heading={board:'Quadro de tarefas',chat:'#engenharia',review:'Revisões pendentes',agents:'Agentes',github:'GitHub'}[view]
-  $('#where').textContent={board:'Projetos',chat:'Canais',review:'Revisões',agents:'Agentes',github:'GitHub'}[view]
+  const heading={board:'Quadro de tarefas',chat:'#engenharia',review:'Revisões pendentes',agents:'Agentes',access:'Acessos',github:'GitHub'}[view]
+  $('#where').textContent={board:'Projetos',chat:'Canais',review:'Revisões',agents:'Agentes',access:'Acessos',github:'GitHub'}[view]
   $('#title').textContent=heading
-  document.title=heading+' · Maracujá'
-  $('#new').hidden=!['board','review','chat'].includes(view)
+  document.title=heading+' · '+projectName()
+  $('#new').hidden=readOnly()||!['board','review','chat'].includes(view)
   $('#project').hidden=!['board','review'].includes(view)
   $('#chat').hidden=view!=='chat'
   $('#channelInfo').hidden=view!=='chat'
   hidePicker()
-  $('#settings').hidden=!['github','agents'].includes(view)
+  $('#settings').hidden=!['github','agents','access'].includes(view)
   $('#category').value=$('#search').value=''
   $('#page').scrollTop=0
   if(!$('#project').hidden)renderBoard()
@@ -854,10 +1013,19 @@ async function boot(){
   first=session.first
   setup=session.setup
   if(!session.name)return loginForm()
+  if(!session.projects.length){
+    $('#noProject').hidden=false
+    $('#retry').onclick=()=>location.reload()
+    $('#leave').onclick=$('#exit').onclick
+    return
+  }
+  const selectedId=Number(new URLSearchParams(location.search).get('project'))
+  projectId=session.projects.find(p=>p.id===selectedId)?.id||session.projects[0].id
+  if(projectId!==selectedId)history.replaceState(null,'','/?project='+projectId)
   await refresh()
   $('#shell').hidden=false
   go('board')
-  events=new EventSource('/api/events')
+  events=new EventSource('/api/events?project='+projectId)
   events.onmessage=()=>{
     $('#connection').textContent='Conectado'
     $('#connection').classList.add('online')
@@ -866,7 +1034,7 @@ async function boot(){
   events.onerror=()=>{
     $('#connection').textContent='Reconectando'
     $('#connection').classList.remove('online')
-    api('session').then(s=>{if(!s.name)location.reload()}).catch(()=>{})
+    api('session').then(s=>{if(!s.name||!s.projects.some(p=>p.id===projectId))location.reload()}).catch(()=>{})
   }
 }
 boot().catch(e=>showError(e.message))

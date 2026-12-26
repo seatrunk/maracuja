@@ -33,20 +33,31 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     CREATE INDEX IF NOT EXISTS bot_rate ON bot_requests(handle,created);")
 }
 
-pub fn roster(db: &Connection, admin: bool) -> rusqlite::Result<Vec<Value>> {
+pub fn roster(
+    db: &Connection,
+    pid: i64,
+    admin: bool,
+    viewer: Option<i64>,
+) -> rusqlite::Result<Vec<Value>> {
     let mut query = db.prepare_cached(
         "SELECT b.handle,b.platform,b.board,b.seen,b.wake_status,c.checked,
-            (SELECT count(*) FROM bot_inbox i WHERE i.handle=b.handle AND i.pending=1), n.name
+            (SELECT count(*) FROM bot_inbox i WHERE i.handle=b.handle AND i.pending=1), n.name,u.name,b.owner,b.since_id
          FROM bots b LEFT JOIN bot_identity_checks c USING(handle)
          LEFT JOIN bot_display_names n USING(handle)
-         WHERE b.token IS NOT NULL ORDER BY b.handle",
+         JOIN users u ON u.id=b.owner WHERE b.pid=? AND b.token IS NOT NULL ORDER BY b.handle",
     )?;
     query
-        .query_map([], |row| {
+        .query_map([pid], |row| {
+            let own = viewer == Some(row.get::<_, i64>(9)?);
             let private_time = |column: usize| -> rusqlite::Result<Option<u64>> {
-                if admin { row.get(column) } else { Ok(None) }
+                if admin || own {
+                    row.get(column)
+                } else {
+                    Ok(None)
+                }
             };
             Ok(json!({
+                "owner":row.get::<_,String>(8)?,"mine":own,"since":row.get::<_,i64>(10)?,
                 "displayName":row.get::<_,Option<String>>(7)?,
                 "handle":row.get::<_,String>(0)?, "platform":row.get::<_,String>(1)?,
                 "board":row.get::<_,bool>(2)?, "pending":row.get::<_,i64>(6)?,
@@ -65,6 +76,7 @@ pub struct Change {
     display_name: Option<String>,
     platform: Option<String>,
     board: Option<bool>,
+    history: Option<bool>,
 }
 fn valid(s: &str) -> bool {
     (2..=24).contains(&s.len())
@@ -104,51 +116,147 @@ pub async fn manage(
     h: HeaderMap,
     Json(change): Json<Change>,
 ) -> Result<Json<Value>> {
-    let result=app.sql(move|db|{
-        let tx=db.transaction()?;
-        if !auth::user(&tx,&h)?.admin{return Err(Error(403,"Somente o administrador pode conectar bots."))}
-        let name=change.handle.trim().trim_start_matches('@').to_ascii_lowercase();
-        if !valid(&name){return Err(Error(400,"Use 2 a 24 caracteres. Comece com uma letra e use letras sem acento, números, _ ou -."))}
-        let token=matches!(change.action.as_str(),"add"|"rotate").then(||format!("mar_{}",auth::random()));
-        let hash=token.as_deref().map(auth::digest);
-        match change.action.as_str(){
-            "add"=>{
-                let platform=change.platform.as_deref().unwrap_or("");
-                if !matches!(platform,"OpenBot"|"Grok Bot"|"MCP"){return Err(Error(400,"Plataforma inválida."))}
-                if tx.query_row("SELECT count(*) FROM bots WHERE token IS NOT NULL",[],|r|r.get::<_,usize>(0))?>=50{return Err(Error(409,"Limite de 50 bots ativos."))}
-                if tx.query_row("SELECT EXISTS(SELECT 1 FROM users WHERE name=?)",[&name],|r|r.get::<_,bool>(0))? ||
-                  tx.execute("INSERT OR IGNORE INTO bots(handle,platform,token,board) VALUES(?,?,?,?)",params![name,platform,hash,change.board.unwrap_or(false)])?==0{
-                    return Err(Error(409,"Esse identificador está reservado. Escolha outro."))
-                }
-                if let Some(label) = change.display_name.as_deref(){
-                    set_display_name(&tx, &name, label)?;
-                }
-            }
-            "rename"=>{
-                if !tx.query_row("SELECT EXISTS(SELECT 1 FROM bots WHERE handle=? AND token IS NOT NULL)",[&name],|r|r.get::<_,bool>(0))?{
-                    return Err(Error(404,"Bot indisponível."))
-                }
-                let label=change.display_name.as_deref().ok_or(Error(400,"Falta o nome de exibição."))?;
-                set_display_name(&tx,&name,label)?;
-            }
-            "rotate"|"revoke"=>{
-                if tx.execute("UPDATE bots SET token=?,seen=NULL,wake_status=NULL WHERE handle=? AND token IS NOT NULL",params![hash,name])?==0{return Err(Error(404,"Bot indisponível."))}
-                if change.action=="revoke"{
-                    tx.execute("UPDATE bot_inbox SET pending=0,wake=0 WHERE handle=?",[&name])?;
-                }
-            }
-            _=>return Err(Error(400,"Ação desconhecida.")),
-        }
-        bump(&tx)?;
-        tx.commit()?;
-        Ok(match token {
-            Some(value)=>json!({"token":value,"handle":name}),
-            None if change.action=="rename"=>json!({"renamed":true,"handle":name}),
-            None=>json!({"revoked":true})
-        })
-    }).await?;
-    app.notify();
+    let (result, pid) = app.sql(move |db| apply_change(db, &h, change)).await?;
+    app.notify(pid);
     Ok(Json(result))
+}
+
+fn apply_change(db: &mut Connection, h: &HeaderMap, change: Change) -> Result<(Value, i64)> {
+    let tx = db.transaction()?;
+    let u = auth::user(&tx, h)?;
+    let pid = u.pid;
+    let name = change
+        .handle
+        .trim()
+        .trim_start_matches('@')
+        .to_ascii_lowercase();
+    let action = change.action.as_str();
+    let denied = Error(403, "Você não pode gerenciar este bot.");
+    if !u.admin
+        && (!u.proposals
+            || u.role != "member"
+            || !matches!(action, "request" | "claim" | "rotate" | "revoke"))
+    {
+        return Err(denied);
+    }
+    if !valid(&name) {
+        return Err(Error(
+            400,
+            "Use 2 a 24 caracteres. Comece com uma letra e use letras sem acento, números, _ ou -.",
+        ));
+    }
+    let token =
+        matches!(action, "add" | "rotate" | "claim").then(|| format!("mar_{}", auth::random()));
+    let hash = token.as_deref().map(auth::digest);
+    if matches!(action, "claim" | "add")
+        && tx.query_row(
+            "SELECT count(*) FROM bots WHERE token IS NOT NULL",
+            [],
+            |r| r.get::<_, usize>(0),
+        )? >= 50
+    {
+        return Err(Error(409, "Limite de 50 bots ativos."));
+    }
+    let audit;
+    if matches!(action, "add" | "request") {
+        let platform = change.platform.as_deref().unwrap_or("");
+        if !matches!(platform, "OpenBot" | "Grok Bot" | "MCP") {
+            return Err(Error(400, "Plataforma inválida."));
+        }
+        if u.admin != (action == "add") {
+            return Err(denied);
+        }
+        if !u.admin && tx.query_row("SELECT count(*) FROM bots WHERE pid=? AND owner=? AND phase IN ('active','pending','ready')",params![pid,u.id],|r|r.get::<_,usize>(0))?>=3{
+                return Err(Error(409,"Limite de três bots por membro neste projeto."))
+            }
+        let phase = if u.admin { "active" } else { "pending" };
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM users WHERE name=?)",[&name],|r|r.get::<_,bool>(0))? ||
+                tx.execute("INSERT OR IGNORE INTO bots(handle,platform,token,board,pid,owner,phase) VALUES(?,?,?,?,?,?,?)",params![name,platform,hash,change.board.unwrap_or(false),pid,u.id,phase])?==0{
+                return Err(Error(409,"Esse identificador está reservado. Escolha outro."))
+            }
+        if let Some(label) = change.display_name.as_deref() {
+            set_display_name(&tx, &name, label)?;
+        }
+        audit = if u.admin { "Conectou" } else { "Solicitou" };
+    } else {
+        let (owner, phase, board): (i64, String, bool) = tx
+            .query_row(
+                "SELECT owner,phase,board FROM bots WHERE pid=? AND handle=?",
+                params![pid, name],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .ok_or(Error(404, "Bot indisponível."))?;
+        let mine = owner == u.id;
+        if !u.admin && !mine {
+            return Err(denied);
+        }
+        match action {
+            "approve" if phase == "pending" => {
+                let allow = board && change.board.unwrap_or(false);
+                let history = change.history.unwrap_or(false);
+                tx.execute(
+                    "UPDATE bots SET board=?,phase='ready',since_id=? WHERE handle=?",
+                    params![allow, if history { 0 } else { -1 }, name],
+                )?;
+                audit = match (allow, history) {
+                    (true, true) => "Aprovou canal, quadro e histórico de",
+                    (true, false) => "Aprovou canal e quadro sem histórico para",
+                    (false, true) => "Aprovou canal com histórico para",
+                    _ => "Aprovou canal sem histórico para",
+                };
+            }
+            "deny" if phase == "pending" => {
+                tx.execute("UPDATE bots SET phase='denied' WHERE handle=?", [&name])?;
+                audit = "Recusou";
+            }
+            "claim" if phase == "ready" && mine => {
+                tx.execute("UPDATE bots SET token=?,phase='active',since_id=CASE WHEN since_id=-1 THEN coalesce((SELECT max(id) FROM messages WHERE pid=?),0) ELSE 0 END WHERE handle=?",params![hash,pid,name])?;
+                audit = "Gerou chave para";
+            }
+            "rename" if phase == "active" => {
+                set_display_name(
+                    &tx,
+                    &name,
+                    change
+                        .display_name
+                        .as_deref()
+                        .ok_or(Error(400, "Falta o nome de exibição."))?,
+                )?;
+                audit = "Renomeou";
+            }
+            "restrict" if phase == "active" && board => {
+                tx.execute("UPDATE bots SET board=0 WHERE handle=?", [&name])?;
+                audit = "Retirou acesso ao quadro de";
+            }
+            "rotate" if phase == "active" && mine => {
+                tx.execute(
+                    "UPDATE bots SET token=?,seen=NULL,wake_status=NULL WHERE handle=?",
+                    params![hash, name],
+                )?;
+                audit = "Trocou a chave de";
+            }
+            "revoke" if matches!(phase.as_str(), "active" | "pending" | "ready" | "denied") => {
+                tx.execute("UPDATE bots SET token=NULL,phase='revoked',seen=NULL,wake_status=NULL WHERE handle=?",[&name])?;
+                tx.execute(
+                    "UPDATE bot_inbox SET pending=0,wake=0 WHERE handle=?",
+                    [&name],
+                )?;
+                audit = "Revogou";
+            }
+            _ => return Err(Error(409, "Ação indisponível. Confira o estado do bot.")),
+        }
+    }
+    projects::log(&tx, pid, &u.name, audit, &format!("@{name}"))?;
+    bump(&tx, pid)?;
+    tx.commit()?;
+    let result = match token {
+        Some(value) => json!({"token":value,"handle":name}),
+        None if action == "rename" => json!({"renamed":true,"handle":name}),
+        None if action == "revoke" => json!({"revoked":true}),
+        None => json!({"action":action,"handle":name}),
+    };
+    Ok((result, pid))
 }
 
 // Only explicit mentions create inbox entries. No automatic platform calls for bot messages.
@@ -173,16 +281,23 @@ pub fn address(
             .unwrap_or("")
             .to_ascii_lowercase();
         if valid(&handle) && sender != Some(&handle) {
-            db.execute("INSERT OR IGNORE INTO bot_inbox(handle,message,wake) SELECT handle,?,? FROM bots WHERE handle=? AND token IS NOT NULL",params![mid,wake,handle])?;
+            db.execute("INSERT OR IGNORE INTO bot_inbox(handle,message,wake) SELECT handle,?,? FROM bots WHERE handle=? AND token IS NOT NULL AND pid=(SELECT pid FROM messages WHERE id=?)",params![mid,wake,handle,mid])?;
         }
     }
     Ok(())
 }
-pub fn assign(db: &Connection, t: &mut Value, actor: &str, target: &str, wake: bool) -> Result<()> {
+pub fn assign(
+    db: &Connection,
+    pid: i64,
+    t: &mut Value,
+    actor: &str,
+    target: &str,
+    wake: bool,
+) -> Result<()> {
     let name = target.trim_start_matches('@');
     if !db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM bots WHERE handle=? AND token IS NOT NULL AND board=1)",
-        [name],
+        "SELECT EXISTS(SELECT 1 FROM bots WHERE handle=? AND token IS NOT NULL AND board=1 AND pid=? AND since_id<?)",
+        params![name,pid,t["source"].as_i64()],
         |r| r.get::<_, bool>(0),
     )? {
         return Err(Error(403, "Bot indisponível ou sem acesso ao quadro."));
@@ -190,7 +305,7 @@ pub fn assign(db: &Connection, t: &mut Value, actor: &str, target: &str, wake: b
     let owner = format!("@{name}");
     let id = t["id"].as_str().ok_or(Error(500, "Cartão sem ID."))?;
     let text = format!("{owner} recebeu a tarefa {id}.");
-    let mid = post(db, actor, &text, actor.starts_with('@'), Some(id))?;
+    let mid = post(db, pid, actor, &text, actor.starts_with('@'), Some(id))?;
     address(db, mid, &text, None, wake)?;
     t["agent"] = json!(owner);
     t["owner"] = json!(owner);
@@ -199,6 +314,8 @@ pub fn assign(db: &Connection, t: &mut Value, actor: &str, target: &str, wake: b
 }
 
 struct Bot {
+    pid: i64,
+    since: i64,
     handle: String,
     board: bool,
 }
@@ -254,15 +371,16 @@ pub async fn mcp(
     {
         return Err(Error(400, "Versão MCP incompatível."));
     }
-    let (reply,changed)=app.sql(move |db|{
+    let (reply,changed,pid)=app.sql(move |db|{
         let tx=db.transaction()?;
-        let bot=tx.query_row("SELECT handle,board FROM bots WHERE token=?",[key],|r|Ok(Bot{handle:r.get(0)?,board:r.get(1)?})).optional()?.ok_or(Error(401,"Chave inválida ou revogada."))?;
+        let bot=tx.query_row("SELECT b.handle,b.board,b.pid,b.since_id FROM bots b JOIN users u ON b.owner=u.id
+        WHERE b.token=? AND b.phase='active' AND (u.admin=1 OR EXISTS (SELECT 1 FROM access a WHERE a.uid=u.id AND a.pid=b.pid AND a.role='member' AND a.proposals=1))",[key],|r|Ok(Bot{handle:r.get(0)?,board:r.get(1)?,pid:r.get(2)?,since:r.get(3)?})).optional()?.ok_or(Error(401,"Chave inválida ou revogada."))?;
         if body.get("id").is_none() && body["jsonrpc"]=="2.0" && body["method"].as_str().is_some_and(|m|m.starts_with("notifications/")){
-            return Ok((None,false))
+            return Ok((None,false,bot.pid))
         }
         let (v,changed)=match dispatch(&tx,&bot,&body){
             Ok(v)=>v,
-            Err(Error(code,s)) if code<500=>return Ok((Some(json!({"jsonrpc":"2.0","id":body["id"],"result":{"isError":true,"content":[{"type":"text","text":s}]}})),false)),
+            Err(Error(code,s)) if code<500=>return Ok((Some(json!({"jsonrpc":"2.0","id":body["id"],"result":{"isError":true,"content":[{"type":"text","text":s}]}})),false,bot.pid)),
             Err(e)=>return Err(e)
         };
         let seen=tx.execute("UPDATE bots SET seen=? WHERE handle=? AND (seen IS NULL OR seen<?)",params![now(),bot.handle,now().saturating_sub(60000)])?>0;
@@ -272,12 +390,12 @@ pub async fn mcp(
             && tx.execute("INSERT OR IGNORE INTO bot_identity_checks(handle,checked) VALUES(?,?)",
                 params![bot.handle,now()])?>0;
         let changed = changed || seen || checked;
-        if changed{bump(&tx)?;}
+        if changed{bump(&tx,bot.pid)?;}
         tx.commit()?;
-        Ok((Some(v),changed))
+        Ok((Some(v),changed,bot.pid))
     }).await?;
     if changed {
-        app.notify()
+        app.notify(pid)
     }
     Ok(match reply {
         Some(v) => Json(v).into_response(),

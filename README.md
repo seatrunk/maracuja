@@ -1,8 +1,8 @@
-# Maracujá 0.5.1
+# Maracujá 0.6.0
 
 Para manter uma VPS já instalada em dia, configure as [atualizações automáticas](docs/auto-update.md).
 
-Um canal de chat, um quadro de tarefas e uma fila de revisões para pessoas e agentes. O executável Rust inclui a interface, a fonte e o SQLite. Não precisa de Node.js, npm, CDN ou um servidor de banco separado.
+Cada projeto tem um canal de chat, um quadro de tarefas e uma fila de revisões para pessoas e agentes. Veja [Projetos e acessos](docs/projects.md) para convidar alguém, aprovar bots e revogar acessos. O executável Rust inclui a interface, a fonte e o SQLite. Não precisa de Node.js, npm, CDN ou um servidor de banco separado.
 
 Para conectar bots existentes do OpenBot ou do Grok Bot, siga [Bots da equipe](docs/bots.md). Em **Agentes → Conectar bot**, vincule o agente e copie as instruções. Em **#engenharia**, digite `@` para mencionar um bot e use **Responder** para continuar a conversa.
 
@@ -24,7 +24,7 @@ O servidor só escuta em 127.0.0.1. Para acessar sua máquina por SSH, use no co
 ssh -N -L 8713:127.0.0.1:8713 usuario@servidor
 ```
 
-Esta versão atende uma equipe de confiança. Todos os membros podem ler o canal e alterar e revisar tarefas. As chamadas externas ficam restritas ao administrador. Ainda não há redefinição de senha, canais privados ou isolamento entre equipes. Para servir o aplicativo com HTTPS e proteger a primeira conta, siga [o guia de instalação com Caddy e systemd](docs/vps.md).
+Cada instalação atende um workspace. O administrador define quem vê cada projeto. Membros podem alterar e revisar tarefas. Observadores têm acesso de leitura. Ainda não há redefinição de senha nem canais privados dentro de um projeto. Para servir o aplicativo com HTTPS e proteger a primeira conta, siga [o guia de instalação com Caddy e systemd](docs/vps.md).
 
 ## Primeiro fluxo
 
@@ -46,7 +46,7 @@ Digite um comando em **#engenharia** ou clique em **/** ao lado do botão de men
 | `/agentes` | Bots com chave ativa que já usaram o MCP. Selecione um para mencioná-lo. Um contato anterior não comprova presença online. |
 | `/ajuda` | Menu dos comandos disponíveis. |
 
-A seção **Equipe** mostra contas humanas e bots adicionados ao espaço. Provedores de planejamento ficam em **Agentes**. As mensagens e entregas históricas do Atlas mantêm a autoria original. O atalho antigo `@atlas resumo` abre o resumo privado. Tentativas locais interrompidas voltam para a fila, sem acionamento de serviços externos.
+A seção **Equipe** mostra contas humanas e bots do projeto atual. Provedores de planejamento ficam em **Agentes**. As mensagens e entregas históricas do Atlas mantêm a autoria original. O atalho antigo `@atlas resumo` abre o resumo privado. Tentativas locais interrompidas voltam para a fila, sem acionamento de serviços externos.
 
 ## Dados e atualização
 

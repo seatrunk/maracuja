@@ -148,14 +148,16 @@
   <button type="button" class="plain" id="join">Tenho um convite</button>
  </form>
 </section>
+<section id="noProject" hidden><h2>Sem projetos disponíveis</h2><p>Peça ao administrador acesso a um projeto para esta conta.</p><button id="retry" class="primary">Atualizar</button><button id="leave">Sair</button></section>
 <div id="shell" hidden>
  <aside>
   <div class="brand"><svg><use href="#fruit"/></svg>maracujá</div>
   <nav>
-   <div class="sectionTitle">Workspace</div>
+   <div class="bar projectPicker"><select id="workspace" aria-label="Projeto atual"></select><button id="addProject" aria-label="Novo projeto" title="Novo projeto" hidden><i data-icon="plus"></i></button></div>
    <button data-view="board"><i data-icon="columns-3"></i>Quadro</button>
    <button data-view="review"><i data-icon="circle-check"></i>Revisões<span id="count"></span></button>
-   <button data-view="agents"><i data-icon="bot"></i>Agentes</button>
+   <button data-view="agents"><i data-icon="bot"></i>Agentes<span id="requestCount" hidden></span></button>
+   <button data-view="access" hidden><i data-icon="user"></i>Acessos</button>
    <button data-view="github"><i data-icon="git-pull-request"></i>GitHub</button>
    <div class="sectionTitle">Canais</div>
    <button data-view="chat"><i data-icon="hash"></i>engenharia</button>
@@ -167,7 +169,7 @@
   <div class="profile"><span id="initial"></span><div><strong id="who"></strong><small id="role"></small></div><button id="exit" title="Sair" aria-label="Sair"><i data-icon="log-out"></i></button></div>
  </aside>
  <main>
-  <header><button id="menu" aria-label="Menu"><i data-icon="menu"></i></button><i data-icon="layers"></i>Maracujá Core <span class="slash">/</span><strong id="where"></strong><div class="grow"></div><span id="connection" role="status">Conectando</span></header>
+  <header><button id="menu" aria-label="Menu"><i data-icon="menu"></i></button><i data-icon="layers"></i><span id="currentProject"></span> <span class="slash">/</span><strong id="where"></strong><div class="grow"></div><span id="connection" role="status">Conectando</span></header>
   <div id="page">
    <div class="bar heading"><h1 id="title"></h1><div id="channelInfo" class="bar" hidden></div><div class="grow"></div><button id="new" class="primary"><i data-icon="plus"></i>Nova tarefa</button></div>
    <section id="project">

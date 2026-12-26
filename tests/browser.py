@@ -1,5 +1,6 @@
 """Run with Python Playwright and Chromium after cargo build --release."""
 import os
+import re
 import json
 import urllib.request
 from pathlib import Path
@@ -38,7 +39,8 @@ def run(browser, url, width):
         p.click(selector)
 
     menu('#invite')
-    invite=p.locator('#detail input').input_value()
+    p.get_by_role('button',name='Gerar convite').click()
+    invite=p.locator('#detail input[readonly]').input_value()
     p.click('#close')
     member=browser.new_context()
     q=member.new_page()
@@ -212,6 +214,43 @@ def run(browser, url, width):
     click('Revogar acesso')
     click('Confirmar')
     expect(p.locator('.botRow')).to_have_count(0)
+    # The second project starts empty. A previous member has no access until granted.
+    menu('#addProject')
+    p.get_by_label('Nome do projeto').fill('CaixaKM')
+    click('Criar projeto')
+    expect(p.locator('#currentProject')).to_have_text('CaixaKM')
+    expect(p.locator('.card')).to_have_count(0)
+    expect(q.locator('#workspace option')).to_have_count(1)
+    menu('[data-view=access]')
+    click('Incluir pessoa')
+    click('Lia')
+    p.get_by_role('checkbox').check()
+    click('Salvar acesso')
+    expect(p.locator('.person')).to_have_count(2)
+    expect(q.locator("#workspace option")).to_have_count(2)
+    q.select_option('#workspace',label='CaixaKM')
+    expect(q.locator('#currentProject')).to_have_text('CaixaKM')
+    q.click('[data-view=agents]')
+    q.get_by_role('button',name='Solicitar bot').click()
+    q.get_by_label('Nome de exibição').fill('Hexa Developer')
+    q.get_by_role('checkbox').check()
+    q.get_by_role('button',name='Enviar solicitação').click()
+    expect(q.locator('.request')).to_contain_text('Aguardando aprovação')
+    expect(p.locator('.request')).to_contain_text('Lia')
+    if os.environ.get('CHAT_SCREENSHOTS'):
+        p.screenshot(path='/tmp/access-'+str(width)+'.png')
+    assert p.evaluate("document.querySelector('#page').scrollWidth <= document.querySelector('#page').clientWidth")
+    click('Analisar')
+    click('Aprovar acesso')
+    q.get_by_role('button',name='Gerar chave').click()
+    expect(q.locator('.copyLine input').last).to_have_value(re.compile('^Bearer mar_.*'))
+    q.get_by_role('button',name='Concluir').click()
+    expect(q.locator('.botRow')).to_contain_text('Canal · Lia')
+    click('Editar acesso')
+    p.on('dialog',lambda d:d.accept())
+    click('Remover acesso')
+    expect(q.locator('#currentProject')).to_have_text('Maracujá Core')
+    expect(q.locator('#workspace option')).to_have_count(1)
     menu('#exit')
     expect(p.locator('#username')).to_be_visible()
     assert not errors, errors

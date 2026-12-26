@@ -363,7 +363,12 @@ pub async fn test_connection(
     h: HeaderMap,
     Json(input): Json<Probe>,
 ) -> Result<Json<Value>> {
-    let admin = app.sql(move |db| Ok(auth::user(db, &h)?.admin)).await?;
+    let admin = app
+        .sql(move |db| {
+            let u = auth::user(db, &h)?;
+            Ok(u.admin && u.pid == 1)
+        })
+        .await?;
     if !admin || !app.agents.enabled(&input.agent) {
         return Err(Error(403, "Conexão indisponível."));
     }
@@ -382,7 +387,12 @@ pub async fn github(
     h: HeaderMap,
     Json(_): Json<Value>,
 ) -> Result<Json<Value>> {
-    let admin = app.sql(move |db| Ok(auth::user(db, &h)?.admin)).await?;
+    let admin = app
+        .sql(move |db| {
+            let u = auth::user(db, &h)?;
+            Ok(u.admin && u.pid == 1)
+        })
+        .await?;
     if !admin || !app.agents.github_ready() {
         return Err(Error(403, "GitHub MCP indisponível."));
     }

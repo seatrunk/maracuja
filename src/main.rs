@@ -2,6 +2,7 @@ mod agents;
 mod auth;
 mod board;
 mod bots;
+mod projects;
 mod site;
 
 use axum::{
@@ -30,7 +31,7 @@ struct App {
     site: Arc<site::Site>,
     db: Arc<Mutex<Connection>>,
     snapshot: board::Cache,
-    changes: broadcast::Sender<()>,
+    changes: broadcast::Sender<i64>,
     hashes: Arc<Semaphore>,
     slots: Arc<Semaphore>,
     agents: Arc<agents::Providers>,
@@ -66,8 +67,8 @@ impl App {
         .await
         .map_err(|_| Error(500, "Operação interrompida."))?
     }
-    fn notify(&self) {
-        let _ = self.changes.send(());
+    fn notify(&self, pid: i64) {
+        let _ = self.changes.send(pid);
     }
 }
 async fn guard(State(site): State<Arc<site::Site>>, req: Request, next: Next) -> Response {
@@ -87,12 +88,25 @@ async fn guard(State(site): State<Arc<site::Site>>, req: Request, next: Next) ->
     headers.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'".parse().unwrap());
     response
 }
-async fn events(State(app): State<App>, h: HeaderMap) -> Result<Response> {
+#[derive(serde::Deserialize)]
+struct Subscription {
+    project: Option<i64>,
+}
+async fn events(
+    State(app): State<App>,
+    h: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<Subscription>,
+) -> Result<Response> {
     let rx = app.changes.subscribe();
-    app.sql(move |db| auth::user(db, &h)).await?;
+    let pid = q.project.unwrap_or(1);
+    app.sql(move |db| auth::scoped(db, &h, pid)).await?;
     // Only a refresh hint travels over SSE. Data reads always recheck the session.
     let stream = tokio_stream::once(())
-        .chain(BroadcastStream::new(rx).map(|_| ()))
+        .chain(
+            BroadcastStream::new(rx)
+                .filter(move |p| !matches!(p,Ok(id) if *id!=pid && *id!=0))
+                .map(|_| ()),
+        )
         .map(|_| Ok::<_, std::convert::Infallible>(Event::default().data("refresh")));
     Ok(Sse::new(stream)
         .keep_alive(KeepAlive::default())
@@ -135,6 +149,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     bots::start(&app);
     let routes = Router::new()
         .route("/mcp", post(bots::mcp))
+        .route("/api/projects", post(projects::manage))
         .route("/api/bots", post(bots::manage))
         .route(
             "/favicon.svg",

@@ -22,6 +22,7 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
         INSERT OR IGNORE INTO meta VALUES(1,0);
     ")?;
     bots::init(&tx)?;
+    projects::init(&tx)?;
     let has_author: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='author')",
         [],
@@ -30,7 +31,7 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
     if !has_author {
         tx.execute_batch("ALTER TABLE messages ADD COLUMN author TEXT NOT NULL DEFAULT 'Local'; UPDATE messages SET author='Atlas' WHERE bot=1;")?;
     }
-    if revision(&tx)? == 0 && env::var("MARACUJA_EMPTY").as_deref() != Ok("1") {
+    if revision(&tx, 1)? == 0 && env::var("MARACUJA_EMPTY").as_deref() != Ok("1") {
         for (title, status, tag) in [
             ("Definir a linguagem visual do workspace", "done", "Design"),
             ("Revisar os convites da equipe", "review", "Produto"),
@@ -41,8 +42,8 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
             ("Mapear gargalos de desempenho", "working", "Pesquisa"),
             ("Prototipar o chat da equipe", "working", "Design"),
         ] {
-            let source = post(&tx, "Exemplo", title, false, None)?;
-            let mut t = create(&tx, source, tag, "Exemplo")?;
+            let source = post(&tx, 1, "Exemplo", title, false, None)?;
+            let mut t = create(&tx, 1, source, tag, "Exemplo")?;
             t["status"] = json!(status);
             if status == "review" {
                 t["attempt"] = json!(1);
@@ -50,42 +51,52 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
             }
             save(&tx, &t)?;
         }
-        bump(&tx)?;
+        bump(&tx, 1)?;
     }
     tx.commit()
 }
-fn revision(db: &Connection) -> rusqlite::Result<i64> {
-    db.query_row("SELECT revision FROM meta", [], |r| r.get(0))
+fn revision(db: &Connection, pid: i64) -> rusqlite::Result<i64> {
+    db.query_row("SELECT revision FROM projects WHERE id=?", [pid], |r| {
+        r.get(0)
+    })
 }
-pub(crate) fn bump(db: &Connection) -> rusqlite::Result<usize> {
-    db.execute("UPDATE meta SET revision=revision+1", [])
+pub(crate) fn bump(db: &Connection, pid: i64) -> rusqlite::Result<usize> {
+    db.execute("UPDATE projects SET revision=revision+1 WHERE id=?", [pid])
 }
 pub(crate) fn post(
     db: &Connection,
+    pid: i64,
     who: &str,
     text: &str,
     bot: bool,
     id: Option<&str>,
 ) -> rusqlite::Result<i64> {
     db.execute(
-        "INSERT INTO messages(text,bot,created,related,author) VALUES(?,?,?,?,?)",
-        params![text, bot, now(), id, who],
+        "INSERT INTO messages(text,bot,created,related,author,pid) VALUES(?,?,?,?,?,?)",
+        params![text, bot, now(), id, who, pid],
     )?;
     Ok(db.last_insert_rowid())
 }
-fn create(db: &Connection, source: i64, tag: &str, user: &str) -> rusqlite::Result<Value> {
-    create_for(db, source, tag, user, false)
+fn create(
+    db: &Connection,
+    pid: i64,
+    source: i64,
+    tag: &str,
+    user: &str,
+) -> rusqlite::Result<Value> {
+    create_for(db, pid, source, tag, user, false)
 }
 pub(crate) fn create_for(
     db: &Connection,
+    pid: i64,
     source: i64,
     tag: &str,
     user: &str,
     bot: bool,
 ) -> rusqlite::Result<Value> {
     let title: String = db.query_row(
-        "SELECT text FROM messages WHERE id=? AND bot=?",
-        params![source, bot],
+        "SELECT text FROM messages WHERE id=? AND bot=? AND pid=?",
+        params![source, bot, pid],
         |r| r.get(0),
     )?;
     let id: i64 = db.query_row("SELECT coalesce(max(rowid),0)+1 FROM tasks", [], |r| {
@@ -93,8 +104,8 @@ pub(crate) fn create_for(
     })?;
     let task = json!({"id":format!("MAR-{id}"),"title":title,"tag":tag,"source":source,"status":"queued","attempt":0,"history":[],"owner":user});
     db.execute(
-        "INSERT INTO tasks VALUES(?,?,?)",
-        params![task["id"].as_str(), source, task.to_string()],
+        "INSERT INTO tasks VALUES(?,?,?,?)",
+        params![task["id"].as_str(), source, task.to_string(), pid],
     )?;
     Ok(task)
 }
@@ -104,9 +115,13 @@ pub(crate) fn save(db: &Connection, t: &Value) -> rusqlite::Result<usize> {
         params![t.to_string(), t["id"].as_str()],
     )
 }
-pub(crate) fn load(db: &Connection, id: &str) -> Result<Value> {
+pub(crate) fn load(db: &Connection, pid: i64, id: &str) -> Result<Value> {
     let raw: String = db
-        .query_row("SELECT payload FROM tasks WHERE id=?", [id], |r| r.get(0))
+        .query_row(
+            "SELECT payload FROM tasks WHERE id=? AND pid=?",
+            params![id, pid],
+            |r| r.get(0),
+        )
         .optional()?
         .ok_or(Error(404, "Tarefa inexistente."))?;
     serde_json::from_str(&raw).map_err(|_| Error(500, "Cartão inconsistente."))
@@ -118,26 +133,26 @@ pub(crate) fn history(t: &mut Value) -> Result<&mut Vec<Value>> {
 }
 // Only shared data lives in this cache. Session and provider permissions are
 // resolved for every request, even if several browsers read the same revision.
-pub type Cache = Arc<Mutex<Option<(i64, Arc<str>)>>>;
+pub type Cache = Arc<Mutex<Option<((i64, i64), Arc<str>)>>>;
 const MAX_CACHE: usize = 128 * 1024;
 
-fn snapshot(db: &Connection, cache: &Cache) -> Result<Arc<str>> {
-    let rev = revision(db)?;
+fn snapshot(db: &Connection, cache: &Cache, pid: i64) -> Result<Arc<str>> {
+    let rev = revision(db, pid)?;
     let mut slot = cache
         .lock()
         .map_err(|_| Error(500, "Cache indisponível."))?;
     if let Some((version, shared)) = slot.as_ref()
-        && *version == rev
+        && *version == (pid, rev)
     {
         return Ok(shared.clone());
     }
     let mut query = db.prepare_cached(
         "SELECT m.id,m.text,m.bot,m.created,coalesce(m.related,t.id),m.author,(SELECT parent FROM bot_replies WHERE message=m.id)
          FROM messages m LEFT JOIN tasks t ON t.source=m.id
-         ORDER BY m.id DESC LIMIT 100",
+         WHERE m.pid=? ORDER BY m.id DESC LIMIT 100",
     )?;
     let mut messages = query
-        .query_map([], |r| {
+        .query_map([pid], |r| {
             Ok(json!({
                 "id":r.get::<_,i64>(0)?,
                 "text":r.get::<_,String>(1)?,
@@ -156,10 +171,10 @@ fn snapshot(db: &Connection, cache: &Cache) -> Result<Arc<str>> {
                 WHEN EXISTS(SELECT 1 FROM bot_replies r JOIN messages m ON m.id=r.message
                     WHERE r.parent=i.message AND m.bot=1 AND m.author='@'||i.handle) THEN 'replied'
                 ELSE 'ack' END
-             FROM bot_inbox i JOIN bots b USING(handle) WHERE i.message>=? AND b.token IS NOT NULL
+             FROM bot_inbox i JOIN bots b USING(handle) WHERE i.message>=? AND b.pid=? AND b.token IS NOT NULL
              ORDER BY i.message,i.handle",
         )?;
-        let mut rows = receipts.query([first])?;
+        let mut rows = receipts.query([first, pid])?;
         let mut pos = 0;
         while let Some(row) = rows.next()? {
             let mid = row.get::<_, i64>(0)?;
@@ -174,31 +189,31 @@ fn snapshot(db: &Connection, cache: &Cache) -> Result<Arc<str>> {
     }
     // SQLite verifies and combines the JSON stored by the transaction.
     let tasks:String=db.query_row(
-        "SELECT json_group_array(json(payload)) FROM (SELECT payload FROM tasks ORDER BY rowid DESC)",
-        [],|row|row.get(0)
+        "SELECT json_group_array(json(payload)) FROM (SELECT payload FROM tasks WHERE pid=? ORDER BY rowid DESC)",
+        [pid],|row|row.get(0)
     )?;
     let messages =
         serde_json::to_string(&messages).map_err(|_| Error(500, "Mensagem inválida."))?;
     let shared: Arc<str> =
         format!(r#""revision":{rev},"messages":{messages},"tasks":{tasks}"#).into();
-    *slot = (shared.len() <= MAX_CACHE).then(|| (rev, shared.clone()));
+    *slot = (shared.len() <= MAX_CACHE).then(|| ((pid, rev), shared.clone()));
     Ok(shared)
 }
 
 // The same bounded history is available to authenticated teammates and bots.
 // Only links to older messages can be written, so the chain is acyclic.
-pub(crate) fn conversation(db: &Connection, id: i64) -> Result<Value> {
+pub(crate) fn conversation(db: &Connection, pid: i64, since: i64, id: i64) -> Result<Value> {
     let mut stmt = db.prepare_cached(
         "WITH RECURSIVE thread(id,depth) AS (
-            VALUES(?1,0)
+            SELECT id,0 FROM messages WHERE id=?1 AND pid=?2
             UNION ALL SELECT r.parent,depth+1 FROM bot_replies r JOIN thread ON thread.id=r.message
             WHERE depth<11 AND r.parent<r.message
         )
         SELECT m.id,m.author,m.bot,m.text,m.created,r.parent
         FROM thread JOIN messages m USING(id) LEFT JOIN bot_replies r ON r.message=m.id
-        ORDER BY depth DESC",
+        WHERE m.pid=?2 AND m.id>?3 ORDER BY depth DESC",
     )?;
-    let messages = stmt.query_map([id], |r| Ok(json!({
+    let messages = stmt.query_map([id,pid,since], |r| Ok(json!({
         "id":r.get::<_,i64>(0)?, "author":r.get::<_,String>(1)?, "bot":r.get::<_,bool>(2)?,
         "text":r.get::<_,String>(3)?, "created":r.get::<_,i64>(4)?, "replyTo":r.get::<_,Option<i64>>(5)?
     })))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -214,17 +229,17 @@ pub async fn context(
     axum::extract::Path(id): axum::extract::Path<i64>,
 ) -> Result<Json<Value>> {
     app.sql(move |db| {
-        auth::user(db, &h)?;
-        conversation(db, id).map(Json)
+        let u = auth::user(db, &h)?;
+        conversation(db, u.pid, 0, id).map(Json)
     })
     .await
 }
 
-pub(crate) fn check_parent(db: &Connection, parent: Option<i64>) -> Result<()> {
+pub(crate) fn check_parent(db: &Connection, pid: i64, parent: Option<i64>) -> Result<()> {
     if let Some(id) = parent
         && !db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?)",
-            [id],
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND pid=?)",
+            [id, pid],
             |r| r.get::<_, bool>(0),
         )?
     {
@@ -246,13 +261,14 @@ pub async fn state(State(app): State<App>, h: HeaderMap) -> Result<Response> {
     let cache = app.snapshot.clone();
     app.sql(move |db| {
         let u = auth::user(db, &h)?;
-        let people = db.prepare_cached("SELECT name FROM users ORDER BY name")?
-            .query_map([],|row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let shared = snapshot(db, &cache)?;
+        let people = db.prepare_cached("SELECT name FROM users WHERE admin=1 OR id IN (SELECT uid FROM access WHERE pid=?) ORDER BY name")?
+            .query_map([u.pid],|row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let shared = snapshot(db, &cache,u.pid)?;
         let private = json!({
-            "bots":bots::roster(db,u.admin)?,"members":people.len(),"people":people,"agents":providers.available(u.admin),
-            "transports":u.admin.then(||json!({"OpenBot":providers.transport("OpenBot"),"GrokBot":providers.transport("GrokBot")})),
-            "github":u.admin && providers.github_ready(),"name":u.name,"admin":u.admin
+            "project":projects::details(db,&u)?,"projects":projects::list(db,&u)?,
+            "bots":bots::roster(db,u.pid,u.admin,Some(u.id))?,"members":people.len(),"people":people,"agents":providers.available(u.admin && u.pid==1),
+            "transports":(u.admin && u.pid==1).then(||json!({"OpenBot":providers.transport("OpenBot"),"GrokBot":providers.transport("GrokBot")})),
+            "github":u.admin && u.pid==1 && providers.github_ready(),"name":u.name,"admin":u.admin
         })
         .to_string();
         let body = format!("{{{shared},{}", &private[1..]);
@@ -288,12 +304,16 @@ fn run(
     u: auth::User,
     p: &agents::Providers,
 ) -> Result<(Option<String>, bool)> {
+    let pid = u.pid;
+    if u.role == "viewer" {
+        return Err(Error(403, "Acesso somente para leitura."));
+    }
     let text = c.text.as_deref().unwrap_or("");
     match c.action.as_str() {
         "message" => {
             let content = checked(text)?;
-            check_parent(tx, c.reply_to)?;
-            let mid = post(tx, &u.name, content, false, None)?;
+            check_parent(tx, pid, c.reply_to)?;
+            let mid = post(tx, pid, &u.name, content, false, None)?;
             if let Some(parent) = c.reply_to {
                 link_reply(tx, mid, parent)?;
             }
@@ -303,12 +323,14 @@ fn run(
         "create" => {
             let source = match c.source {
                 Some(n) => n,
-                None => post(tx, &u.name, checked(text)?, false, None)?,
+                None => post(tx, pid, &u.name, checked(text)?, false, None)?,
             };
             let old = tx
-                .query_row("SELECT id FROM tasks WHERE source=?", [source], |r| {
-                    r.get::<_, String>(0)
-                })
+                .query_row(
+                    "SELECT id FROM tasks WHERE source=? AND pid=?",
+                    [source, pid],
+                    |r| r.get::<_, String>(0),
+                )
                 .optional()?;
             if old.is_some() {
                 return Ok((old, false));
@@ -317,7 +339,7 @@ fn run(
             if !["Engenharia", "Produto", "Design", "Pesquisa"].contains(&tag) {
                 return Err(Error(400, "Categoria inválida."));
             }
-            let task = create(tx, source, tag, &u.name).map_err(|e| match e {
+            let task = create(tx, pid, source, tag, &u.name).map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => Error(404, "Mensagem inválida."),
                 _ => e.into(),
             })?;
@@ -325,7 +347,7 @@ fn run(
         }
         _ => {
             let id = c.id.ok_or(Error(400, "Falta a tarefa."))?;
-            let mut t = load(tx, &id)?;
+            let mut t = load(tx, pid, &id)?;
             if Some(history(&mut t)?.len()) != c.version {
                 return Err(Error(
                     409,
@@ -337,7 +359,7 @@ fn run(
             let status = match (t["status"].as_str(), c.action.as_str()) {
                 (Some("queued"), "delegate") if u.admin => {
                     let target = c.agent.as_deref().ok_or(Error(400, "Escolha um bot."))?;
-                    bots::assign(tx, &mut t, &u.name, target, true)?;
+                    bots::assign(tx, pid, &mut t, &u.name, target, true)?;
                     note = target;
                     "working"
                 }
@@ -346,7 +368,7 @@ fn run(
                         .agent
                         .as_deref()
                         .ok_or(Error(400, "Escolha um planejador."))?;
-                    if !p.available(u.admin).contains(&agent) {
+                    if !p.available(u.admin && pid == 1).contains(&agent) {
                         return Err(Error(403, "Agente indisponível para esta conta."));
                     }
                     t["agent"] = json!(agent);
@@ -388,7 +410,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 4] = [
 ];
 
 // Private lookups do not post messages, create inbox entries or bump the revision.
-fn shortcut(db: &Connection, text: &str) -> Result<Value> {
+fn shortcut(db: &Connection, pid: i64, text: &str) -> Result<Value> {
     let cmd = text.trim().to_lowercase();
     let name = match cmd.as_str() {
         "/pendências" => "/pendencias",
@@ -402,9 +424,9 @@ fn shortcut(db: &Connection, text: &str) -> Result<Value> {
             let mut counts = json!({"queued":0,"working":0,"review":0,"done":0});
             let mut stmt=db.prepare_cached(
                 "SELECT CASE json_extract(payload,'$.status') WHEN 'running' THEN 'working'
-                 ELSE json_extract(payload,'$.status') END AS stage,count(*) FROM tasks GROUP BY stage"
+                 ELSE json_extract(payload,'$.status') END AS stage,count(*) FROM tasks WHERE pid=? GROUP BY stage"
             )?;
-            let mut rows = stmt.query([])?;
+            let mut rows = stmt.query([pid])?;
             while let Some(row) = rows.next()? {
                 let status: String = row.get(0)?;
                 counts[status] = json!(row.get::<_, i64>(1)?);
@@ -413,17 +435,17 @@ fn shortcut(db: &Connection, text: &str) -> Result<Value> {
         }
         "/pendencias" => {
             let mut stmt=db.prepare_cached(
-                "SELECT id FROM tasks WHERE json_extract(payload,'$.status')!='done' ORDER BY rowid DESC"
+                "SELECT id FROM tasks WHERE pid=? AND json_extract(payload,'$.status')!='done' ORDER BY rowid DESC"
             )?;
             json!(
-                stmt.query_map([], |row| row.get::<_, String>(0))?
+                stmt.query_map([pid], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?
             )
         }
         "/agentes" => {
-            let mut stmt=db.prepare_cached("SELECT handle FROM bots WHERE token IS NOT NULL AND seen IS NOT NULL ORDER BY handle")?;
+            let mut stmt=db.prepare_cached("SELECT handle FROM bots WHERE pid=? AND token IS NOT NULL AND seen IS NOT NULL ORDER BY handle")?;
             json!(
-                stmt.query_map([], |row| row.get::<_, String>(0))?
+                stmt.query_map([pid], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?
             )
         }
@@ -434,7 +456,7 @@ fn shortcut(db: &Connection, text: &str) -> Result<Value> {
             ));
         }
     };
-    Ok(json!({"command":name,"data":data,"revision":revision(db)?}))
+    Ok(json!({"command":name,"data":data,"revision":revision(db,pid)?}))
 }
 
 pub async fn command(
@@ -450,8 +472,8 @@ pub async fn command(
             let text = content.to_owned();
             return app
                 .sql(move |db| {
-                    auth::user(db, &h)?;
-                    shortcut(db, &text).map(Json)
+                    let u = auth::user(db, &h)?;
+                    shortcut(db, u.pid, &text).map(Json)
                 })
                 .await;
         }
@@ -467,21 +489,22 @@ pub async fn command(
     } else {
         None
     };
-    let (id, start) = app
+    let ((id, start), pid) = app
         .sql(move |db| {
             let tx = db.transaction()?;
             let user = auth::user(&tx, &h)?;
+            let pid = user.pid;
             let result = run(&tx, c, user, &providers)?;
-            bump(&tx)?;
+            bump(&tx, pid)?;
             tx.commit()?;
-            Ok(result)
+            Ok((result, pid))
         })
         .await?;
-    app.notify();
+    app.notify(pid);
     if let (true, Some(task), Some(slot)) = (start, id.clone(), permit) {
         tokio::spawn(async move {
             let _slot = slot;
-            if let Err(e) = execute(&app, task, false).await {
+            if let Err(e) = execute(&app, pid, task, false).await {
                 eprintln!("{}", e.1)
             }
         });
@@ -489,9 +512,9 @@ pub async fn command(
     Ok(Json(json!({"id":id})))
 }
 
-async fn execute(app: &App, id: String, recovering: bool) -> Result<()> {
+async fn execute(app: &App, pid: i64, id: String, recovering: bool) -> Result<()> {
     let key = id.clone();
-    let t = app.sql(move |db| load(db, &key)).await?;
+    let t = app.sql(move |db| load(db, pid, &key)).await?;
     let attempt = t["attempt"].clone();
     let legacy = recovering && matches!(t["agent"].as_str(), None | Some("Atlas"));
     let agent = if legacy {
@@ -509,7 +532,7 @@ async fn execute(app: &App, id: String, recovering: bool) -> Result<()> {
     };
     app.sql(move |db| {
         let tx = db.transaction()?;
-        let mut task = load(&tx, &id)?;
+        let mut task = load(&tx, pid, &id)?;
         if task["status"] != "running" || task["attempt"] != attempt {
             return Ok(());
         }
@@ -531,28 +554,29 @@ async fn execute(app: &App, id: String, recovering: bool) -> Result<()> {
             "Não consegui concluir. Confira os detalhes no cartão."
         };
         if !legacy {
-            post(&tx, &agent, msg, true, Some(&id))?;
+            post(&tx, pid, &agent, msg, true, Some(&id))?;
         }
-        bump(&tx)?;
+        bump(&tx, pid)?;
         tx.commit()?;
         Ok(())
     })
     .await?;
-    app.notify();
+    app.notify(pid);
     Ok(())
 }
 pub async fn recover(app: &App) -> Result<()> {
     let ids = app
         .sql(|db| {
-            let mut stmt = db
-                .prepare("SELECT id FROM tasks WHERE json_extract(payload,'$.status')='running'")?;
+            let mut stmt = db.prepare(
+                "SELECT id,pid FROM tasks WHERE json_extract(payload,'$.status')='running'",
+            )?;
             Ok(stmt
-                .query_map([], |r| r.get::<_, String>(0))?
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .await?;
-    for id in ids {
-        execute(app, id, true).await?
+    for (id, pid) in ids {
+        execute(app, pid, id, true).await?
     }
     Ok(())
 }
@@ -565,11 +589,11 @@ mod tests {
     fn one_task_per_human_message() {
         let mut conn = Connection::open_in_memory().unwrap();
         init(&mut conn).unwrap();
-        let origin = post(&conn, "Ana", "Tarefa", false, None).unwrap();
-        create(&conn, origin, "Produto", "Ana").unwrap();
-        assert!(create(&conn, origin, "Produto", "Ana").is_err());
-        let bot = post(&conn, "Atlas", "Entrega", true, None).unwrap();
-        assert!(create(&conn, bot, "Produto", "Ana").is_err());
+        let origin = post(&conn, 1, "Ana", "Tarefa", false, None).unwrap();
+        create(&conn, 1, origin, "Produto", "Ana").unwrap();
+        assert!(create(&conn, 1, origin, "Produto", "Ana").is_err());
+        let bot = post(&conn, 1, "Atlas", "Entrega", true, None).unwrap();
+        assert!(create(&conn, 1, bot, "Produto", "Ana").is_err());
     }
 
     #[test]
