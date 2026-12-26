@@ -124,8 +124,8 @@ class Workspace(unittest.TestCase):
         self.cookie = ""
         self.login("admin")
 
-    def start(self):
-        self.app = subprocess.Popen(["target/release/maracuja"], env=self.env, stdout=subprocess.PIPE, text=True)
+    def start(self,binary="target/release/maracuja"):
+        self.app = subprocess.Popen([binary], env=self.env, stdout=subprocess.PIPE, text=True)
         self.addCleanup(self.stop, self.app)
         self.port = int(self.app.stdout.readline().strip().split(":")[-1])
 
@@ -506,6 +506,141 @@ class Workspace(unittest.TestCase):
         time.sleep(.2)
         self.assertEqual(len(self.mock.calls),2)
         self.assertEqual(len(self.tool(b,"inbox")["messages"]),3)
+
+    @unittest.skipUnless(os.environ.get("PREVIOUS_BINARY"),"set PREVIOUS_BINARY to test migration from 0.5.1")
+    def test_upgrade_projects(self):
+        self.stop(self.app)
+        os.remove(self.db)
+        self.cookie=""
+        self.start(os.environ["PREVIOUS_BINARY"])
+        self.login("admin")
+        admin=self.cookie
+        token=self.register("ultra-pm")
+        self.command("message",text="Olá @ultra-pm")
+        self.command("create",text="Revisar plano")
+        self.login("ana",self.req("invite",{})["code"])
+        before=self.req()
+        self.stop(self.app)
+        self.start()
+        after=self.req()
+        for field in ("messages","tasks","people","name","admin"):
+            self.assertEqual(before[field],after[field])
+        self.assertEqual(after["bots"][0]["owner"],"admin")
+        self.assertEqual(self.tool(token,"inbox")["messages"][0]["text"],"Olá @ultra-pm")
+        self.cookie=admin
+        self.assertTrue(self.req()["bots"][0]["mine"])
+
+    def test_project_boundaries(self):
+        owner=self.cookie
+        secret=self.command("create",text="Projeto privado")["id"]
+        bot=self.register("ultra-pm")
+        self.tool(bot,"members")
+        pid=self.req("projects",dict(action="create",name="Piloto"))["id"]
+        def pilot(*a,**kw):
+            return self.req(*a,**kw,**{"X-Maracuja-Project":str(pid)})
+        self.assertEqual(pilot()["messages"],[])
+        self.assertEqual(pilot()["tasks"],[])
+        self.assertEqual(pilot()["bots"],[])
+        self.assertFalse(pilot()["github"])
+        pilot("github",{},403)
+        pilot("agents/check",{"agent":"OpenBot"},403)
+        other=pilot("bots",dict(action="add",platform="MCP",handle="isolado",board=True))["token"]
+        code=pilot("invite",dict(role="member"))["code"]
+        self.login("endrix",code)
+        member=self.cookie
+        self.assertEqual(self.req("session")["projects"],[dict(id=pid,name="Piloto")])
+        self.req(status=403)
+        self.req("commands",dict(action="message",text="x"),403)
+        self.req("events?project=1",status=403)
+        self.req("messages/1/context",status=403)
+        self.req("state",status=400,**{"X-Maracuja-Project":"bad"})
+        pilot("messages/1/context",status=404)
+        pilot("projects",dict(action="create",name="Outra"),403)
+        pilot("bots",dict(action="request",handle="teste",platform="MCP"),403)
+        for fields in [dict(action="message",text="fora",replyTo=1),dict(action="create",source=1),
+                       dict(action="take",id=secret,version=0)]:
+            pilot("commands",fields,404)
+        self.assertNotIn("directory",pilot()["project"])
+        self.assertEqual(pilot("commands",dict(action="message",text="/pendencias"))["data"],[])
+        self.assertEqual(pilot("commands",dict(action="message",text="/agentes"))["data"],[])
+        pilot("commands",dict(action="message",text="teste @ultra-pm"))
+        self.assertEqual(self.tool(bot,"inbox")["messages"],[])
+        self.assertNotIn("teste",json.dumps(self.tool(bot,"channel")))
+        self.assertEqual(self.tool(other,"tasks",id=secret)["tasks"],[])
+        self.tool(other,"delegate",error=True,id=secret,version=0,to="isolado",requestId="cross")
+        self.tool(other,"context",error=True,message=1)
+        self.tool(other,"send",error=True,replyTo=1,text="x",requestId="cross")
+        self.tool(other,"create",error=True,title="x",to="ultra-pm",requestId="cross")
+        self.assertNotIn("ultra-pm",json.dumps(self.tool(other,"members")))
+        self.assertEqual(len(pilot()["messages"]),1)
+        self.cookie=owner
+        self.assertEqual(len(self.req()["messages"]),1)
+        pilot("bots",dict(action="rotate",handle="ultra-pm"),404)
+        pilot("projects",dict(action="grant",name="endrix",grant=dict(role="viewer")))
+        self.cookie=member
+        self.assertEqual(pilot()["project"]["role"],"viewer")
+        pilot("commands",dict(action="message",text="x"),403)
+        pilot("commands",dict(action="create",text="x"),403)
+        pilot("commands",dict(action="message",text="/resumo"))
+        self.cookie=owner
+        pilot("projects",dict(action="remove",name="endrix"))
+        self.stop(self.app)
+        self.start()
+        self.cookie=member
+        self.assertEqual(self.req("session")["projects"],[])
+        pilot(status=403)
+
+    def test_member_bot_approval_and_revocation(self):
+        admin=self.cookie
+        old=self.command("create",text="antes")["id"]
+        self.login("endrix",self.req("invite",dict(proposals=True))["code"])
+        member=self.cookie
+        def change(action,status=200,handle="hexa",**kw):
+            return self.req("bots",dict(action=action,handle=handle,**kw),status)
+        change("add",403,platform="MCP")
+        self.assertNotIn("token",change("request",platform="OpenBot",board=True))
+        change("approve",403)
+        change("claim",409)
+        change("rotate",409)
+        self.assertEqual(self.req()["bots"],[])
+        self.cookie=admin
+        self.assertEqual(self.req()["project"]["requests"][0]["owner"],"endrix")
+        self.assertNotIn("token",change("approve",board=True))
+        change("claim",409)
+        self.cookie=member
+        key=change("claim")["token"]
+        change("claim",409)
+        self.assertEqual(self.tool(key,"tasks")["tasks"],[])
+        self.assertEqual(self.tool(key,"channel")["messages"],[])
+        self.tool(key,"send",error=True,replyTo=1,text="x",requestId="0")
+        self.tool(key,"delegate",error=True,id=old,version=0,to="hexa",requestId="1")
+        self.command("message",text="@hexa depois",replyTo=1)
+        self.assertEqual(len(self.tool(key,"context",message=2)["messages"]),1)
+        self.tool(key,"context",error=True,message=1)
+        self.assertEqual(len(self.tool(key,"inbox")["messages"]),1)
+        self.tool(key,"create",title="nova",requestId="2")
+        self.assertEqual(len(self.tool(key,"tasks")["tasks"]),1)
+        change("request",handle="next",platform="MCP",board=True)
+        change("request",handle="nope",platform="MCP")
+        self.cookie=admin
+        change("rotate",409)
+        change("restrict")
+        self.tool(key,"tasks",error=True)
+        change("deny",handle="nope")
+        change("approve",handle="next",board=False,history=True)
+        self.cookie=member
+        change("claim",409,handle="nope")
+        second=change("claim",handle="next",board=True)["token"]
+        self.assertEqual(self.tool(second,"context",message=1)["messages"][0]["text"],"antes")
+        self.tool(second,"tasks",error=True)
+        self.cookie=admin
+        for token in (key,second):
+            self.assertNotIn(token,json.dumps(self.req()))
+        self.req("projects",dict(action="remove",name="endrix"))
+        self.req("projects",dict(action="grant",name="endrix",grant=dict(proposals=True)))
+        for token in (key,second):
+            self.mcp(token,status=401)
+        self.assertEqual(self.req()["bots"],[])
 
     def test_legacy_and_restart(self):
         self.stop(self.app)

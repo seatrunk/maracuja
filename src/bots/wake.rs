@@ -58,7 +58,7 @@ async fn dispatch_one(app: &App, handle: &str, route: &Route) -> Result<()> {
         let tx=db.transaction()?;
         let Some((id,))=tx.query_row(
             "SELECT i.message FROM bot_inbox i JOIN bots b USING(handle) JOIN messages m ON m.id=i.message
-            WHERE i.handle=? AND b.platform=? AND b.token IS NOT NULL AND i.pending=1 AND i.wake=1
+            WHERE b.pid=1 AND m.pid=b.pid AND (SELECT admin FROM users WHERE id=b.owner)=1 AND i.handle=? AND b.platform=? AND b.token IS NOT NULL AND i.pending=1 AND i.wake=1
             AND m.created>? AND coalesce(b.last_wake,0)<? ORDER BY i.message DESC LIMIT 1",
             params![key,platform,now()-600000,now()-60000],|r|Ok((r.get::<_,i64>(0)?,))).optional()? else{return Ok(None)};
         // Claim before the network request. A timeout or restart must not duplicate a paid run.
@@ -78,10 +78,10 @@ async fn dispatch_one(app: &App, handle: &str, route: &Route) -> Result<()> {
             "UPDATE bots SET wake_status=? WHERE handle=? AND token IS NOT NULL",
             params![if sent { "accepted" } else { "unknown" }, key],
         )?;
-        bump(db)?;
+        bump(db, 1)?;
         Ok(())
     })
     .await?;
-    app.notify();
+    app.notify(1);
     Ok(())
 }

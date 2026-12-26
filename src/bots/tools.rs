@@ -112,9 +112,9 @@ fn messages(db: &Connection, bot: &Bot, inbox: bool, after: Option<i64>) -> Resu
     };
     let mut q=db.prepare(&format!("SELECT m.id,m.author,m.bot,m.text,m.created,m.related,r.parent
         FROM messages m LEFT JOIN bot_replies r ON r.message=m.id
-        WHERE m.id>? AND (?=0 OR m.id IN (SELECT message FROM bot_inbox WHERE handle=? AND pending=1))
+        WHERE m.pid=? AND m.id>? AND (?=0 OR m.id IN (SELECT message FROM bot_inbox WHERE handle=? AND pending=1))
         ORDER BY m.id {direction} LIMIT 30"))?;
-    let mut rows=q.query_map(params![after.unwrap_or(0),inbox,bot.handle],|r|Ok(json!({
+    let mut rows=q.query_map(params![bot.pid,after.unwrap_or(0).max(bot.since),inbox,bot.handle],|r|Ok(json!({
         "id":r.get::<_,i64>(0)?,"author":r.get::<_,String>(1)?,"bot":r.get::<_,bool>(2)?,"text":r.get::<_,String>(3)?,
         "created":r.get::<_,u64>(4)?,"task":r.get::<_,Option<String>>(5)?,"replyTo":r.get::<_,Option<i64>>(6)?
     })))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -123,12 +123,12 @@ fn messages(db: &Connection, bot: &Bot, inbox: bool, after: Option<i64>) -> Resu
     }
     Ok(json!({"channel":"engenharia","messages":rows}))
 }
-fn tasks(db: &Connection, id: Option<&str>) -> Result<Value> {
+fn tasks(db: &Connection, bot: &Bot, id: Option<&str>) -> Result<Value> {
     let mut q = db.prepare(
-        "SELECT payload FROM tasks WHERE ?1 IS NULL OR id=?1 ORDER BY rowid DESC LIMIT 40",
+        "SELECT payload FROM tasks WHERE pid=?2 AND source>?3 AND (?1 IS NULL OR id=?1) ORDER BY rowid DESC LIMIT 40",
     )?;
     let mut rows = vec![];
-    for raw in q.query_map([id], |r| r.get::<_, String>(0))? {
+    for raw in q.query_map(params![id, bot.pid, bot.since], |r| r.get::<_, String>(0))? {
         let t: Value = serde_json::from_str(&raw?).map_err(|_| Error(500, "Tarefa inválida."))?;
         let history = t["history"]
             .as_array()
@@ -173,11 +173,14 @@ pub(super) fn call(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<
     validate(&tool["inputSchema"], a)?;
     match name {
         "maracuja_members" => {
-            return Ok((json!({"you":bot.handle,"bots":roster(db,false)?}), false));
+            return Ok((
+                json!({"you":bot.handle,"bots":roster(db,bot.pid,false,None)?}),
+                false,
+            ));
         }
         "maracuja_context" => {
             return Ok((
-                board::conversation(db, a["message"].as_i64().unwrap())?,
+                board::conversation(db, bot.pid, bot.since, a["message"].as_i64().unwrap())?,
                 false,
             ));
         }
@@ -187,7 +190,7 @@ pub(super) fn call(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<
                 false,
             ));
         }
-        "maracuja_tasks" => return Ok((tasks(db, a["id"].as_str())?, false)),
+        "maracuja_tasks" => return Ok((tasks(db, bot, a["id"].as_str())?, false)),
         _ => (),
     }
     let rid = a["requestId"]
@@ -219,14 +222,16 @@ pub(super) fn call(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<
     {
         return Err(Error(429, "Limite de 30 ações por minuto."));
     }
-    let result = write(db, key, name, a)?;
+    let result = write(db, bot, name, a)?;
     db.execute(
         "INSERT INTO bot_requests VALUES(?,?,?,?,?)",
         params![key, rid, fingerprint, result.to_string(), now()],
     )?;
     Ok((result, true))
 }
-fn write(db: &Connection, key: &str, name: &str, a: &Value) -> Result<Value> {
+fn write(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<Value> {
+    let key = &bot.handle;
+    let pid = bot.pid;
     let actor = format!("@{key}");
     let field = |f: &str| a[f].as_str().unwrap_or("").trim();
     let ack = |mid: i64| {
@@ -244,8 +249,11 @@ fn write(db: &Connection, key: &str, name: &str, a: &Value) -> Result<Value> {
     if name == "maracuja_send" {
         let text = field("text");
         let parent = a["replyTo"].as_i64();
-        board::check_parent(db, parent)?;
-        let mid = post(db, &actor, text, true, None)?;
+        if parent.is_some_and(|id| id <= bot.since) {
+            return Err(Error(404, "Mensagem indisponível."));
+        }
+        board::check_parent(db, pid, parent)?;
+        let mid = post(db, pid, &actor, text, true, None)?;
         if let Some(id) = parent {
             board::link_reply(db, mid, id)?;
             ack(id)?;
@@ -255,10 +263,13 @@ fn write(db: &Connection, key: &str, name: &str, a: &Value) -> Result<Value> {
     }
     let new = name == "maracuja_create";
     let mut t = if new {
-        let source = post(db, &actor, field("title"), true, None)?;
-        board::create_for(db, source, "Produto", &actor, true)?
+        let source = post(db, pid, &actor, field("title"), true, None)?;
+        board::create_for(db, pid, source, "Produto", &actor, true)?
     } else {
-        let mut t = board::load(db, field("id"))?;
+        let mut t = board::load(db, pid, field("id"))?;
+        if t["source"].as_i64().unwrap_or(0) <= bot.since {
+            return Err(Error(404, "Tarefa inexistente."));
+        }
         if Some(history(&mut t)?.len() as u64) != a["version"].as_u64() {
             return Err(Error(409, "Consulte a versão atual da tarefa."));
         }
@@ -272,6 +283,7 @@ fn write(db: &Connection, key: &str, name: &str, a: &Value) -> Result<Value> {
         t["status"] = json!("review");
         post(
             db,
+            pid,
             &actor,
             "Entrega disponível para revisão.",
             true,
@@ -279,7 +291,7 @@ fn write(db: &Connection, key: &str, name: &str, a: &Value) -> Result<Value> {
         )?;
         ("submit", field("text"))
     } else if let Some(target) = a["to"].as_str() {
-        assign(db, &mut t, &actor, target, false)?;
+        assign(db, pid, &mut t, &actor, target, false)?;
         ("delegate", target)
     } else {
         ("create", "")

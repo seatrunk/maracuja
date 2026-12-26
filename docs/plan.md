@@ -1,14 +1,24 @@
-# Arquitetura 0.2
+# Arquitetura 0.6
 
-O executável reúne Axum e Tokio, um banco SQLite em modo WAL, os adaptadores e quatro recursos web. HTML, CSS, fonte e JavaScript nativo são incorporados na compilação. Alterações na interface exigem recompilar.
+O executável reúne Axum e Tokio, um banco SQLite em modo WAL, os adaptadores e os recursos web. HTML, CSS, fonte e JavaScript nativo são incorporados na compilação. Alterações na interface exigem recompilar.
 
 - **Identidade.** A primeira conta administra um espaço compartilhado. O servidor usa Argon2id para senhas e salva resumos de identificadores aleatórios de sessões e convites. A sessão tem validade de sete dias. Um semáforo limita a uma derivação de senha por vez.
-- **Concorrência.** As mudanças de tarefa e o avanço da revisão global ocorrem na mesma transação. A versão de um cartão é o tamanho de seu histórico. Uma decisão antiga recebe HTTP 409. O banco só permite um cartão por mensagem.
-- **Atualização.** O SSE envia um aviso. Cada cliente lê os dados autenticados em /api/state. O servidor mantém uma cópia serializada da revisão compartilhada até 128 KiB. A identidade e as capacidades do usuário são calculadas a cada requisição. A consulta devolve as 100 mensagens mais recentes e todos os cartões. O histórico de mensagens mais antigas permanece no banco.
+- **Concorrência.** As mudanças de tarefa e o avanço da revisão do projeto ocorrem na mesma transação. A versão de um cartão é o tamanho de seu histórico. Uma decisão antiga recebe HTTP 409. O banco só permite um cartão por mensagem.
+- **Atualização.** O SSE envia um aviso. Cada cliente lê os dados autenticados em /api/state. O servidor mantém uma cópia serializada de até 128 KiB, identificada pelo projeto e pela revisão. A identidade e as capacidades do usuário são calculadas a cada requisição. A consulta devolve as 100 mensagens mais recentes e todos os cartões. O histórico de mensagens mais antigas permanece no banco.
 - **Execução.** Há três vagas de execução local. As chamadas externas não seguram a conexão SQLite. Na inicialização, tentativas locais pendentes são retomadas. Tentativas externas interrompidas retornam à fila com um aviso, sem reenvio automático.
 - **Limites.** O processo é único e atende loopback. Ainda falta paginação do quadro, carregamento incremental de mensagens, cancelamento de chamadas remotas e suporte a mais de um workspace.
 
-## Medição local
+## Piloto e distribuição
+
+O piloto usa o domínio atual. Testar com uma segunda conta em um projeto novo, aprovar um agente com acesso parcial, revisar entregas e revogar o acesso. Medir o tempo até a primeira resposta, os pontos de dúvida na configuração, a memória por instalação e a recuperação de um backup. Antes de conectar repositórios, validar as [fronteiras de cada projeto](projects.md).
+
+Próximas etapas propostas, sujeitas ao piloto
+
+1. Vincular repositórios por projeto e autorizar ferramentas do GitHub por agente. Para escrita sensível, exigir aprovação da operação e da revisão exata. Ampliar o registro de auditoria e testar revogação durante a execução.
+2. Validar instalação independente em máquina limpa, atualizações, exportação e restauração. Escolher licença, revisar dependências, histórico e segredos antes de qualquer publicação do código. Desacoplar a distribuição pública do atualizador do repositório privado.
+3. Depois do piloto, usar **maracuja.cc** para apresentar o produto com dois caminhos, instalação própria e hospedagem gerenciada. Usar o mesmo núcleo nos dois. Uma primeira oferta gerenciada pode manter uma instalação isolada por cliente, com dados, credenciais e backups próprios. Validar custos de operação, monitoramento, suporte, política de retenção e portabilidade antes de anunciar preços. A separação de projetos dentro de um workspace não basta para separar clientes de hospedagem.
+
+## Medição local histórica
 
 Em Linux x86-64, comparar a revisão 0.1 e o build release 0.2 em três processos novos para cada versão. Usar bancos temporários vazios, criar uma conta na versão 0.2, inserir 25 tarefas e ler o estado 100 vezes por HTTP local com conexão persistente. Ler VmRSS e VmHWM em /proc/PID/status. Reportar a mediana das três rodadas, separando o pico durante a autenticação do uso após a carga.
 

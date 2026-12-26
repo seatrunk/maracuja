@@ -23,12 +23,51 @@ fn cookie(h: &HeaderMap) -> Vec<u8> {
     )
 }
 pub struct User {
+    pub id: i64,
+    pub pid: i64,
+    pub role: String,
+    pub proposals: bool,
     pub name: String,
     pub admin: bool,
 }
+fn account(db: &Connection, h: &HeaderMap) -> Result<User> {
+    db.query_row("SELECT name,admin,users.id FROM sessions JOIN users ON users.id=sessions.uid WHERE token=? AND expires>unixepoch()",
+        [cookie(h)],|r|Ok(User{name:r.get(0)?,admin:r.get(1)?,id:r.get(2)?,pid:1,role:"admin".into(),proposals:true})).optional()?.ok_or(Error(401,"Entre novamente."))
+}
 pub fn user(db: &Connection, h: &HeaderMap) -> Result<User> {
-    db.query_row("SELECT name,admin FROM sessions JOIN users ON users.id=sessions.uid WHERE token=? AND expires>unixepoch()",
-        [cookie(h)],|r|Ok(User{name:r.get(0)?,admin:r.get(1)?})).optional()?.ok_or(Error(401,"Entre novamente."))
+    let pid = match h.get("x-maracuja-project") {
+        Some(value) => value
+            .to_str()
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .ok_or(Error(400, "Projeto inválido."))?,
+        None => 1,
+    };
+    scoped(db, h, pid)
+}
+pub fn scoped(db: &Connection, h: &HeaderMap, pid: i64) -> Result<User> {
+    let mut u = account(db, h)?;
+    u.pid = pid;
+    let denied = Error(403, "Projeto indisponível.");
+    if u.admin {
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)",
+            [pid],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(denied);
+        }
+    } else {
+        (u.role, u.proposals) = db
+            .query_row(
+                "SELECT role,proposals FROM access WHERE pid=? AND uid=?",
+                params![pid, u.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or(denied)?;
+    }
+    Ok(u)
 }
 fn empty(db: &Connection) -> rusqlite::Result<bool> {
     db.query_row("SELECT NOT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0))
@@ -37,8 +76,9 @@ pub async fn session(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
     let protected = app.site.public.is_some();
     app.sql(move|db|{
         let first=empty(db)?;
-        let me=user(db,&h).ok();
-        Ok(Json(json!({"version":env!("CARGO_PKG_VERSION"),"first":first,"setup":first && protected,"shortcuts":me.as_ref().map(|_|board::SHORTCUTS),"name":me.as_ref().map(|u|&u.name),"admin":me.is_some_and(|u|u.admin)})))
+        let me=account(db,&h).ok();
+        let projects=me.as_ref().map(|u|projects::list(db,u)).transpose()?;
+        Ok(Json(json!({"projects":projects,"version":env!("CARGO_PKG_VERSION"),"first":first,"setup":first && protected,"shortcuts":me.as_ref().map(|_|board::SHORTCUTS),"name":me.as_ref().map(|u|&u.name),"admin":me.is_some_and(|u|u.admin)})))
     }).await
 }
 
@@ -112,23 +152,21 @@ pub async fn enter(State(app): State<App>, Json(data): Json<Login>) -> Result<Re
     .map_err(|_| Error(500, "Erro ao autenticar."))??;
     let key = random();
     let token = digest(&key);
-    app.sql(move|db|{
-        let tx=db.transaction()?;
-        tx.execute("DELETE FROM sessions WHERE expires<=unixepoch()",[])?;
-        if new {
-            if tx.query_row("SELECT EXISTS(SELECT 1 FROM bots WHERE handle=lower(?))",[&name],|r|r.get::<_,bool>(0))?{return Err(Error(409,"Nome reservado por um bot."))}
-            let admin=first && empty(&tx)?;
-            if !admin && tx.execute("DELETE FROM invites WHERE token=? AND expires>unixepoch()",
-                [digest(data.invite.as_deref().unwrap_or(""))])?!=1 {return Err(Error(401,"Login, senha ou convite inválido."))}
-            tx.execute("INSERT INTO users(name,hash,admin) VALUES(?,?,?)",params![name,hash,admin])?;
-            board::bump(&tx)?;
-        }
-        tx.execute("INSERT INTO sessions(token,uid,expires) SELECT ?,id,unixepoch()+604800 FROM users WHERE name=?",params![token,name])?;
-        tx.commit()?;
-        Ok(())
-    }).await?;
-    if new {
-        app.notify();
+    let project = app
+        .sql(move |db| {
+            start_session(
+                db,
+                &name,
+                new.then_some(hash),
+                first,
+                data.invite.as_deref(),
+                token,
+            )
+        })
+        .await?;
+
+    if let Some(pid) = project {
+        app.notify(pid);
     }
     Ok(([(header::SET_COOKIE, app.site.cookie(&key, 604800))], "").into_response())
 }
@@ -138,25 +176,83 @@ pub async fn logout(State(app): State<App>, h: HeaderMap) -> Result<Response> {
         Ok(())
     })
     .await?;
-    app.notify();
+    app.notify(0);
     Ok(([(header::SET_COOKIE, app.site.cookie("", 0))], "").into_response())
 }
 pub async fn invite(
     State(app): State<App>,
     h: HeaderMap,
-    Json(_): Json<Value>,
+    Json(grant): Json<projects::Grant>,
 ) -> Result<Json<Value>> {
     app.sql(move |db| {
-        if !user(db, &h)?.admin {
+        let u = user(db, &h)?;
+        if !u.admin {
             return Err(Error(403, "Apenas o administrador pode convidar."));
         }
+        let (role, proposals) = grant.checked()?;
         let code = random();
         db.execute("DELETE FROM invites WHERE expires<=unixepoch()", [])?;
         db.execute(
-            "INSERT INTO invites VALUES(?,unixepoch()+1800)",
-            [digest(&code)],
+            "INSERT INTO invites VALUES(?,unixepoch()+1800,?,?,?)",
+            params![digest(&code), u.pid, role, proposals],
         )?;
         Ok(Json(json!({"code":code})))
     })
     .await
+}
+
+fn start_session(
+    db: &mut Connection,
+    name: &str,
+    new_hash: Option<String>,
+    first: bool,
+    invite: Option<&str>,
+    token: Vec<u8>,
+) -> Result<Option<i64>> {
+    let tx = db.transaction()?;
+    let mut project = None;
+    tx.execute("DELETE FROM sessions WHERE expires<=unixepoch()", [])?;
+    if let Some(hash) = new_hash {
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bots WHERE handle=lower(?))",
+            [&name],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(Error(409, "Nome reservado por um bot."));
+        }
+        let admin = first && empty(&tx)?;
+        tx.execute(
+            "INSERT INTO users(name,hash,admin) VALUES(?,?,?)",
+            params![name, hash, admin],
+        )?;
+        let uid = tx.last_insert_rowid();
+        let mut pid = 1;
+        if !admin {
+            let (target,role,proposals):(i64,String,bool)=tx.query_row("DELETE FROM invites WHERE token=? AND expires>unixepoch() RETURNING pid,role,proposals",
+                    [digest(invite.unwrap_or(""))],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?.ok_or(Error(401,"Login, senha ou convite inválido."))?;
+            pid = target;
+            tx.execute(
+                "INSERT INTO access VALUES(?,?,?,?)",
+                params![pid, uid, role, proposals],
+            )?;
+            projects::log(
+                &tx,
+                pid,
+                name,
+                "Aceitou o convite",
+                if role == "viewer" {
+                    "Observador"
+                } else if proposals {
+                    "Membro com bots"
+                } else {
+                    "Membro"
+                },
+            )?;
+        }
+        board::bump(&tx, pid)?;
+        project = Some(pid);
+    }
+    tx.execute("INSERT INTO sessions(token,uid,expires) SELECT ?,id,unixepoch()+604800 FROM users WHERE name=?",params![token,name])?;
+    tx.commit()?;
+    Ok(project)
 }
