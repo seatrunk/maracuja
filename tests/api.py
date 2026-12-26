@@ -81,6 +81,36 @@ class Provider(http.server.BaseHTTPRequestHandler):
                     and params["arguments"]["repo"] == "maracuja" and self.headers.get("X-MCP-Readonly") == "true"):
                 result = dict(content=[dict(type="text", text=json.dumps([dict(number=13, title="Port")]))])
                 return self.reply(dict(id=2, jsonrpc="2.0", result=result), event=True)
+            if method=="tools/list":
+                return self.reply(dict(id=2,jsonrpc="2.0",result=dict(tools=[
+                    dict(name="merge_pull_request",inputSchema=dict(properties={"expectedHeadSha":{}}))])))
+            name=params["name"]
+            args=params["arguments"]
+            writable=self.headers.get("X-MCP-Readonly")!="true"
+            if args.get("owner")!="seatrunk" or args.get("repo") not in ("maracuja","piloto"):
+                return self.reply({},403)
+            if name=="pull_request_read":
+                obj=dict(head=dict(sha="a"*40),state="open",draft=False)
+            elif writable:
+                self.server.calls.append((name,args))
+                obj=dict(success=True,merged=True)
+            elif name=="list_issues":
+                obj=dict(issues=[dict(number=72,title="Ajustar a busca")])
+            elif name=="list_pull_requests":
+                obj=dict(result=[dict(number=12,title="Revisar fila",head=dict(sha="a"*40),base=dict(ref="main"))])
+            elif name=="list_commits":
+                obj=[dict(sha="b"*40,commit=dict(message="Teste"))]
+            elif name=="list_branches":
+                obj=[dict(name="main")]
+            elif name=="list_releases":
+                obj=[dict(tag_name="v1")]
+            elif name=="actions_list":
+                obj=dict(workflow_runs=[dict(name="CI",id=13,conclusion="success")])
+            elif name=="get_file_contents":
+                obj=dict(content="texto do arquivo")
+            else:
+                return self.reply({},400)
+            return self.reply(dict(id=data["id"],jsonrpc="2.0",result=dict(structuredContent=obj)))
         if self.path == "/v1/agents/test-bot/messages":
             if self.headers.get("OpenBot-Protocol-Version") != "7" or data["attachmentDraftIds"]:
                 return self.reply({}, 400)
@@ -529,6 +559,130 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.tool(token,"inbox")["messages"][0]["text"],"Olá @ultra-pm")
         self.cookie=admin
         self.assertTrue(self.req()["bots"][0]["mine"])
+
+    def test_github_project_permissions(self):
+        admin=self.cookie
+        bot=self.register("editor")
+        def call(action,status=200,**kw):
+            return self.req("repos",dict(action=action,**kw),status)
+        name="seatrunk/piloto"
+        call("connect",400,repo="../piloto",token="test-provider")
+        call("connect",502,repo=name,token="bad-token")
+        repo=call("connect",repo=name,token="test-provider")["id"]
+        self.assertNotIn("test-provider",json.dumps(self.req()))
+        self.stop(self.app)
+        with open(self.db,"rb") as f:
+            self.assertNotIn(b"test-provider",f.read())
+        self.start()
+        self.assertEqual(len(self.req()["integrations"]["repos"]),1)
+        for kind in ["pulls","issues","commits","branches","actions","releases"]:
+            self.assertEqual(len(call("query",id=repo,kind=kind)["items"]),1)
+        other=self.req("projects",dict(action="create",name="Outro"))["id"]
+        self.req("repos",dict(action="query",id=repo,kind="issues"),403,**{"X-Maracuja-Project":str(other)})
+        self.tool(bot,"github",repo=name,kind="issues",error=True)
+        call("grant",id=repo,handle="editor",enabled=True)
+        self.assertEqual(len(self.mcp(bot)["tools"]),11)
+        self.assertEqual(self.tool(bot,"github",repo=name,kind="issues")["items"][0]["number"],72)
+        self.tool(bot,"github",repo=name,kind="file",path="a.rs",error=True)
+        self.tool(bot,"github_request",repo=name,kind="issue",requestId="a",title="A",error=True)
+        call("grant",id=repo,handle="editor",enabled=True,code=True,propose=True)
+        self.assertEqual(len(self.mcp(bot)["tools"]),12)
+        self.assertEqual(self.tool(bot,"github",repo=name,kind="file",path="a.rs")["text"],"texto do arquivo")
+        args=dict(repo=name,kind="merge",number=12,sha="a"*40,requestId="abc")
+        req=self.tool(bot,"github_request",**args)
+        self.assertEqual(self.tool(bot,"github_request",**args),req)
+        self.assertEqual(self.mock.calls,[])
+        self.login("ana",self.req("invite",{})["code"])
+        call("approve",403,id=req["id"])
+        self.assertIsNone(self.req()["integrations"])
+        self.cookie=admin
+        op=call("inspect",id=req["id"])
+        self.assertEqual(op["arguments"]["expectedHeadSha"],"a"*40)
+        call("approve",id=req["id"],sha="c"*40)
+        call("approve",409,id=req["id"])
+        self.assertEqual(self.mock.calls,[("merge_pull_request",dict(expectedHeadSha="a"*40,
+            owner="seatrunk",repo="piloto",pullNumber=12,merge_method="squash"))])
+        changed=self.tool(bot,"github_request",**dict(args,requestId="new",sha="b"*40))
+        call("approve",502,id=changed["id"])
+        call("approve",409,id=changed["id"])
+        self.assertEqual(len(self.mock.calls),1)
+        call("reject",id=changed["id"])
+        for kind,extra in [("issue",dict(title="A")),("comment",dict(number=1,body="OK")),
+                          ("pr",dict(branch="maracuja/ui",base="main",title="UI")),
+                          ("branch",dict(branch="maracuja/ui",base="main")),
+                          ("commit",dict(branch="maracuja/ui",title="doc",body="olá",path="README.md"))]:
+            item=call("request",id=repo,kind=kind,requestId=kind,**extra)
+            call("approve",id=item["id"])
+        self.assertEqual(len(self.mock.calls),6)
+        call("request",400,id=repo,kind="commit",requestId="unsafe",branch="main",title="doc",body="x",path="a")
+        req=self.tool(bot,"github_request",**dict(args,requestId="cancel"))
+        call("grant",id=repo,handle="editor",enabled=False)
+        call("approve",409,id=req["id"])
+        self.assertEqual(len(self.mcp(bot)["tools"]),10)
+        call("disconnect",id=repo)
+        call("query",403,id=repo,kind="issues")
+
+    def test_linked_issue_webhook(self):
+        import hmac
+        def call(action,**fields):
+            return self.req("repos",dict(action=action,**fields))
+        name="seatrunk/piloto"
+        repo=call("connect",repo=name,token="test-provider")["id"]
+        item=call("import",id=repo,kind="issues",number=72)
+        self.assertEqual(item,call("import",id=repo,kind="issues",number=72))
+        self.assertEqual(len(self.req()["tasks"]),1)
+        secret=call("hook",id=repo,enabled=True)["secret"]
+        def hook(repo_name,key,status):
+            raw=json.dumps(dict(repository=dict(full_name=repo_name),action="closed",
+                issue=dict(number=72,state_reason="completed"))).encode()
+            c=http.client.HTTPConnection("127.0.0.1",self.port,timeout=5)
+            c.request("POST",f"/hooks/github/{repo}",raw,{"Content-Type":"application/json",
+                      "X-Hub-Signature-256":"sha256="+hmac.digest(key.encode(),raw,"sha256").hex()})
+            res=c.getresponse()
+            self.assertEqual(res.status,status,res.read())
+            c.close()
+        hook(name,"bad",403)
+        hook("seatrunk/other",secret,403)
+        self.assertEqual(self.req()["tasks"][0]["status"],"queued")
+        hook(name,secret,204)
+        hook(name,secret,204)
+        task=self.req()["tasks"][0]
+        self.assertEqual(task["status"],"review")
+        self.assertEqual(len(task["history"]),1)
+        call("hook",id=repo,enabled=False)
+        hook(name,secret,403)
+
+    def test_policy_squads(self):
+        a=self.register("qa-bot")
+        self.register("dev-bot")
+        abilities=dict(create=True,delegate=False,send=False,submit=False)
+        self.req("bots",dict(action="policy",handle="qa-bot",abilities=abilities))
+        tools=self.mcp(a)["tools"]
+        self.assertEqual(len(tools),7)
+        self.assertNotIn("to",next(t for t in tools if t["name"]=="maracuja_create")["inputSchema"]["properties"])
+        self.tool(a,"create",title="QA",to="dev-bot",requestId="1",error=True)
+        self.tool(a,"send",text="x",requestId="1",error=True)
+        self.tool(a,"create",title="QA",requestId="1")
+        self.command("delegate",403,id="MAR-1",version=1,agent="@qa-bot")
+        team=dict(action="squad",name="Dev",handles=["dev-bot","qa-bot"])
+        self.req("projects",team)
+        self.req("projects",dict(team,handles=["dev-bot","absent"]),409)
+        self.assertEqual(len(self.req()["project"]["squads"][0]["handles"]),2)
+        self.req("bots",dict(action="revoke",handle="qa-bot"))
+        self.assertEqual(self.req()["project"]["squads"],[dict(name="Dev",handles=["dev-bot"])])
+
+    def test_oauth_state_binding(self):
+        import urllib.parse
+        self.stop(self.app)
+        self.env.update(GITHUB_CLIENT_ID="client",GITHUB_CLIENT_SECRET="secret-123")
+        self.start()
+        url=self.req("repos",dict(action="oauth",repo="seatrunk/piloto"))["url"]
+        params=urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        self.assertEqual(params["code_challenge_method"],["S256"])
+        self.assertNotIn("secret-123",url)
+        self.req("repos",dict(action="callback",state="wrong",code="fake"),403)
+        self.login("admin")
+        self.req("repos",dict(action="callback",state=params["state"][0],code="fake"),403)
 
     def test_project_boundaries(self):
         owner=self.cookie

@@ -73,6 +73,4 @@ Escolha um agente isolado, sem ferramentas de escrita ou acesso a segredos. As p
 
 ## GitHub MCP
 
-Configure `GITHUB_REPO` no formato `seatrunk/maracuja` e `GITHUB_MCP_TOKEN` com acesso de leitura ao repositório escolhido. O token da integração de desenvolvimento do ChatGPT não é transferido para o aplicativo. A página **GitHub** mostra o comando de consulta apenas ao administrador.
-
-O cliente conecta ao [servidor oficial](https://github.com/github/github-mcp-server) em `https://api.githubcopilot.com/mcp/`. A variável `GITHUB_MCP_URL` permite outra URL confiável com Streamable HTTP. O único método de ferramenta chamado é `list_pull_requests`, com até 15 PRs abertos. O cliente solicita modo de leitura e monta links apenas para o repositório configurado. O servidor MCP deve retornar a lista em conteúdo JSON textual, via JSON-RPC ou SSE. Não há criação de issues, escrita, merge, autorização OAuth interativa ou transporte stdio.
+Consulte [GitHub por projeto](github.md) para conexão por token ou OAuth, permissões de bots, aprovação de alterações, webhooks e compatibilidade com a configuração anterior.

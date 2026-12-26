@@ -3,9 +3,9 @@ use super::*;
 use futures_util::StreamExt;
 use rand::random;
 use reqwest::{Client, RequestBuilder, Url};
-type Reply<T> = std::result::Result<T, &'static str>;
+pub(crate) type Reply<T> = std::result::Result<T, &'static str>;
 const NETWORK: &str = "Não foi possível consultar o serviço. Verifique a conexão e a configuração.";
-const FORMAT: &str = "Resposta incompatível com o protocolo configurado.";
+pub(crate) const FORMAT: &str = "Resposta incompatível com o protocolo configurado.";
 fn env_value(name: &str) -> String {
     env::var(name).unwrap_or_default().trim().to_owned()
 }
@@ -26,7 +26,7 @@ fn endpoint(name: &str, default: &str) -> std::result::Result<String, String> {
     }
     Ok(s)
 }
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id != "."
         && id != ".."
@@ -40,18 +40,18 @@ struct Model {
     name: String,
 }
 pub struct Providers {
-    client: Client,
+    pub(crate) client: Client,
     llm: Model,
     grok: Model,
     remote: openbot::OpenBot,
     openbot: String,
     ob_key: String,
     ob_id: String,
-    mcp: String,
+    pub(crate) mcp: String,
     github_key: String,
     repo: String,
 }
-async fn request(req: RequestBuilder) -> Reply<reqwest::Response> {
+pub(crate) async fn request(req: RequestBuilder) -> Reply<reqwest::Response> {
     let resp = req.send().await.map_err(|_| NETWORK)?;
     match resp.status().as_u16() {
         200..=299 => Ok(resp),
@@ -60,7 +60,7 @@ async fn request(req: RequestBuilder) -> Reply<reqwest::Response> {
         _ => Err(NETWORK),
     }
 }
-async fn read(resp: reqwest::Response, rpc: Option<u8>) -> Reply<Value> {
+pub(crate) async fn read(resp: reqwest::Response, rpc: Option<u8>) -> Reply<Value> {
     let sse = resp
         .headers()
         .get("content-type")
@@ -295,62 +295,7 @@ impl Providers {
         Err("Sem resposta identificada. Verifique a conversa no OpenBot.")
     }
     async fn pulls(&self) -> Reply<Value> {
-        let (owner, repo) = self.repo.split_once('/').ok_or(FORMAT)?;
-        let send = |payload: Value| {
-            self.client
-                .post(&self.mcp)
-                .bearer_auth(&self.github_key)
-                .header("Accept", "application/json, text/event-stream")
-                .header("X-MCP-Readonly", "true")
-                .json(&payload)
-        };
-        let init=request(send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"maracuja","version":env!("CARGO_PKG_VERSION")}}}))).await?;
-        let sid = init.headers().get("mcp-session-id").cloned();
-        let hello = read(init, Some(1)).await?;
-        if hello["id"] != 1 {
-            return Err(FORMAT);
-        }
-        let version = hello["result"]["protocolVersion"].as_str().ok_or(FORMAT)?;
-        let session = |v| {
-            let mut r = send(v).header("MCP-Protocol-Version", version);
-            if let Some(key) = &sid {
-                r = r.header("Mcp-Session-Id", key)
-            }
-            r
-        };
-        request(session(
-            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-        ))
-        .await?;
-        let resp=request(session(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_pull_requests","arguments":{"owner":owner,"repo":repo,"state":"open","perPage":15}}}))).await?;
-        let value = read(resp, Some(2)).await?;
-        if value["id"] != 2 || value["result"]["isError"] == true || value["error"].is_object() {
-            return Err("O servidor MCP recusou a consulta de PRs.");
-        }
-        let mut items = vec![];
-        let mut found = false;
-        for part in value["result"]["content"].as_array().ok_or(FORMAT)? {
-            let Some(raw) = part["text"].as_str() else {
-                continue;
-            };
-            let Ok(v) = serde_json::from_str::<Value>(raw) else {
-                continue;
-            };
-            let rows = v.as_array().cloned().unwrap_or_else(|| vec![v]);
-            if rows.is_empty() {
-                found = true
-            }
-            for row in rows {
-                if let (Some(n), Some(title)) = (row["number"].as_u64(), row["title"].as_str()) {
-                    found = true;
-                    items.push(json!({"number":n,"title":title,"url":format!("https://github.com/{}/pull/{n}",self.repo)}));
-                }
-            }
-        }
-        if !found {
-            return Err(FORMAT);
-        }
-        Ok(json!({"repo":self.repo,"items":items}))
+        github::query(self, &self.github_key, &self.repo, "pulls", &json!({})).await
     }
 }
 #[derive(serde::Deserialize)]

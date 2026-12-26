@@ -2,6 +2,7 @@ mod agents;
 mod auth;
 mod board;
 mod bots;
+mod github;
 mod projects;
 mod site;
 
@@ -35,6 +36,7 @@ struct App {
     hashes: Arc<Semaphore>,
     slots: Arc<Semaphore>,
     agents: Arc<agents::Providers>,
+    vault: Arc<github::Vault>,
 }
 type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
@@ -84,6 +86,7 @@ async fn guard(State(site): State<Arc<site::Site>>, req: Request, next: Next) ->
     };
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, cache.parse().unwrap());
+    headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     headers.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'".parse().unwrap());
     response
@@ -143,6 +146,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         changes: broadcast::channel(32).0,
         hashes: Arc::new(Semaphore::new(1)),
         slots: Arc::new(Semaphore::new(3)),
+        vault: Arc::new(github::Vault::load(&dir)?),
         agents: Arc::new(agents::Providers::load()?),
     };
     board::recover(&app).await.map_err(|e| e.1)?;
@@ -211,6 +215,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/api/commands", post(board::command))
         .route("/api/agents/check", post(agents::test_connection))
         .route("/api/github", post(agents::github))
+        .route("/api/repos", post(github::api))
+        .route(
+            "/hooks/github/{id}",
+            post(github::hook).layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(site, guard))
         .with_state(app);

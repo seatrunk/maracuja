@@ -279,7 +279,7 @@ article .robot{background:linear-gradient(145deg,#593c8b,#30214b);border-radius:
 .projectPicker option{background:#19181e}
 .projectPicker button{width:auto;margin:0;padding:7px;color:var(--lilac)}
 #currentProject{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;max-width:38%}
-#requestCount{margin-left:auto;background:var(--gold);border-radius:10px;color:#251b00;font-weight:650;padding:0 7px;font-size:12px}
+#gitCount,#requestCount{margin-left:auto;background:var(--gold);border-radius:10px;color:#251b00;font-weight:650;padding:0 7px;font-size:12px}
 .projectHead{display:flex;gap:12px;align-items:center;flex-wrap:wrap;border:1px solid #54427d;background:radial-gradient(ellipse at 15% -20%,#553488,transparent 65%),linear-gradient(120deg,#271c3e,#19181f);padding:24px;border-radius:18px}
 .projectHead small{font-size:10px;letter-spacing:.14em;font-weight:680;color:#d9bdff}
 .projectHead h2{margin-top:6px;font-size:25px;overflow-wrap:anywhere}
@@ -304,3 +304,24 @@ article .robot{background:linear-gradient(145deg,#593c8b,#30214b);border-radius:
 #settings .rosterHead:not(:first-child){margin-top:28px}
 #settings .person:last-child{border-bottom:0}
 #detail button.line{display:flex;width:100%;justify-content:flex-start;padding:12px}
+
+.repoCard{border:1px solid #373442;padding:18px;border-radius:16px;background:linear-gradient(120deg,#1d1c26,var(--panel));margin-top:18px}
+.repoCard strong,.gitEntry a,.gitRequest{overflow-wrap:anywhere;min-width:0}
+.repoCard .bar{flex-wrap:wrap;gap:6px}
+.repoCard .icon,.gitRequest .icon{color:var(--lilac)}
+.gitTabs{margin-top:14px;border-top:1px solid #34313f;padding-top:12px}
+.repoCard button{padding:7px 9px;color:#cac7d6}
+.repoCard .active,.gitRequest small{color:var(--gold)}
+.repoCard .active{background:#ffda6114}
+.gitTabs:last-child button{color:var(--lilac)}
+.gitEntry{margin:10px 0;padding:5px}
+.gitEntry a{flex:1;min-width:140px}
+.gitRequest{width:100%;text-align:left}
+.gitPreview{font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:42vh;overflow:auto;padding:14px;background:#101115;border:1px solid var(--line);border-radius:10px;unicode-bidi:plaintext}
+@media(max-width:680px){.repoCard{padding:12px}.gitEntry a{flex-basis:100%}.gitRequest{padding:12px}}
+
+#detail .botPolicy{padding:12px;border:1px solid #393644;border-radius:12px;background:#201e29}
+#detail .botPolicy summary{cursor:pointer;color:var(--lilac);font-weight:550}
+#detail .botPolicy .scope{margin:10px 0}
+#settings .squad{background:linear-gradient(110deg,#192c2b,var(--panel));border-color:#26413e}
+.squad .icon{color:var(--mint)}

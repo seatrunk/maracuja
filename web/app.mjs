@@ -173,14 +173,88 @@ function accessForm(person){
   }
 }
 $('#invite').onclick=()=>accessForm()
+function abilityFields(current,board){
+  const names={send:'Publicar mensagens',create:'Criar tarefas',delegate:'Delegar tarefas',submit:'Receber e entregar tarefas'}
+  const checks={}
+  const label=el('details','','botPolicy')
+  label.append(el('summary','Permissões individuais'))
+  const table=el('div')
+  for(const [name,title] of Object.entries(names)){
+    const check=checkbox(title,current?.[name]??true)
+    checks[name]=check.input
+    if(name==='send')label.append(check.label)
+    else table.append(check.label)
+  }
+  label.append(table)
+  table.hidden=!board.checked
+  board.onchange=()=>{table.hidden=!board.checked}
+  return {label,value:()=>Object.fromEntries(Object.entries(checks).map(([k,c])=>[k,c.checked]))}
+}
+function botPolicy(bot){
+  modal(projectName(),'Permissões de @'+bot.handle)
+  const root=$('#detail')
+  const fields=abilityFields(bot.abilities,{checked:bot.board})
+  fields.label.open=true
+  root.append(el('p',bot.owner+' · '+(bot.board?'Canal e quadro':'Canal')+' · '+(bot.since?'Desde a ativação':'Histórico disponível')),fields.label)
+  const grants=state.integrations.grants.filter(g=>g.handle===bot.handle)
+  root.append(el('h3','GitHub'))
+  if(!grants.length)root.append(el('p','Nenhum repositório autorizado.'))
+  for(const g of grants){
+    const repo=state.integrations.repos.find(r=>r.id===g.repo)
+    root.append(el('p',repo.name+' · Leitura'+(g.code?' · Código':'')+(g.propose?' · Propostas':' ')))
+  }
+  root.append(button('Salvar permissões',e=>changeBot({action:'policy',handle:bot.handle,abilities:fields.value()},e.currentTarget),'primary'))
+}
+function squadForm(squad){
+  modal(projectName(),squad?'Editar equipe':'Nova equipe de bots')
+  const field=gitField('Nome da equipe','Engenharia')
+  field.value=squad?.name||''
+  field.readOnly=!!squad
+  const root=$('#detail')
+  root.append(el('p','Escolha até 20 bots deste projeto. A equipe facilita menções em grupo e preserva as permissões individuais.'))
+  const fields=state.bots.map(bot=>{
+    const choice=checkbox(memberLabel('@'+bot.handle),squad?.handles.includes(bot.handle))
+    root.append(choice.label)
+    return {handle:bot.handle,input:choice.input}
+  })
+  root.append(button('Salvar equipe',e=>{
+    const handles=fields.filter(f=>f.input.checked).map(f=>f.handle)
+    if(!handles.length)return showError('Selecione pelo menos um bot.')
+    if(!squad&&state.project.squads.some(s=>s.name.toLowerCase()===field.value.trim().toLowerCase()))return showError('Essa equipe já existe.')
+    saveAccess({action:'squad',name:field.value,handles},e.currentTarget)
+  },'primary'))
+  if(squad)root.append(button('Remover equipe',e=>{
+    if(confirm('Remover a equipe e manter os bots individuais?'))saveAccess({action:'squad',name:squad.name,handles:[]},e.currentTarget)
+  },'remove'))
+}
+function squadRows(root){
+  for(const squad of state.project.squads){
+    const row=el('div','','bar botRow squad')
+    const info=el('div','','grow')
+    info.append(el('strong',squad.name),el('p',squad.handles.map(h=>'@'+h).join(' ')))
+    row.append(icon('layers'),info)
+    if(!readOnly())row.append(button('Mencionar equipe',()=>{
+      const prefix=squad.handles.map(h=>'@'+h).join(' ')+' '
+      if(prefix.length+input.value.length>800)return showError('Encurte a mensagem antes de incluir a equipe.')
+      go('chat')
+      input.value=prefix+input.value
+      input.focus()
+    }))
+    if(state.admin)row.append(button('Editar',()=>squadForm(squad)))
+    root.append(row)
+  }
+}
+
 function reviewBot(bot){
   modal(projectName(),'Analisar @'+bot.handle)
   const root=$('#detail')
-  root.append(el('p',bot.owner+' solicitou acesso para '+(bot.displayName||'@'+bot.handle)+' via '+bot.platform+'. O bot poderá ler e publicar em #engenharia. A plataforma externa pode reter o que receber.'))
+  root.append(el('p',bot.owner+' solicitou acesso para '+(bot.displayName||'@'+bot.handle)+' via '+bot.platform+'. O bot terá leitura de #engenharia. Ajuste a publicação nas permissões individuais. A plataforma externa pode reter o que receber.'))
   const board=checkbox('Permitir leitura, criação, delegação e entrega de tarefas')
   if(bot.board)root.append(board.label)
+  const fields=abilityFields(null,board.input)
+  root.append(fields.label)
   const history=checkbox('Incluir mensagens e tarefas anteriores à ativação')
-  const approve=button('Aprovar acesso',()=>changeBot({action:'approve',handle:bot.handle,board:board.input.checked,history:history.input.checked},approve),'primary')
+  const approve=button('Aprovar acesso',()=>changeBot({action:'approve',handle:bot.handle,abilities:fields.value(),board:board.input.checked,history:history.input.checked},approve),'primary')
   const deny=button('Recusar',()=>changeBot({action:'deny',handle:bot.handle},deny),'remove')
   root.append(history.label,el('p','Após a aprovação, somente '+bot.owner+' poderá gerar a chave.'),approve,deny)
 }
@@ -264,12 +338,16 @@ async function refresh(){
     botNames=new Map(data.bots.map(b=>['@'+b.handle,b.displayName]))
     namesVersion++
   }
+  const gitChanged=JSON.stringify(state?.integrations)!==JSON.stringify(data.integrations)
   state=data
   $('#workspace').replaceChildren(...state.projects.map(p=>new Option(p.name,p.id,false,p.id===projectId)))
   $('#currentProject').textContent=projectName()
   if($('#title').textContent)document.title=$('#title').textContent+' · '+projectName()
   $('#addProject').hidden=$('[data-view=access]').hidden=!state.admin
-  $('[data-view=github]').hidden=!state.admin||projectId!==1
+  $('[data-view=github]').hidden=!state.admin
+  const requests=state.integrations?.queue.length||0
+  $('#gitCount').hidden=!requests
+  $('#gitCount').textContent=requests
   const pending=state.project.requests.filter(b=>b.phase===(state.admin?'pending':'ready')).length
   $('#requestCount').hidden=!pending
   $('#requestCount').textContent=pending
@@ -295,7 +373,7 @@ async function refresh(){
     return row
   }))
   if(view==='board'||view==='review')renderBoard()
-  if(view==='agents'||view==='access')settings()
+  if(view==='agents'||view==='access'||(view==='github'&&gitChanged))settings()
   updateContact()
   if(view==='chat')renderMessages()
   const next=state.tasks.find(t=>t.id===selected)
@@ -383,13 +461,14 @@ function openTask(id){
     if(event.note)line.append(el('p',event.note))
     detail.append(line)
   }
+  if(t.url?.startsWith('https://github.com/'))detail.append(el('p'),gitLink(t.url,'Abrir no GitHub ↗'))
   if(readOnly())return
   const row=el('div','','bar actions')
   if(t.status==='queued'){
     const agent=el('select')
     agent.setAttribute('aria-label','Agente')
     for(const a of state.agents)agent.add(new Option(a==='GrokBot'?'Grok · plano':a,a))
-    if(state.admin)for(const bot of state.bots.filter(b=>b.board&&t.source>b.since))agent.add(new Option(memberLabel('@'+bot.handle),'@'+bot.handle))
+    if(state.admin)for(const bot of state.bots.filter(b=>b.board&&b.abilities.submit&&t.source>b.since))agent.add(new Option(memberLabel('@'+bot.handle),'@'+bot.handle))
     const hint=el('p')
     const start=button('',()=>act(agent.value.startsWith('@')?'delegate':'start',{agent:agent.value}),'primary')
     agent.onchange=()=>{
@@ -880,6 +959,7 @@ function editBot(bot){
     })
     buttons.append(b)
   }
+  if(state.admin)buttons.append(button('Permissões',()=>botPolicy(bot)))
   if(state.admin&&bot.board){
     const restrict=button('Retirar quadro',()=>{
       if(confirm('Manter somente o canal para @'+handle+'?'))changeBot({action:'restrict',handle},restrict)
@@ -894,9 +974,11 @@ function editBot(bot){
 function botRoster(root){
   const head=el('div','','bar rosterHead')
   head.append(el('strong','Bots da equipe'),el('span',String(state.bots.length),'botCount'),el('div','','grow'))
+  if(state.admin&&state.bots.length)head.append(button('Nova equipe',()=>squadForm()))
   if(state.project.proposals)head.append(button(state.admin?'Conectar bot':'Solicitar bot',addBot,'primary'))
   root.append(head)
   requests(root)
+  squadRows(root)
   if(!state.bots.length&&!state.project.requests.length)root.append(el('p',state.project.proposals?'Conecte um bot do OpenBot ou do Grok Bot para conversar em #engenharia usando @menções.':'Nenhum bot conectado a este projeto.'))
   for(const bot of state.bots){
     const row=el('div','','botRow bar')
@@ -913,6 +995,202 @@ function botRoster(root){
     root.append(row)
   }
   if(projectId===1&&state.admin)root.append(el('h3','Assistentes de planejamento'),el('p','Estes adaptadores geram planos para cartões. Funcionam separadamente dos bots da equipe.'))
+}
+
+const gitLabels={pulls:'Pull requests',issues:'Issues',branches:'Branches',commits:'Commits',actions:'Actions',releases:'Releases',
+  issue:'Criar issue',branch:'Criar branch',pr:'Abrir PR',comment:'Comentar',merge:'Fazer merge',commit:'Salvar arquivo'}
+function gitLink(href,label){
+  const link=el('a',label)
+  link.href=href
+  link.target='_blank'
+  link.rel='noopener noreferrer'
+  return link
+}
+function gitField(title,hint='',type='text'){
+  const label=el('label',title)
+  const field=el(type==='textarea'?'textarea':'input')
+  if(type!=='textarea')field.type=type
+  field.placeholder=hint
+  field.autocomplete='off'
+  field.spellcheck=false
+  label.append(field)
+  $('#detail').append(label)
+  return field
+}
+async function gitAction(b,data,finish){
+  b.disabled=true
+  try{
+    const res=await api('repos',data)
+    await refresh()
+    if(finish)finish(res)
+    else dialog.close()
+  }catch(e){showError(e.message);await refresh().catch(()=>{})}
+  finally{b.disabled=false}
+}
+function connectGit(){
+  modal(projectName(),'Conectar repositório')
+  const root=$('#detail')
+  const repo=gitField('Organização/repositório','seatrunk/maracuja')
+  root.append(gitLink('https://github.com/settings/personal-access-tokens/new','Criar token de acesso granular ↗'),
+    el('p','Selecione somente o repositório desejado. Comece com leitura de pull requests. O servidor guarda a credencial cifrada e testa a conexão antes de salvá-la.'))
+  const token=gitField('Token do GitHub','github_pat_…','password')
+  root.append(button('Testar e conectar',e=>gitAction(e.currentTarget,{action:'connect',repo:repo.value,token:token.value}),'primary'))
+  if(state.integrations.oauth){
+    root.append(el('p','OAuth solicita o escopo repo da conta. Para limitar o acesso no GitHub, prefira o token granular.'),
+      button('Autorizar pelo GitHub',e=>gitAction(e.currentTarget,{action:'oauth',repo:repo.value},res=>{
+        sessionStorage.setItem('gitProject',String(projectId));location.assign(res.url)
+      })))
+  }
+  repo.focus()
+}
+function gitPermission(repo,bot){
+  modal(repo.name,'@'+bot.handle)
+  const grant=state.integrations.grants.find(g=>g.repo===repo.id&&g.handle===bot.handle)
+  const access=checkbox('Consultar PRs, issues, commits, branches, Actions e releases',!!grant)
+  const code=checkbox('Ler arquivos e permitir propostas de código se habilitadas',!!grant?.code)
+  const propose=checkbox('Permitir propostas para aprovação humana',!!grant?.propose)
+  function update(){code.label.hidden=propose.label.hidden=!access.input.checked}
+  access.input.onchange=update
+  update()
+  $('#detail').append(el('p','Proprietário · '+bot.owner+'. O bot poderá levar informações deste repositório para sua plataforma de origem.'),access.label,code.label,propose.label,
+    el('p','Salvar cancela propostas pendentes deste bot no repositório. Atualize a lista de ferramentas na plataforma após mudar o acesso.'),
+    button('Salvar permissões',e=>gitAction(e.currentTarget,{action:'grant',id:repo.id,handle:bot.handle,enabled:access.input.checked,code:code.input.checked,propose:propose.input.checked}),'primary'))
+}
+function gitConfig(repo){
+  modal(projectName(),repo.name)
+  const root=$('#detail')
+  root.append(el('h3','Acesso de agentes'))
+  if(!state.bots.length)root.append(el('p','Conecte um bot ao projeto para liberar ferramentas do GitHub.'))
+  for(const bot of state.bots){
+    const grant=state.integrations.grants.find(g=>g.repo===repo.id&&g.handle===bot.handle)
+    const row=button('',()=>gitPermission(repo,bot),'line')
+    row.append(avatar(bot.handle,true),el('strong','@'+bot.handle),el('small',grant?'Leitura'+(grant.code?' · código':'')+(grant.propose?' · propostas':''):'Sem acesso'),icon('chevron-right'))
+    root.append(row)
+  }
+  root.append(el('h3','Automação do quadro'),el('p','Com o webhook, issues concluídas e PRs integrados enviam os cartões vinculados para revisão.'),
+    button(repo.hook?'Trocar segredo':'Configurar webhook',e=>{
+      if(repo.hook&&!confirm('Invalidar o segredo anterior?'))return
+      gitAction(e.currentTarget,{action:'hook',id:repo.id,enabled:true},res=>{
+        modal(repo.name,'Webhook do GitHub')
+        root.append(el('p','Em Settings → Webhooks, escolha application/json e os eventos Issues e Pull requests. O segredo aparece somente agora.'),
+          copyField('Payload URL',location.origin+'/hooks/github/'+repo.id),copyField('Secret',res.secret),
+          gitLink('https://github.com/'+repo.name+'/settings/hooks/new','Abrir configuração no GitHub ↗'))
+      })
+    }))
+  if(repo.hook)root.append(button('Desativar',e=>gitAction(e.currentTarget,{action:'hook',id:repo.id,enabled:false})))
+  root.append(el('p','Desconectar apaga a credencial local, vínculos, permissões e pedidos deste repositório. Os cartões permanecem. Revogue também o acesso no GitHub.'),
+    button('Desconectar',e=>{if(confirm('Desconectar '+repo.name+' deste projeto?'))gitAction(e.currentTarget,{action:'disconnect',id:repo.id})},'remove'))
+}
+function proposeGit(repo,kind,row={}){
+  modal(repo.name,gitLabels[kind])
+  const fields={}
+  if(['merge','comment'].includes(kind))fields.number=row.number
+  if(kind==='merge'){
+    fields.sha=row.sha
+    $('#detail').append(el('p','#'+row.number+' · '+row.title),el('p','Destino · '+(row.base||'Confira no GitHub')),copyField('SHA da revisão',row.sha))
+  }
+  if(['issue','pr','commit'].includes(kind))fields.title=gitField(kind==='commit'?'Mensagem do commit':'Título')
+  if(['branch','pr','commit'].includes(kind))fields.branch=gitField('Branch','maracuja/minha-tarefa')
+  if(['branch','pr'].includes(kind))fields.base=gitField('Branch base','main')
+  if(kind==='commit'){
+    fields.path=gitField('Caminho do arquivo')
+    fields.sha=gitField('SHA do arquivo atual','Deixe vazio para criar')
+  }
+  if(['issue','pr','comment','commit'].includes(kind))fields.body=gitField(kind==='commit'?'Conteúdo do arquivo':'Texto','','textarea')
+  const requestId=crypto.randomUUID()
+  $('#detail').append(el('p','A ação entra na fila de aprovações. Revise antes de enviar ao GitHub.'),button('Enviar para aprovação',e=>{
+    const data={action:'request',id:repo.id,kind,requestId}
+    for(const [key,item] of Object.entries(fields))data[key]=item instanceof HTMLElement?item.value:item
+    gitAction(e.currentTarget,data)
+  },'primary'))
+}
+async function inspectGit(item){
+  try{
+    const {tool,arguments:args}=await api('repos',{action:'inspect',id:item.id})
+    modal(item.repo,gitLabels[item.kind])
+    const root=$('#detail')
+    root.append(el('p',item.actor+' · '+new Date(item.created).toLocaleString('pt-BR')),el('small',tool),el('pre',JSON.stringify(args,null,2),'gitPreview'))
+    if(item.kind==='merge')root.append(gitLink('https://github.com/'+item.repo+'/pull/'+args.pullNumber+'/files','Revisar alterações no GitHub ↗'))
+    if(item.status==='unknown')root.append(el('p','Envio sem confirmação. Verifique no GitHub antes de encerrar. Não haverá repetição automática.'))
+    const actions=el('div','','bar actions')
+    if(item.status!=='sending'){
+      actions.append(button(item.status==='pending'?'Recusar':'Encerrar',e=>gitAction(e.currentTarget,{action:'reject',id:item.id})))
+      if(item.status==='pending')actions.append(button('Aprovar e executar',e=>{
+        if(confirm(gitLabels[item.kind]+' em '+item.repo+' usando a credencial conectada?'))gitAction(e.currentTarget,{action:'approve',id:item.id})
+      },'primary'))
+    }
+    root.append(actions)
+  }catch(e){showError(e.message)}
+}
+function gitQueue(root){
+  const queue=state.integrations.queue
+  if(!queue.length)return
+  root.append(el('h3','Aprovações do GitHub'))
+  for(const item of queue){
+    const row=button('',()=>inspectGit(item),'bar botRow gitRequest')
+    const info=el('div','','grow')
+    info.append(el('strong',gitLabels[item.kind]+' · '+item.repo),el('p',item.actor+' · pedido #'+item.id))
+    row.append(icon('git-pull-request'),info,el('small',({pending:'Revisar',sending:'Enviando',unknown:'Verificar'})[item.status]),icon('chevron-right'))
+    root.append(row)
+  }
+}
+function gitPage(root){
+  const {repos}=state.integrations
+  const head=el('div','','projectHead')
+  const info=el('div','','grow')
+  info.append(el('small','GITHUB MCP'),el('h2',projectName()),el('p',repos.length===1?'1 repositório conectado':repos.length+' repositórios conectados'))
+  head.append(info,button('Conectar repositório',connectGit,'primary'))
+  root.append(head)
+  gitQueue(root)
+  if(!repos.length)root.append(el('p','Vincule os repositórios deste projeto. Você decide quais bots podem consultar dados ou propor alterações.'))
+  for(const repo of repos){
+    const card=el('section','','repoCard')
+    const top=el('div','','bar')
+    top.append(icon('git-pull-request'),el('strong',repo.name,'grow'),button('Configurar',()=>gitConfig(repo)))
+    const tabs=el('div','','bar gitTabs')
+    const results=el('div','','gitResults')
+    const actions=el('div','','bar gitTabs')
+    for(const kind of ['issue','branch','pr','commit'])actions.append(button(gitLabels[kind],()=>proposeGit(repo,kind)))
+    for(const kind of ['pulls','issues','commits','branches','actions','releases','file']){
+      tabs.append(button(gitLabels[kind]||'Arquivo',async e=>{
+        const b=e.currentTarget
+        const data={action:'query',id:repo.id,kind}
+        if(kind==='file'){
+          data.path=prompt('Caminho no repositório')
+          if(!data.path)return
+          data.branch=prompt('Branch (opcional)')||''
+        }
+        for(const x of tabs.children)x.classList.toggle('active',x===b)
+        results.replaceChildren(el('p','Consultando o GitHub…'))
+        try{
+          const res=await api('repos',data)
+          if(!b.classList.contains('active'))return
+          results.replaceChildren()
+          if(kind==='file'){
+            results.append(el('pre',res.text,'gitPreview'))
+            if(res.truncated)results.append(el('small','Exibindo os primeiros 32 mil caracteres.'))
+            return
+          }
+          if(!res.items.length)results.append(el('p','Nenhum resultado.'))
+          for(const item of res.items){
+            const row=el('div','','bar gitEntry')
+            row.append(gitLink(item.url,(item.number?'#'+item.number+' · ':'')+item.title))
+            if(item.status)row.append(el('small',item.status))
+            if(item.number){
+              row.append(button('Vincular cartão',e=>{
+                if(confirm('Compartilhar o título e link com o projeto inteiro em #engenharia e no quadro?'))
+                  gitAction(e.currentTarget,{action:'import',id:repo.id,kind,number:item.number},r=>openTask(r.task))
+              }),button('Comentar',()=>proposeGit(repo,'comment',item)))
+              if(kind==='pulls'&&item.sha)row.append(button('Merge',()=>proposeGit(repo,'merge',item)))
+            }
+            results.append(row)
+          }
+        }catch(err){if(b.classList.contains('active'))results.replaceChildren(el('p',err.message,'error'))}
+      }))
+    }
+    card.append(top,tabs,results,actions)
+    root.append(card)
+  }
 }
 
 function settings(){
@@ -962,6 +1240,9 @@ function settings(){
     }
     if(state.admin)root.append(el('p','O teste consulta os agentes ou modelos disponíveis. Para pedir um plano, abra um cartão em A fazer e escolha o agente.'))
   }else{
+    if(!state.admin)return
+    gitPage(root)
+    if(!state.github)return
     root.append(el('p',state.github?'Consulte as solicitações abertas pelo GitHub MCP. Somente leitura.':state.admin?'Defina GITHUB_MCP_TOKEN e GITHUB_REPO no servidor e reinicie para consultar PRs.':'Consulta disponível apenas para administradores.'))
     if(state.github){
       const results=el('div')
@@ -1019,12 +1300,22 @@ async function boot(){
     $('#leave').onclick=$('#exit').onclick
     return
   }
-  const selectedId=Number(new URLSearchParams(location.search).get('project'))
+  const params=new URLSearchParams(location.search)
+  const callback=session.admin&&params.has('state')&&(params.has('code')||params.has('error'))
+  const selectedId=Number(callback?sessionStorage.getItem('gitProject'):params.get('project'))
   projectId=session.projects.find(p=>p.id===selectedId)?.id||session.projects[0].id
-  if(projectId!==selectedId)history.replaceState(null,'','/?project='+projectId)
+  if(callback||projectId!==selectedId)history.replaceState(null,'','/?project='+projectId)
   await refresh()
   $('#shell').hidden=false
-  go('board')
+  go(callback?'github':'board')
+  if(callback){
+    sessionStorage.removeItem('gitProject')
+    try{
+      if(params.has('error'))throw Error('Autorização cancelada.')
+      await api('repos',{action:'callback',state:params.get('state'),code:params.get('code')})
+      await refresh()
+    }catch(e){showError(e.message)}
+  }
   events=new EventSource('/api/events?project='+projectId)
   events.onmessage=()=>{
     $('#connection').textContent='Conectado'
