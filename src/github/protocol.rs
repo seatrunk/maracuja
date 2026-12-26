@@ -3,10 +3,16 @@ use agents::{FORMAT, Providers, Reply, read, request};
 use reqwest::RequestBuilder;
 
 pub fn repo_name(name: &str) -> bool {
-    name.len() <= 140
-        && name
-            .split_once('/')
-            .is_some_and(|(o, r)| agents::valid_id(o) && agents::valid_id(r))
+    name.split_once('/').is_some_and(|(owner, repo)| {
+        (1..=39).contains(&owner.len())
+            && !owner.starts_with('-')
+            && !owner.ends_with('-')
+            && owner
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            && repo.len() <= 100
+            && agents::valid_id(repo)
+    })
 }
 fn sha(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
@@ -47,12 +53,36 @@ impl Session {
         Ok(Self(base))
     }
     async fn rpc(&self, id: u8, method: &str, params: Value) -> Reply<Value> {
+        const UNAVAILABLE: &str = "Repositório não encontrado ou sem acesso. Confira o nome, a seleção de repositórios e a permissão de leitura de pull requests no GitHub.";
+        let pulls = method == "tools/call" && params["name"] == "list_pull_requests";
         let packet = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-        let reply = read(
-            request(self.0.try_clone().ok_or(FORMAT)?.json(&packet)).await?,
-            Some(id),
-        )
-        .await?;
+        let response = self.0.try_clone().ok_or(FORMAT)?.json(&packet).send().await;
+        if pulls
+            && response
+                .as_ref()
+                .is_ok_and(|r| matches!(r.status().as_u16(), 403 | 404))
+        {
+            return Err(UNAVAILABLE);
+        }
+        let reply = read(agents::check_response(response)?, Some(id)).await?;
+        if pulls
+            && reply["id"] == id
+            && (reply["result"]["isError"] == true || !reply["error"].is_null())
+        {
+            // A private repository can produce the same 404 as a missing one.
+            // Never relay raw provider errors or credentials to the browser.
+            let message = reply["error"]["message"]
+                .as_str()
+                .or_else(|| reply["result"]["content"][0]["text"].as_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if ["404", "403", "not found", "forbidden", "not accessible"]
+                .iter()
+                .any(|s| message.contains(s))
+            {
+                return Err(UNAVAILABLE);
+            }
+        }
         if reply["id"] != id
             || reply["result"]["isError"] == true
             || !reply["error"].is_null()

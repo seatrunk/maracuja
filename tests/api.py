@@ -87,6 +87,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
             name=params["name"]
             args=params["arguments"]
             writable=self.headers.get("X-MCP-Readonly")!="true"
+            if args.get("repo")=="ausente" and name=="list_pull_requests":
+                return self.reply(dict(id=data["id"],jsonrpc="2.0",result=dict(isError=True,
+                    content=[dict(type="text",text="404 Not Found")])))
             if args.get("owner")!="seatrunk" or args.get("repo") not in ("maracuja","piloto"):
                 return self.reply({},403)
             if name=="pull_request_read":
@@ -684,11 +687,14 @@ class Workspace(unittest.TestCase):
         self.assertEqual((dest.scheme,dest.netloc,dest.path),("https","github.com","/settings/apps/new"))
         manifest=data["manifest"]
         self.assertIs(manifest["public"],False)
+        self.assertEqual(manifest["url"],f"http://127.0.0.1:{self.port}/")
+        self.assertEqual(manifest["hook_attributes"],dict(active=False,url=manifest["url"]+"hooks/github/app"))
         self.assertEqual(set(manifest["default_permissions"].values()),{"read"})
         self.assertEqual(manifest["callback_urls"],[f"http://127.0.0.1:{self.port}/"])
         data=self.req("repos",dict(request,org=True,write=True))
         self.assertEqual(urlsplit(data["url"]).path,"/organizations/seatrunk/settings/apps/new")
         self.assertEqual(data["manifest"]["default_permissions"]["contents"],"write")
+        self.assertEqual(data["manifest"]["hook_attributes"],manifest["hook_attributes"])
         self.req("repos",dict(request,repo="../example"),400)
         self.req("repos",dict(request,action="oauth"),409)
         callback=dict(action="callback",code="invalid/path",state=parse_qs(urlsplit(data["url"]).query)["state"][0])
@@ -696,6 +702,15 @@ class Workspace(unittest.TestCase):
         self.req("repos",callback,403)
         self.login("outro",self.req("invite",{})["code"])
         self.req("repos",request,403)
+
+    def test_repository_access_checked_after_authentication(self):
+        for invalid in ("-dono/repo","dono-/repo","dono/repo/extra","dono/"+"a"*101):
+            self.req("repos",dict(action="setup",repo=invalid),400)
+        for name in ("seatrunk/ausente","seatrunk/sem-permissao"):
+            self.req("repos",dict(action="connect",repo=name,token="test-provider"),502)
+            self.assertEqual(self.req()["integrations"]["repos"],[])
+        self.req("repos",dict(action="connect",repo="seatrunk/piloto",token="test-provider"))
+        self.assertEqual(self.req()["integrations"]["repos"][0]["name"],"seatrunk/piloto")
 
     def test_oauth_state_binding(self):
         import urllib.parse

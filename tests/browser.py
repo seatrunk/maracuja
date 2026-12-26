@@ -282,6 +282,8 @@ def run(browser, url, width):
             click('Continuar no GitHub')
         assert posted.value.method=='POST'
         manifest=json.loads(parse_qs(posted.value.post_data)['manifest'][0])
+        assert manifest['url']==url+'/'
+        assert manifest['hook_attributes']==dict(active=False,url=url+'/hooks/github/app')
         assert manifest['public'] is False and manifest['default_permissions']['contents']=='read'
         p.get_by_role('link',name='Voltar').click()
         expect(p.locator('#toast')).to_have_text('Autorização cancelada.')
@@ -289,7 +291,12 @@ def run(browser, url, width):
         click('Conectar repositório')
         p.get_by_label('Organização/repositório').fill("seatrunk/piloto")
     p.locator('.gitManual summary').click()
+    p.get_by_label('Organização/repositório').fill('seatrunk/ausente')
     p.get_by_label('Token do GitHub').fill('test-provider')
+    click('Testar e conectar')
+    expect(p.locator('#problem')).to_contain_text('não encontrado ou sem acesso')
+    expect(p.locator('.repoCard')).to_have_count(0)
+    p.get_by_label('Organização/repositório').fill('seatrunk/piloto')
     click('Testar e conectar')
     expect(p.locator('.repoCard')).to_have_count(1)
     click('Issues')

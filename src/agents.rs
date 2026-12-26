@@ -52,7 +52,12 @@ pub struct Providers {
     repo: String,
 }
 pub(crate) async fn request(req: RequestBuilder) -> Reply<reqwest::Response> {
-    let resp = req.send().await.map_err(|_| NETWORK)?;
+    check_response(req.send().await)
+}
+pub(crate) fn check_response(
+    response: reqwest::Result<reqwest::Response>,
+) -> Reply<reqwest::Response> {
+    let resp = response.map_err(|_| NETWORK)?;
     match resp.status().as_u16() {
         200..=299 => Ok(resp),
         401 | 403 => Err("Credencial recusada ou sem permissão."),

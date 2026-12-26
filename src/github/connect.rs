@@ -41,22 +41,19 @@ fn callback_url(app: &App) -> String {
 }
 fn registration(repo: &str, org: bool, write: bool, url: &str, state: &str) -> Result<Value> {
     let account = owner(repo);
-    if !account
-        .bytes()
-        .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-    {
-        return Err(BAD);
-    }
     let target = if org {
         format!("organizations/{account}/settings/apps/new")
     } else {
         "settings/apps/new".into()
     };
+    // GitHub requires a URL even for an inactive app webhook. The numeric
+    // repository webhooks are configured separately after authorization.
+    let hook_url = format!("{url}hooks/github/app");
     let mode = if write { "write" } else { "read" };
     Ok(
         json!({"url":format!("https://github.com/{target}?state={state}"),
         "manifest":{"name":format!("Maracuja-{}",&auth::random()[..10]),"url":url,"redirect_url":url,
-        "callback_urls":[url],"public":false,"hook_attributes":{"active":false},
+        "callback_urls":[url],"public":false,"hook_attributes":{"url":hook_url,"active":false},
         "default_permissions":{"contents":mode,"issues":mode,"pull_requests":mode,"actions":"read"},
         "description":"Conexão privada do Maracujá ao GitHub MCP."}}),
     )
@@ -249,7 +246,10 @@ pub(super) async fn start(app: &App, u: auth::User, h: &HeaderMap, v: Value) -> 
     let mut name = text(&v, "repo").to_owned();
     let action = text(&v, "action");
     if action != "callback" && !protocol::repo_name(&name) {
-        return Err(Error(400, "Use organização/repositório."));
+        return Err(Error(
+            400,
+            "Confira o nome. Use proprietário/repositório, por exemplo seatrunk/maracuja.",
+        ));
     }
     let _slot = app
         .slots
