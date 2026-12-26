@@ -11,6 +11,8 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     CREATE TABLE IF NOT EXISTS bots(
         handle TEXT PRIMARY KEY, platform TEXT NOT NULL, token BLOB UNIQUE,
         board INTEGER NOT NULL, seen INTEGER, last_wake INTEGER, wake_status TEXT);
+    CREATE TABLE IF NOT EXISTS bot_display_names(
+        handle TEXT PRIMARY KEY REFERENCES bots(handle), name TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS bot_identity_checks(
         handle TEXT PRIMARY KEY REFERENCES bots(handle), checked INTEGER NOT NULL);
     CREATE TRIGGER IF NOT EXISTS reset_bot_identity AFTER UPDATE OF token ON bots
@@ -34,8 +36,9 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
 pub fn roster(db: &Connection, admin: bool) -> rusqlite::Result<Vec<Value>> {
     let mut query = db.prepare_cached(
         "SELECT b.handle,b.platform,b.board,b.seen,b.wake_status,c.checked,
-            (SELECT count(*) FROM bot_inbox i WHERE i.handle=b.handle AND i.pending=1)
+            (SELECT count(*) FROM bot_inbox i WHERE i.handle=b.handle AND i.pending=1), n.name
          FROM bots b LEFT JOIN bot_identity_checks c USING(handle)
+         LEFT JOIN bot_display_names n USING(handle)
          WHERE b.token IS NOT NULL ORDER BY b.handle",
     )?;
     query
@@ -44,6 +47,7 @@ pub fn roster(db: &Connection, admin: bool) -> rusqlite::Result<Vec<Value>> {
                 if admin { row.get(column) } else { Ok(None) }
             };
             Ok(json!({
+                "displayName":row.get::<_,Option<String>>(7)?,
                 "handle":row.get::<_,String>(0)?, "platform":row.get::<_,String>(1)?,
                 "board":row.get::<_,bool>(2)?, "pending":row.get::<_,i64>(6)?,
                 "seen":private_time(3)?, "identityChecked":private_time(5)?,
@@ -57,6 +61,8 @@ pub fn roster(db: &Connection, admin: bool) -> rusqlite::Result<Vec<Value>> {
 pub struct Change {
     action: String,
     handle: String,
+    #[serde(rename = "displayName")]
+    display_name: Option<String>,
     platform: Option<String>,
     board: Option<bool>,
 }
@@ -67,6 +73,32 @@ fn valid(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
         && !matches!(s, "atlas" | "all" | "everyone" | "here")
 }
+// Labels never participate in authorization, matching, or routing.
+fn set_display_name(db: &Connection, handle: &str, raw: &str) -> Result<()> {
+    if raw.chars().any(|c| {
+        c.is_control() || matches!(c, '@' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }) {
+        return Err(Error(400, "Use um nome sem @ ou caracteres de controle."));
+    }
+    let label = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if label.is_empty() {
+        db.execute("DELETE FROM bot_display_names WHERE handle=?", [handle])?;
+    } else {
+        if label.chars().count() > 64 || !label.chars().any(char::is_alphanumeric) {
+            return Err(Error(
+                400,
+                "Use até 64 caracteres, incluindo uma letra ou número.",
+            ));
+        }
+        db.execute(
+            "INSERT INTO bot_display_names(handle,name) VALUES(?,?)
+             ON CONFLICT(handle) DO UPDATE SET name=excluded.name",
+            params![handle, label],
+        )?;
+    }
+    Ok(())
+}
+
 pub async fn manage(
     State(app): State<App>,
     h: HeaderMap,
@@ -77,8 +109,8 @@ pub async fn manage(
         if !auth::user(&tx,&h)?.admin{return Err(Error(403,"Somente o administrador pode conectar bots."))}
         let name=change.handle.trim().trim_start_matches('@').to_ascii_lowercase();
         if !valid(&name){return Err(Error(400,"Use 2 a 24 caracteres. Comece com uma letra e use letras sem acento, números, _ ou -."))}
-        let token=format!("mar_{}",auth::random());
-        let hash=auth::digest(&token);
+        let token=matches!(change.action.as_str(),"add"|"rotate").then(||format!("mar_{}",auth::random()));
+        let hash=token.as_deref().map(auth::digest);
         match change.action.as_str(){
             "add"=>{
                 let platform=change.platform.as_deref().unwrap_or("");
@@ -88,10 +120,19 @@ pub async fn manage(
                   tx.execute("INSERT OR IGNORE INTO bots(handle,platform,token,board) VALUES(?,?,?,?)",params![name,platform,hash,change.board.unwrap_or(false)])?==0{
                     return Err(Error(409,"Esse identificador está reservado. Escolha outro."))
                 }
+                if let Some(label) = change.display_name.as_deref(){
+                    set_display_name(&tx, &name, label)?;
+                }
+            }
+            "rename"=>{
+                if !tx.query_row("SELECT EXISTS(SELECT 1 FROM bots WHERE handle=? AND token IS NOT NULL)",[&name],|r|r.get::<_,bool>(0))?{
+                    return Err(Error(404,"Bot indisponível."))
+                }
+                let label=change.display_name.as_deref().ok_or(Error(400,"Falta o nome de exibição."))?;
+                set_display_name(&tx,&name,label)?;
             }
             "rotate"|"revoke"=>{
-                let key=(change.action=="rotate").then_some(hash);
-                if tx.execute("UPDATE bots SET token=?,seen=NULL,wake_status=NULL WHERE handle=? AND token IS NOT NULL",params![key,name])?==0{return Err(Error(404,"Bot indisponível."))}
+                if tx.execute("UPDATE bots SET token=?,seen=NULL,wake_status=NULL WHERE handle=? AND token IS NOT NULL",params![hash,name])?==0{return Err(Error(404,"Bot indisponível."))}
                 if change.action=="revoke"{
                     tx.execute("UPDATE bot_inbox SET pending=0,wake=0 WHERE handle=?",[&name])?;
                 }
@@ -100,7 +141,11 @@ pub async fn manage(
         }
         bump(&tx)?;
         tx.commit()?;
-        Ok(if change.action=="revoke"{json!({"revoked":true})}else{json!({"token":token,"handle":name})})
+        Ok(match token {
+            Some(value)=>json!({"token":value,"handle":name}),
+            None if change.action=="rename"=>json!({"renamed":true,"handle":name}),
+            None=>json!({"revoked":true})
+        })
     }).await?;
     app.notify();
     Ok(Json(result))

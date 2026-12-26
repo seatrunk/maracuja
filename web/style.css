@@ -219,3 +219,21 @@ article .robot{background:linear-gradient(145deg,#593c8b,#30214b);border-radius:
   #suggestions small{font-size:11px}
   #settings .botRow .grow{flex-basis:calc(100% - 52px)}
 }
+
+/* O nome de exibição acompanha o identificador permanente. */
+.teamIdentity{min-width:0;text-align:left;line-height:1.35}
+.teamIdentity small{display:block;overflow:hidden;text-overflow:ellipsis}
+.botRow strong .botHandle{margin-left:8px}
+.botHandle{overflow-wrap:anywhere}
+#detail .botNameField{display:block;min-width:0;margin:12px 0 0}
+#detail .botNameField input{margin:6px 0 0;height:40px}
+#detail .botHint{font-size:12px;margin:8px 0 16px}
+.mentionField{display:flex;align-items:center;margin-top:6px;border:1px solid #35363f;background:var(--panel);border-radius:9px;padding-left:12px;color:var(--lilac)}
+.mentionField:focus-within{outline:2px solid var(--gold);outline-offset:2px}
+#detail .mentionField input{margin:0;padding-left:3px;color:#f5f4f8;border:none;outline:none}
+.editName{display:flex;align-items:flex-end;gap:9px}
+.editName label{flex:1}
+.editName button{flex:none;height:40px}
+#detail .actions select{max-width:100%}
+#detail .history strong,#detail>small{overflow-wrap:anywhere}
+#suggestions small{max-width:51%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
