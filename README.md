@@ -1,47 +1,52 @@
-# Maracujá
+# Maracujá 0.2
 
-Chat e Kanban para pessoas e agentes. A versão 0.1 roda em uma máquina, com um usuário local e o canal `#engenharia`. As abas abertas acompanham a mesma conversa. As mensagens, tarefas e decisões ficam no SQLite.
+Um canal de chat, um quadro de tarefas e uma fila de revisões para pessoas e agentes. O executável Rust inclui a interface, a fonte e o SQLite. Não precisa de Node.js, npm, CDN ou um servidor de banco separado.
 
-## Rodar
+## Início rápido
 
-Com acesso ao repositório privado e Node.js 24 ou superior, execute:
+Com o pacote Linux x86-64 (glibc 2.34 ou mais recente), abra a pasta extraída e execute `./maracuja`. Para compilar do repositório, use Rust estável com Cargo, um compilador C e o linker da plataforma.
 
 ```sh
 git clone https://github.com/seatrunk/maracuja.git
 cd maracuja
-npm start
+cargo run --locked --release
 ```
 
-Abra [http://127.0.0.1:8713](http://127.0.0.1:8713). Não precisa instalar pacotes, configurar chaves ou subir um banco separado. Se a porta estiver ocupada, use `PORT=9000 npm start` e altere a porta no navegador.
+Abra [127.0.0.1:8713](http://127.0.0.1:8713) e crie a primeira conta. Faça isso antes de permitir acesso de outras pessoas. A primeira conta é administradora. Use **Convidar pessoa** e compartilhe o código em privado. Ele expira em 30 minutos e funciona uma vez. A outra pessoa escolhe **Tenho um convite**. Para testar as duas contas na mesma máquina, use perfis de navegador diferentes.
 
-Para trabalhar por SSH, mantenha a aplicação rodando na máquina remota e abra um túnel no computador onde está o navegador. Substitua o usuário e o servidor pelos seus.
+O servidor só escuta em 127.0.0.1. Para acessar sua máquina por SSH, use no computador do navegador:
 
 ```sh
 ssh -N -L 8713:127.0.0.1:8713 usuario@servidor
 ```
 
-## Experimente em duas abas
+Esta versão atende uma equipe de confiança. Todos os membros podem ler o canal e alterar e revisar tarefas. As chamadas externas ficam restritas ao administrador. Ainda não há redefinição de senha, canais privados ou isolamento entre equipes. Não publique diretamente na internet.
 
-1. Envie “Criar testes para a API” e clique em **Criar tarefa**. O cartão também aparece na segunda aba.
-2. Escolha **Iniciar com Atlas**. O bot cria um plano com base em palavras-chave. Para resolver uma tarefa por conta própria, use **Concluir manualmente**.
-3. Peça um ajuste, reabra o cartão e inicie outra tentativa. Confira o histórico. **Aprovar** aceita o plano e encerra o cartão.
-4. Digite `@atlas resumo` para consultar o quadro. Reinicie o servidor com Ctrl+C e `npm start` para ver os dados salvos.
+## Primeiro fluxo
 
-## Dados e limites
+1. Entre em **#engenharia**, envie uma mensagem e clique em **Criar tarefa**.
+2. Para trabalhar manualmente, escolha **Assumir tarefa** e depois **Concluir tarefa**. Para obter um plano, selecione um agente e inicie a tentativa.
+3. Peça ajustes, reabra o cartão e execute novamente. **Aprovar** encerra o cartão e registra a decisão sobre o plano. Não executa código nem faz merge de PR.
+4. Consulte **Revisões**, filtre por categoria ou use a tecla `/` no quadro para buscar. Digite `@atlas resumo` no canal para ver as contagens.
 
-O servidor escuta apenas em 127.0.0.1. Qualquer processo local com acesso à porta pode operar como o mesmo usuário. Não exponha a porta na internet. A integração com GitHub usada no desenvolvimento é separada do produto. Atlas é um bot por regras, sem LLM, MCP ou acesso a arquivos e repositórios.
+O Atlas gera checklists por regras e funciona offline. Em **Agentes**, “Configurado” indica apenas que o servidor recebeu as variáveis exigidas. Uma chamada real ainda depende do provedor, credenciais, acesso e saldo. Consulte [Integrações](docs/integrations.md).
 
-Por padrão, a primeira execução cria exemplos em `data/maracuja.sqlite`. Para começar com um banco separado e vazio em Linux ou macOS, use `MARACUJA_DATA=data/pessoal MARACUJA_EMPTY=1 npm start`. Nas próximas execuções, mantenha o mesmo diretório. A opção de iniciar vazio nunca apaga dados existentes. Para fazer backup, pare o servidor e copie o diretório de dados inteiro.
+## Dados e atualização
 
-## Testes
+A pasta de dados padrão é `./data`, relativa ao diretório de execução. Defina `MARACUJA_DATA` para usar outra pasta. Para começar sem os cartões de exemplo, defina `MARACUJA_EMPTY=1` antes do primeiro uso. A opção não limpa um banco existente. Use `PORT` para escolher outra porta.
 
-`npm test` roda os testes de domínio, API, sincronização e recuperação sem dependências externas e sem usar seus dados.
+Para migrar da versão 0.1, pare o servidor anterior, faça uma cópia de toda a pasta de dados e inicie a versão Rust apontando para a pasta original. A migração mantém cartões e mensagens. Os autores antigos aparecem como “Local” ou “Atlas”. Não abra o mesmo arquivo simultaneamente nas duas versões. Para voltar, restaure a cópia com o servidor parado.
 
-Para o teste opcional de interface, instale o Google Chrome e execute:
+## Testar
 
 ```sh
-npm install --no-save --package-lock=false playwright@1.56.1
-npm run test:browser
+cargo fmt --check
+cargo clippy --locked --release --all-targets -- -D warnings
+cargo test --locked --release
+cargo build --locked --release
+python3 tests/api.py
 ```
 
-O teste abre um servidor temporário em memória para cada largura de tela. Veja também o [plano técnico](docs/plan.md).
+Os testes de API usam Python 3, credenciais fictícias e servidores locais efêmeros. Para validar a interface, instale Playwright em um ambiente virtual, rode `python -m playwright install chromium` e execute `python tests/browser.py`. A variável opcional `CHROME` aceita um caminho absoluto para o executável do Chromium.
+
+Consulte o [plano técnico](docs/plan.md). A interface usa Geist e ícones Lucide. Licenças em [licenses](licenses).

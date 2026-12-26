@@ -1,20 +1,21 @@
-# Arquitetura local e evolução
+# Arquitetura 0.2
 
-## Versão 0.1
+O executável reúne Axum e Tokio, um banco SQLite em modo WAL, os adaptadores e quatro recursos web. HTML, CSS, fonte e JavaScript nativo são incorporados na compilação. Alterações na interface exigem recompilar.
 
-- A interface em `web/` usa módulos JavaScript nativos. O servidor entrega apenas quatro arquivos estáticos de uma lista explícita.
-- `server.mjs` escuta no endereço de loopback. Cada aba recebe um estado inicial pelo fluxo de eventos HTTP em `GET /api/events`. O cliente ignora estados de revisão anterior. A reconexão reenvia o estado atual. `GET /api/state` fornece a mesma visão sob demanda.
-- `POST /api/commands` recebe mensagens, cria tarefas e registra ações. O cliente envia a versão do histórico para alterar uma tarefa. O servidor responde com 409 se a versão mudou.
-- `backend/store.mjs` usa transações SQLite para salvar cada mudança com a revisão do espaço. O vínculo único com a mensagem impede cartões duplicados. A aprovação se aplica à proposta mais recente.
-- `backend/atlas.mjs` gera planos e resumos por regras. Após reiniciar, o servidor procura tarefas em execução e retoma a tentativa sem criar outra. Apenas o próprio servidor pode registrar uma entrega de Atlas.
+- **Identidade.** A primeira conta administra um espaço compartilhado. O servidor usa Argon2id para senhas e salva resumos de identificadores aleatórios de sessões e convites. A sessão tem validade de sete dias. Um semáforo limita a uma derivação de senha por vez.
+- **Concorrência.** As mudanças de tarefa e o avanço da revisão global ocorrem na mesma transação. A versão de um cartão é o tamanho de seu histórico. Uma decisão antiga recebe HTTP 409. O banco só permite um cartão por mensagem.
+- **Atualização.** O SSE envia um aviso. Cada cliente lê os dados autenticados em /api/state. O servidor mantém uma cópia serializada da revisão compartilhada até 128 KiB. A identidade e as capacidades do usuário são calculadas a cada requisição. A consulta devolve as 100 mensagens mais recentes e todos os cartões. O histórico de mensagens mais antigas permanece no banco.
+- **Execução.** Há três vagas de execução local. As chamadas externas não seguram a conexão SQLite. Na inicialização, tentativas locais pendentes são retomadas. Tentativas externas interrompidas retornam à fila com um aviso, sem reenvio automático.
+- **Limites.** O processo é único e atende loopback. Ainda falta paginação do quadro, carregamento incremental de mensagens, cancelamento de chamadas remotas e suporte a mais de um workspace.
 
-## Próximas decisões
+## Medição local
 
-1. Antes de expor a aplicação em rede, implementar autenticação, isolamento por workspace e permissões verificadas no servidor. Separar aceitação do plano e conclusão da implementação ao introduzir execução real.
-2. Substituir o envio do histórico completo por paginação, eventos incrementais e recuperação por cursor. Medir o custo com conversas longas antes de trocar a stack. Avaliar React, TypeScript e Vite para a interface e Go com PostgreSQL para uso compartilhado.
-3. Tornar a execução independente do processo HTTP. Incluir limites de tempo, cancelamento, auditoria e autorização de cada ferramenta.
-4. Integrar GitHub por MCP inicialmente em leitura e validar quais APIs de OpenBot e GrokBot serão usadas. Manter segredos fora do navegador.
+Em Linux x86-64, comparar a revisão 0.1 e o build release 0.2 em três processos novos para cada versão. Usar bancos temporários vazios, criar uma conta na versão 0.2, inserir 25 tarefas e ler o estado 100 vezes por HTTP local com conexão persistente. Ler VmRSS e VmHWM em /proc/PID/status. Reportar a mediana das três rodadas, separando o pico durante a autenticação do uso após a carga.
 
-## Para contribuir
+| Métrica do servidor | 0.1 Node.js | 0.2 Rust |
+| --- | ---: | ---: |
+| RSS após a carga | 45,6 MiB | 6,1 MiB |
+| Pico de RSS | 45,6 MiB | 24,7 MiB |
+| Mediana de leitura do estado | 0,45 ms | 0,32 ms |
 
-Use uma branch por entrega. Rode `npm test` e confira o fluxo com duas abas antes do merge. Ao mudar a interface, verifique as larguras de 390, 820 e 1440 px. Registre no PR as limitações de teste e as mudanças no banco. Preserve os bancos existentes e nunca inclua dados locais em commits.
+O navegador e o processo de inferência não entram na medição. Os resultados descrevem um teste pequeno, sequencial, com cache aquecido e uma sessão. Não representam o desempenho em produção.
