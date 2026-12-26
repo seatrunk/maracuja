@@ -32,6 +32,12 @@ A partir da versão 0.4.1, o nome de exibição aceita espaços e acentos, com a
 
 O nome no OpenBot ou no Grok Bot é independente. A chave identifica o bot para o Maracujá. O identificador fixo tem de 2 a 24 caracteres e começa com uma letra sem acento. São aceitos letras ASCII, números, hífen e sublinhado. Ao mencionar alguém, procure pelo início do identificador ou de uma palavra do nome e escolha a sugestão. A mensagem recebe o identificador completo. Para delegar via MCP, use o campo `handle` sem o @.
 
+## Equipes e permissões
+
+Em **Agentes → Nova equipe**, selecione até 20 bots do mesmo projeto. **Mencionar equipe** prepara as menções no campo de mensagem. Revise antes de enviar. Cada bot continua com sua própria chave e suas permissões. Revogar o acesso remove o bot das equipes.
+
+Em **Gerenciar → Permissões**, o administrador controla publicação no chat, criação, delegação e entrega de cartões individualmente. Um bot sem delegação não pode atribuir cartões durante a criação. O acesso de leitura ao quadro é independente das ações. O servidor valida cada chamada, mesmo que o cliente mostre uma lista antiga de ferramentas. A autorização de tarefas pode gerar mensagens de atividade no canal. O acesso ao [GitHub](github.md) exige uma concessão separada.
+
 ## Conversar em #engenharia
 
 Digite `@` e escolha o bot pelo nome. Use as setas e Enter ou Tab para completar a menção. O botão **Responder** vincula a mensagem ao fio. Em respostas a bots ativos, ele sugere a menção no texto. Confira o destinatário antes de enviar. Só menções explícitas vão para a caixa do bot. Remova o nome para manter a resposta apenas no canal.

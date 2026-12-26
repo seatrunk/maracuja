@@ -73,7 +73,13 @@ pub fn details(db: &Connection, u: &auth::User) -> rusqlite::Result<Value> {
     let requests=rows(db,"SELECT json_object('handle',b.handle,'platform',platform,'owner',u.name,'board',board,'phase',phase,'history',since_id=0,'displayName',n.name)
       FROM bots b JOIN users u ON u.id=b.owner LEFT JOIN bot_display_names n USING(handle)
       WHERE pid=? AND phase IN ('pending','ready','denied') AND (owner=? OR (? AND phase!='denied')) ORDER BY b.rowid",params![pid,u.id,u.admin])?;
-    let mut data = json!({"id":pid,"role":u.role,"proposals":u.proposals,"requests":requests});
+    let squads = rows(
+        db,
+        "SELECT json_object('name',name,'handles',json_group_array(handle)) FROM squads WHERE pid=? GROUP BY name ORDER BY name",
+        [pid],
+    )?;
+    let mut data =
+        json!({"squads":squads,"id":pid,"role":u.role,"proposals":u.proposals,"requests":requests});
     if u.admin {
         data["directory"]=json!(rows(db,"SELECT json_object('name',u.name,'role',a.role,'proposals',a.proposals)
             FROM users u LEFT JOIN access a ON a.uid=u.id AND a.pid=? WHERE u.admin=0 ORDER BY u.name",[pid])?);
@@ -108,6 +114,7 @@ pub struct Change {
     action: String,
     name: String,
     grant: Option<Grant>,
+    handles: Option<Vec<String>>,
 }
 pub async fn manage(
     State(app): State<App>,
@@ -148,6 +155,33 @@ fn apply_change(db: &mut Connection, h: &HeaderMap, change: Change) -> Result<i6
                 }
                 log(&tx, pid, &u.name, "Renomeou o projeto", name)?;
             }
+        }
+        "squad" => {
+            let handles = change.handles.ok_or(Error(400, "Selecione os bots."))?;
+            if handles.len() > 20
+                || !(2..=32).contains(&name.chars().count())
+                || name.chars().any(char::is_control)
+            {
+                return Err(Error(400, "Use de 2 a 32 caracteres e até 20 bots."));
+            }
+            tx.execute(
+                "DELETE FROM squads WHERE pid=? AND name=?",
+                params![pid, name],
+            )?;
+            for handle in &handles {
+                if tx.execute("INSERT OR IGNORE INTO squads SELECT pid,?,handle FROM bots WHERE pid=? AND handle=? AND token IS NOT NULL",params![name,pid,handle])?!=1{return Err(Error(409,"Confira os bots ativos neste projeto."))}
+            }
+            log(
+                &tx,
+                pid,
+                &u.name,
+                if handles.is_empty() {
+                    "Removeu a equipe"
+                } else {
+                    "Salvou a equipe"
+                },
+                name,
+            )?;
         }
         "grant" | "remove" => {
             let uid = tx

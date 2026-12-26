@@ -23,6 +23,7 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
     ")?;
     bots::init(&tx)?;
     projects::init(&tx)?;
+    github::init(&tx)?;
     let has_author: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='author')",
         [],
@@ -265,7 +266,7 @@ pub async fn state(State(app): State<App>, h: HeaderMap) -> Result<Response> {
             .query_map([u.pid],|row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let shared = snapshot(db, &cache,u.pid)?;
         let private = json!({
-            "project":projects::details(db,&u)?,"projects":projects::list(db,&u)?,
+            "integrations":github::summary(db,&u)?,"project":projects::details(db,&u)?,"projects":projects::list(db,&u)?,
             "bots":bots::roster(db,u.pid,u.admin,Some(u.id))?,"members":people.len(),"people":people,"agents":providers.available(u.admin && u.pid==1),
             "transports":(u.admin && u.pid==1).then(||json!({"OpenBot":providers.transport("OpenBot"),"GrokBot":providers.transport("GrokBot")})),
             "github":u.admin && u.pid==1 && providers.github_ready(),"name":u.name,"admin":u.admin

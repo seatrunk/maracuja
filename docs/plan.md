@@ -1,4 +1,4 @@
-# Arquitetura 0.6
+# Arquitetura 1.0
 
 O executável reúne Axum e Tokio, um banco SQLite em modo WAL, os adaptadores e os recursos web. HTML, CSS, fonte e JavaScript nativo são incorporados na compilação. Alterações na interface exigem recompilar.
 
@@ -14,7 +14,7 @@ O piloto usa o domínio atual. Testar com uma segunda conta em um projeto novo, 
 
 Próximas etapas propostas, sujeitas ao piloto
 
-1. Vincular repositórios por projeto e autorizar ferramentas do GitHub por agente. Para escrita sensível, exigir aprovação da operação e da revisão exata. Ampliar o registro de auditoria e testar revogação durante a execução.
+1. Validar [GitHub por projeto](github.md) com um repositório de teste e credenciais reais. Medir a latência do MCP e testar o procedimento operacional de revogação com uma execução em trânsito.
 2. Validar instalação independente em máquina limpa, atualizações, exportação e restauração. Escolher licença, revisar dependências, histórico e segredos antes de qualquer publicação do código. Desacoplar a distribuição pública do atualizador do repositório privado.
 3. Depois do piloto, usar **maracuja.cc** para apresentar o produto com dois caminhos, instalação própria e hospedagem gerenciada. Usar o mesmo núcleo nos dois. Uma primeira oferta gerenciada pode manter uma instalação isolada por cliente, com dados, credenciais e backups próprios. Validar custos de operação, monitoramento, suporte, política de retenção e portabilidade antes de anunciar preços. A separação de projetos dentro de um workspace não basta para separar clientes de hospedagem.
 

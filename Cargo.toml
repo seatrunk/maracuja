@@ -1,11 +1,13 @@
 [package]
 name = "maracuja"
-version = "0.6.0"
+version = "1.0.0"
 edition = "2024"
 publish = false
 
 [dependencies]
 argon2 = "0.5"
+ring = "0.17"
+base64 = "0.22"
 axum = "0.8"
 futures-util = "0.3"
 rand = "0.8"

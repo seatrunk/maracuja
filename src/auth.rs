@@ -12,7 +12,7 @@ pub(crate) fn random() -> String {
 pub(crate) fn digest(s: &str) -> Vec<u8> {
     Sha256::digest(s.as_bytes()).to_vec()
 }
-fn cookie(h: &HeaderMap) -> Vec<u8> {
+pub(crate) fn cookie(h: &HeaderMap) -> Vec<u8> {
     digest(
         h.get(header::COOKIE)
             .and_then(|v| v.to_str().ok())

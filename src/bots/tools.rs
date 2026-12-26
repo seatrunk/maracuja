@@ -166,6 +166,11 @@ fn validate(schema: &Value, args: &Value) -> Result<()> {
     Ok(())
 }
 pub(super) fn call(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<(Value, bool)> {
+    if !bot.abilities.allows(name)
+        || (name == "maracuja_create" && a.get("to").is_some() && !bot.abilities.delegate)
+    {
+        return Err(Error(403, "Ação não autorizada para este bot."));
+    }
     let tool = list(bot.board)
         .iter()
         .find(|t| t["name"] == name)
