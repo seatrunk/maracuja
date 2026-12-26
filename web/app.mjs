@@ -26,7 +26,7 @@ const statuses={queued:'A fazer',working:'Em andamento',review:'Em revisão',don
 const labels={start:'Iniciou uma tentativa',take:'Assumiu a tarefa',return:'Devolveu à fila',submit:'Enviou uma proposta',complete:'Concluiu a tarefa',approve:'Aprovou o plano',revise:'Pediu ajustes',failed:'Falha na execução'}
 const tags=['Design','Engenharia','Produto','Pesquisa']
 const clock=new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit'})
-let state,view='board',selected,events,first,joining=false,submitting=false,toastTimer
+let state,view='board',selected,events,first,setup=false,joining=false,submitting=false,toastTimer
 function button(title,action,cls='') {
   const b=el('button',title,cls)
   b.type='button'
@@ -60,8 +60,14 @@ function loginForm(){
   $('#enter').textContent=first?'Criar conta e entrar':joining?'Aceitar convite':'Entrar'
   $('#join').hidden=first
   $('#join').textContent=joining?'Já tenho uma conta':'Tenho um convite'
-  $('#invitation').hidden=!joining
-  $('#code').required=joining
+  $('#invitation').hidden=!(setup||joining)
+  $('#code').required=setup||joining
+  if(setup){
+    $('#hint').textContent='Use o código de ativação gerado na VPS para criar a conta administradora.'
+    $('#invitation').firstChild.textContent='Código de ativação'
+    $('#code').type='password'
+    $('#code').autocomplete='one-time-code'
+  }
   $('#password').autocomplete=first||joining?'new-password':'current-password'
   $('#login-error').textContent=''
 }
@@ -70,7 +76,7 @@ $('#login').onsubmit=async e=>{
   e.preventDefault()
   $('#enter').disabled=true
   try{
-    await api('session',{name:$('#username').value,password:$('#password').value,invite:joining?$('#code').value:null})
+    await api('session',{name:$('#username').value,password:$('#password').value,invite:(joining||setup)?$('#code').value:null})
     location.reload()
   }catch(error){$('#login-error').textContent=error.message}
   finally{$('#enter').disabled=false}
@@ -344,6 +350,7 @@ $('main').onclick=e=>{if(!e.target.closest('#menu'))$('#shell').classList.remove
 async function boot(){
   const session=await api('session')
   first=session.first
+  setup=session.setup
   if(!session.name)return loginForm()
   await refresh()
   $('#shell').hidden=false

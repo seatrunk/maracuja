@@ -20,7 +20,7 @@ O servidor só escuta em 127.0.0.1. Para acessar sua máquina por SSH, use no co
 ssh -N -L 8713:127.0.0.1:8713 usuario@servidor
 ```
 
-Esta versão atende uma equipe de confiança. Todos os membros podem ler o canal e alterar e revisar tarefas. As chamadas externas ficam restritas ao administrador. Ainda não há redefinição de senha, canais privados ou isolamento entre equipes. Não publique diretamente na internet.
+Esta versão atende uma equipe de confiança. Todos os membros podem ler o canal e alterar e revisar tarefas. As chamadas externas ficam restritas ao administrador. Ainda não há redefinição de senha, canais privados ou isolamento entre equipes. Para servir o aplicativo com HTTPS e proteger a primeira conta, siga [o guia de instalação com Caddy e systemd](docs/vps.md).
 
 ## Primeiro fluxo
 

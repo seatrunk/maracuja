@@ -1,6 +1,7 @@
 mod agents;
 mod auth;
 mod board;
+mod site;
 
 use axum::{
     Json, Router,
@@ -25,6 +26,7 @@ use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 
 #[derive(Clone)]
 struct App {
+    site: Arc<site::Site>,
     db: Arc<Mutex<Connection>>,
     snapshot: board::Cache,
     changes: broadcast::Sender<()>,
@@ -67,14 +69,8 @@ impl App {
         let _ = self.changes.send(());
     }
 }
-async fn guard(State(port): State<u16>, req: Request, next: Next) -> Response {
-    let h = req.headers();
-    let host = h.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if !(host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}"))
-        || h.get("origin")
-            .is_some_and(|v| v.as_bytes() != format!("http://{host}").as_bytes())
-        || h.get("sec-fetch-site").is_some_and(|v| v == "cross-site")
-    {
+async fn guard(State(site): State<Arc<site::Site>>, req: Request, next: Next) -> Response {
+    if !site.accepts(&req) {
         return Error(403, "Origem inválida.").into_response();
     }
     let mut response = next.run(req).await;
@@ -102,6 +98,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .parse::<u16>()?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let port = listener.local_addr()?.port();
+    let site = Arc::new(site::Site::load(port)?);
     let dir =
         std::path::PathBuf::from(env::var_os("MARACUJA_DATA").unwrap_or_else(|| "data".into()));
     let mut builder = std::fs::DirBuilder::new();
@@ -114,6 +111,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut db = Connection::open(dir.join("maracuja.sqlite"))?;
     board::init(&mut db)?;
     let app = App {
+        site: site.clone(),
         db: Arc::new(Mutex::new(db)),
         snapshot: Default::default(),
         changes: broadcast::channel(32).0,
@@ -164,7 +162,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/api/commands", post(board::command))
         .route("/api/github", post(agents::github))
         .layer(DefaultBodyLimit::max(16 * 1024))
-        .layer(middleware::from_fn_with_state(port, guard))
+        .layer(middleware::from_fn_with_state(site, guard))
         .with_state(app);
     println!("Maracujá • http://127.0.0.1:{port}");
     axum::serve(listener, routes).await?;

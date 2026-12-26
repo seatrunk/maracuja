@@ -205,7 +205,7 @@ impl Providers {
         let auth = |r: RequestBuilder| {
             r.bearer_auth(&self.ob_key)
                 .header("OpenBot-Protocol-Version", "7")
-                .header("OpenBot-App-Version", "0.2.0")
+                .header("OpenBot-App-Version", env!("CARGO_PKG_VERSION"))
         };
         let marker = format!("maracuja-{:032x}", random::<u128>());
         let text =
@@ -245,7 +245,7 @@ impl Providers {
                 .header("X-MCP-Readonly", "true")
                 .json(&payload)
         };
-        let init=request(send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"maracuja","version":"0.2.0"}}}))).await?;
+        let init=request(send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"maracuja","version":env!("CARGO_PKG_VERSION")}}}))).await?;
         let sid = init.headers().get("mcp-session-id").cloned();
         let hello = read(init, Some(1)).await?;
         if hello["id"] != 1 {
