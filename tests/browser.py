@@ -18,6 +18,15 @@ def run(browser, url, width):
     p.set_default_timeout(5000)
     p.on('pageerror', lambda e: errors.append(str(e)))
     p.goto(url)
+    if width==1440:
+        for filename, mime in (("favicon.svg","image/svg+xml"),("favicon.ico","image/x-icon")):
+            link=p.locator(f'link[rel="icon"][href="/{filename}"]')
+            expect(link).to_have_count(1)
+            response=ctx.request.get(url+"/"+filename)
+            assert response.ok and response.headers["content-type"]==mime
+            assert response.body()==Path("web",filename).read_bytes()
+            link.evaluate("async link => { const img = new Image(); img.src = link.href; await img.decode() }")
+        assert ctx.request.get(url+"/api/session").headers["cache-control"]=="no-store"
     p.fill('#username','Ricardo')
     p.fill('#password','test-account-only')
     p.click('#enter')
