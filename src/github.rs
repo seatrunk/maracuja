@@ -25,7 +25,10 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     CREATE TABLE IF NOT EXISTS deliveries(repo INTEGER REFERENCES repos(id) ON DELETE CASCADE,digest BLOB,PRIMARY KEY(repo,digest));
     CREATE TABLE IF NOT EXISTS github_apps(account TEXT PRIMARY KEY COLLATE NOCASE,slug TEXT NOT NULL,client TEXT NOT NULL,secret BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS github_shared(id INTEGER PRIMARY KEY CHECK(id=1),account TEXT NOT NULL,slug TEXT NOT NULL,client TEXT NOT NULL,secret BLOB NOT NULL);
-    CREATE TEMP TABLE IF NOT EXISTS github_choices(session BLOB PRIMARY KEY,pid INTEGER NOT NULL,ticket BLOB NOT NULL,credential BLOB NOT NULL,expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS github_accounts(id INTEGER PRIMARY KEY AUTOINCREMENT,uid INTEGER UNIQUE NOT NULL REFERENCES users(id),github_id INTEGER NOT NULL,login TEXT NOT NULL,credential BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS github_links(repo INTEGER PRIMARY KEY REFERENCES repos(id) ON DELETE CASCADE,account INTEGER NOT NULL REFERENCES github_accounts(id),installation INTEGER NOT NULL,remote_id INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS github_by_account ON github_links(account);
+    CREATE TEMP TABLE IF NOT EXISTS github_choices(session BLOB PRIMARY KEY,pid INTEGER NOT NULL,ticket BLOB NOT NULL,account INTEGER NOT NULL,expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS oauth(state BLOB PRIMARY KEY, session BLOB NOT NULL,pid INTEGER,repo TEXT,verifier TEXT,expires INTEGER);
     CREATE TRIGGER IF NOT EXISTS revoke_git AFTER UPDATE OF token ON bots WHEN NEW.token IS NULL BEGIN
       DELETE FROM grants WHERE handle=NEW.handle;
@@ -55,8 +58,9 @@ pub fn summary(db: &Connection, u: &auth::User) -> Result<Value> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let shared = shared::summary(db)?;
+    let account = shared::account(db, u.id)?;
     Ok(
-        json!({"shared":shared,"apps":apps,"repos":rows,"grants":grants,"queue":queue,"oauth":oauth_ready()}),
+        json!({"account":account,"shared":shared,"apps":apps,"repos":rows,"grants":grants,"queue":queue,"oauth":oauth_ready()}),
     )
 }
 struct Repo {
@@ -64,11 +68,12 @@ struct Repo {
     pid: i64,
     name: String,
     key: Vec<u8>,
+    account: Option<i64>,
 }
 impl Repo {
     fn get(db: &Connection, pid: i64, id: i64) -> Result<Self> {
         db.query_row(
-            "SELECT name,credential FROM repos WHERE id=? AND pid=?",
+            "SELECT name,credential,account FROM repos LEFT JOIN github_links ON repo=id WHERE id=? AND pid=?",
             params![id, pid],
             |r| {
                 Ok(Self {
@@ -76,6 +81,7 @@ impl Repo {
                     pid,
                     name: r.get(0)?,
                     key: r.get(1)?,
+                    account: r.get(2)?,
                 })
             },
         )
@@ -110,11 +116,18 @@ pub async fn api(
     let id = v["id"].as_i64().unwrap_or_default();
     let notify = !matches!(
         action,
-        "setup_shared" | "authorize_shared" | "browse" | "setup" | "oauth"
+        "setup_shared"
+            | "authorize_shared"
+            | "install_shared"
+            | "pick"
+            | "browse"
+            | "setup"
+            | "oauth"
     );
     let out = match action {
-        "connect" | "oauth" | "setup" | "setup_shared" | "authorize_shared" | "browse"
-        | "select" | "callback" => connect::start(&app, u, &h, v).await?,
+        "disconnect_account" => shared::disconnect(&app, u, &v).await?,
+        "connect" | "oauth" | "setup" | "setup_shared" | "authorize_shared" | "install_shared"
+        | "pick" | "browse" | "select" | "callback" => connect::start(&app, u, &h, v).await?,
         "query" | "request" | "import" => {
             let repo = app.sql(move |db| Repo::get(db, pid, id)).await?;
             run(&app, repo, u.name, None, v).await?
@@ -126,7 +139,11 @@ pub async fn api(
         }
     };
     if out.get("items").is_none() && notify {
-        app.notify(pid)
+        app.notify(if out["accountChanged"] == true {
+            0
+        } else {
+            pid
+        })
     }
     Ok(Json(out))
 }

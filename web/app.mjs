@@ -50,12 +50,13 @@ function avatar(name,bot=false){
 }
 function showError(message){
   if(dialog.open) $('#problem').textContent=message
-  else {
-    $('#toast').hidden=false
-    $('#toast').textContent=message
-    clearTimeout(toastTimer)
-    toastTimer=setTimeout(()=>$('#toast').hidden=true,5000)
-  }
+  else showToast(message)
+}
+function showToast(message){
+  $('#toast').hidden=false
+  $('#toast').textContent=message
+  clearTimeout(toastTimer)
+  toastTimer=setTimeout(()=>$('#toast').hidden=true,5000)
 }
 async function api(route,body,method=body?'POST':'GET'){
   const res=await fetch('/api/'+route,{method,headers:{'Content-Type':'application/json',...(projectId?{'X-Maracuja-Project':String(projectId)}:{})},body:body?JSON.stringify(body):undefined})
@@ -332,13 +333,13 @@ async function refresh(){
   if(state && (state.name!==data.name||state.project.role!==data.project.role||state.project.proposals!==data.project.proposals))return location.reload()
   if(state && state.revision===data.revision && state.members===data.members && JSON.stringify(state.projects)===JSON.stringify(data.projects)&&
       JSON.stringify(state.project.directory)===JSON.stringify(data.project.directory)&&
-      state.github===data.github && state.integrations?.shared?.slug===data.integrations?.shared?.slug && JSON.stringify(state.transports)===JSON.stringify(data.transports) && state.agents.join()===data.agents.join())return
+      state.github===data.github && JSON.stringify(state.integrations)===JSON.stringify(data.integrations) && JSON.stringify(state.transports)===JSON.stringify(data.transports) && state.agents.join()===data.agents.join())return
   const old=state?.tasks.find(t=>t.id===selected)
   if(data.bots.length!==botNames.size||data.bots.some(b=>botNames.get('@'+b.handle)!==b.displayName)){
     botNames=new Map(data.bots.map(b=>['@'+b.handle,b.displayName]))
     namesVersion++
   }
-  const gitChanged=JSON.stringify(state?.integrations)!==JSON.stringify(data.integrations)
+  const gitChanged=JSON.stringify(state?.integrations)!==JSON.stringify(data.integrations)||JSON.stringify(state?.bots)!==JSON.stringify(data.bots)
   state=data
   $('#workspace').replaceChildren(...state.projects.map(p=>new Option(p.name,p.id,false,p.id===projectId)))
   $('#currentProject').textContent=projectName()
@@ -912,7 +913,7 @@ function displayField(value=''){
   label.append(field)
   return {label,field}
 }
-function addBot(){
+function addBot(source){
   modal('EQUIPE','Conectar um bot existente')
   const {label,field}=displayField()
   const mentionLabel=el('label','Identificador do bot','botNameField')
@@ -930,6 +931,7 @@ function addBot(){
   const platform=el('select')
   platform.setAttribute('aria-label','Plataforma')
   for(const name of ['OpenBot','Grok Bot','MCP'])platform.add(new Option(name,name))
+  if(typeof source==='string')platform.value=source
   const scope=el('label','', 'scope')
   const board=el('input')
   board.type='checkbox'
@@ -1063,21 +1065,46 @@ function sharedSetup(){
 function installGit(){
   return gitLink('https://github.com/apps/'+state.integrations.shared.slug+'/installations/new','Instalar ou ajustar acesso ↗')
 }
-function sharedGit(){
-  const app=state.integrations.shared
-  modal(projectName(),'Conectar com GitHub')
-  const card=el('section','','mcpConnect sharedInfo')
-  const heading=el('div','','bar')
-  heading.append(icon('git-pull-request'),el('strong',app.slug),el('small','@'+app.account))
-  card.append(heading,el('p','Na primeira vez, instale o app e libere os repositórios no GitHub. Volte a esta aba para escolher qual deles conectar.'),installGit(),
-    button('Autorizar e escolher repositório',e=>gitAction(e.currentTarget,{action:'authorize_shared'},res=>{
-      sessionStorage.setItem('gitProject',String(projectId))
-      location.assign(res.url)
-    }),'primary'))
-  $('#detail').append(card,button('Usar app privado ou token',()=>connectGit(),'gitAlt'))
+function gitStart(b,action){
+  return gitAction(b,{action},res=>{
+    if(res.ticket)return pickGit(res.ticket)
+    sessionStorage.setItem('gitProject',String(projectId))
+    location.assign(res.url)
+  })
 }
-async function pickGit(ticket,account=null,page=1){
-  modal(projectName(),account?'Escolher repositório':'Escolher conta')
+function gitServer(){
+  const {shared}=state.integrations
+  modal('Administração','GitHub neste servidor')
+  const root=$('#detail')
+  if(shared){
+    root.append(el('p','O app compartilhado está registrado em @'+shared.account+'.'),
+      gitLink('https://github.com/apps/'+shared.slug,shared.slug+' ↗'),
+      button('Já instalei · Autorizar conta',e=>gitStart(e.currentTarget,'authorize_shared'),'gitSecondary'))
+  }else{
+    root.append(el('p','Para oferecer o botão de conexão, cadastre o app do servidor uma vez. Depois, cada projeto escolhe seus repositórios.'),
+      button('Configurar app compartilhado',sharedSetup,'primary'))
+  }
+  root.append(el('h3','Outras formas de conexão'),el('p','Para uso próprio, conecte um repositório com um app privado ou token granular.'),
+    button('Conectar repositório',()=>connectGit(),'gitSecondary'))
+}
+function gitManage(){
+  const account=state.integrations.account
+  if(!account)return gitServer()
+  modal('GitHub','@'+account.login)
+  const root=$('#detail')
+  const total=account.links===1?'1 vínculo':account.links+' vínculos'
+  const projects=account.projects===1?'1 projeto':account.projects+' projetos'
+  root.append(el('p',total+' em '+projects+' neste servidor. Você pode alterar o acesso no GitHub e atualizar a lista no Maracujá.'),
+    installGit(),button('Renovar autorização',e=>gitStart(e.currentTarget,'authorize_shared'),'gitSecondary'),
+    el('h3','Desconectar esta conta'),
+    el('p','Remove a credencial deste servidor e todos os vínculos desta conta, incluindo permissões de bots e pedidos pendentes. Os cartões permanecem. Para remover só um repositório, use Configurar nele.'),
+    button('Desconectar conta',e=>{
+      if(confirm('Desconectar @'+account.login+' e remover '+total+' em '+projects+'?'))
+        gitAction(e.currentTarget,{action:'disconnect_account',account:account.id,links:account.links})
+    },'gitDanger'),gitLink('https://github.com/settings/apps/authorizations','Revogar autorização no GitHub ↗'))
+}
+async function pickGit(ticket,account=null,page=1,selected=new Map(),back=1){
+  modal(projectName(),account?'Escolher repositórios':'Escolher conta')
   const root=$('#detail')
   const loading=el('p','Consultando o GitHub…')
   loading.setAttribute('role','status')
@@ -1087,47 +1114,94 @@ async function pickGit(ticket,account=null,page=1){
     const data=await api('repos',{...request,action:'browse'})
     if(!loading.isConnected||!dialog.open)return
     const items=data.repositories||data.installations
-    if(!account&&items.length===1&&!data.more&&page===1)return pickGit(ticket,items[0])
+    if(!account&&items.length===1&&!data.more&&page===1)return pickGit(ticket,items[0],1,selected,0)
     loading.remove()
-    if(account)root.append(button('‹ Contas do GitHub',()=>pickGit(ticket),'gitAlt'))
-    if(items.length){
-      root.append(el('p',account?'Escolha um repositório de @'+account.name+' para '+projectName()+'. Os bots começam sem acesso.':'Escolha onde o app está instalado.'))
-      const list=el('section','','gitChoices')
+    if(account&&back)root.append(button('‹ Contas do GitHub',()=>pickGit(ticket,null,back,selected),'gitAlt'))
+    const subtitle=account?'@'+account.name+' · Os bots começam sem acesso.':'Escolha onde o app está instalado.'
+    root.append(el('p',subtitle))
+    const list=el('section','','gitChoices')
+    const submit=button('',async()=>{
+      const repositories=[...selected.values()]
+      if(!repositories.length)return
+      submit.textContent='Verificando acesso…'
+      const controls=[...root.querySelectorAll('button,input')].filter(b=>!b.disabled)
+      for(const b of controls)b.disabled=true
+      try{
+        const res=await api('repos',{action:'select',ticket,repositories})
+        await refresh()
+        if(submit.isConnected){
+          dialog.close()
+          showToast(res.connected===1?'Repositório conectado.':res.connected+' repositórios conectados.')
+        }
+      }catch(e){
+        if(!submit.isConnected)return
+        showError(e.message)
+        for(const b of controls)b.disabled=false
+        update()
+      }
+    },'primary')
+    const footer=el('div','','bar gitFooter')
+    const counter=el('small','','grow')
+    const update=()=>{
+      counter.textContent=selected.size===1?'1 selecionado':selected.size+' selecionados'
+      submit.textContent=selected.size===1?'Conectar 1 repositório':selected.size?'Conectar '+selected.size+' repositórios':'Conectar selecionados'
+      clear.hidden=selected.size===0
+      submit.disabled=selected.size===0
+    }
+    const clear=button('Limpar',()=>{selected.clear();pickGit(ticket,account,page,selected,back)})
+    footer.append(counter,clear,submit)
+    update()
+    if(!items.length){
+      root.append(el('p','Nada disponível. Confira os repositórios liberados no GitHub e atualize a lista.'))
+    }else if(account){
+      const filter=el('input')
+      filter.type='search'
+      filter.placeholder='Filtrar nesta página'
+      filter.setAttribute('aria-label',filter.placeholder)
+      const empty=el('p','Nenhum resultado nesta página.')
+      empty.hidden=true
+      filter.oninput=()=>{
+        for(const row of list.children)row.hidden=!fold(row.textContent).includes(fold(filter.value.trim()))
+        empty.hidden=!!list.querySelector('label:not([hidden])')
+      }
+      root.append(filter,list,empty)
       for(const item of items){
-        const linked=account&&state.integrations.repos.some(r=>r.name.toLowerCase()===item.name.toLowerCase())
-        const row=button('',async()=>{
-          if(!account)return pickGit(ticket,item)
-          for(const b of list.children)b.disabled=true
-          row.setAttribute('aria-busy','true')
-          try{
-            await api('repos',{...request,action:'select',repo:item.name})
-            await refresh()
-            if(row.isConnected)dialog.close()
-          }catch(e){
-            if(!row.isConnected)return
-            showError(e.message)
-            for(const b of list.children)b.disabled=b.dataset.linked==='true'
-            row.removeAttribute('aria-busy')
-          }
-        },'bar')
-        row.disabled=!!linked
-        row.dataset.linked=String(!!linked)
-        row.append(icon(linked?'check':'git-pull-request'),el('strong',item.name,'grow'))
-        if(account)row.append(el('small',linked?'Conectado':item.private?'Privado':'Público'))
-        if(!linked)row.append(icon('chevron-right'))
+        const linked=state.integrations.repos.some(r=>r.name.toLowerCase()===item.name.toLowerCase())
+        const row=el('label','','bar gitOption')
+        const field=el('input')
+        field.type='checkbox'
+        field.checked=linked||selected.has(item.id)
+        field.disabled=linked
+        field.setAttribute('aria-label',item.name)
+        field.onchange=()=>{
+          $('#problem').textContent=''
+          if(field.checked){
+            if(selected.size>=50){field.checked=false;showError('Selecione até 50 por vez.');return}
+            selected.set(item.id,{name:item.name,id:item.id,page,installation:account.id})
+          }else selected.delete(item.id)
+          update()
+        }
+        row.append(field,el('strong',item.name,'grow'),el('small',linked?'Conectado':item.private?'Privado':'Público'))
         list.append(row)
       }
+    }else{
       root.append(list)
-    }else root.append(el('p',account?'Nenhum repositório disponível. Confira as permissões da instalação.':'Nenhuma instalação disponível. Instale o app no GitHub e atualize a lista.'))
+      for(const item of items){
+        const row=button('',()=>pickGit(ticket,item,1,selected,page),'bar')
+        row.append(icon('git-pull-request'),el('strong',item.name,'grow'),icon('chevron-right'))
+        list.append(row)
+      }
+    }
     const nav=el('div','','bar gitNav')
-    if(page>1)nav.append(button('Anterior',()=>pickGit(ticket,account,page-1)))
-    if(data.more)nav.append(button('Próxima',()=>pickGit(ticket,account,page+1)))
-    nav.append(button('Atualizar lista',()=>pickGit(ticket,account,page)))
-    root.append(nav,installGit())
+    if(page>1)nav.append(button('Anterior',()=>pickGit(ticket,account,page-1,selected,back)))
+    if(data.more)nav.append(button('Próxima',()=>pickGit(ticket,account,page+1,selected,back)))
+    nav.append(button('Atualizar lista',()=>pickGit(ticket,account,page,selected,back)),installGit())
+    root.append(nav)
+    if(account||selected.size)root.append(footer)
   }catch(e){
     if(!loading.isConnected)return
     loading.remove()
-    root.append(button('Voltar à autorização',sharedGit))
+    root.append(button('Reabrir lista',e=>gitStart(e.currentTarget,'pick'),'gitSecondary'),button('Renovar autorização',e=>gitStart(e.currentTarget,'authorize_shared')))
     showError(e.message)
   }
 }
@@ -1262,27 +1336,46 @@ function gitQueue(root){
     root.append(row)
   }
 }
+function integrationCards(root){
+  const {account,shared,repos}=state.integrations
+  const head=el('div','','bar hubHead')
+  head.append(el('h2',projectName(),'grow'),button('Opções do servidor',gitServer))
+  const grid=el('section','','hubGrid')
+  const github=el('section','','hubCard hubGit')
+  const label=el('div','','bar')
+  const firstSetup=!shared&&!state.integrations.oauth&&!state.integrations.apps.length&&!repos.length
+  const status=account?'@'+account.login:repos.length?'Acesso por repositório':'Sem conta vinculada'
+  label.append(icon('git-pull-request'),el('strong','GitHub','grow'),el('small',firstSetup?'Configuração inicial':status,account||repos.length?'hubOn':''))
+  const actions=el('div','','bar hubActions')
+  if(account){
+    actions.append(button('Escolher repositórios',e=>gitStart(e.currentTarget,'pick'),'primary'),button('Gerenciar conta',gitManage))
+  }else if(shared){
+    actions.append(button('Conectar GitHub',e=>gitStart(e.currentTarget,'install_shared'),'primary'),
+      button('Já instalei',e=>gitStart(e.currentTarget,'authorize_shared')))
+  }else if(state.integrations.oauth||state.integrations.apps.length||repos.length){
+    actions.append(button('Conectar repositório',()=>connectGit(),'primary'))
+  }else actions.append(button('Preparar GitHub',sharedSetup,'primary'))
+  github.append(label,el('p',firstSetup?'Configure o login pelo GitHub uma vez para este servidor. Depois, escolha os repositórios em cada projeto.':account?'Vincule novos repositórios a este projeto. Você decide o acesso de cada bot.':'Escolha os repositórios que o projeto pode consultar. Os bots começam sem acesso.'),actions)
+  grid.append(github)
+  for(const name of ['OpenBot','Grok Bot']){
+    const bots=state.bots.filter(b=>b.platform===name)
+    const active=bots.filter(b=>b.seen).length
+    const card=el('section','','hubCard')
+    const title=el('div','','bar')
+    title.append(icon(name==='OpenBot'?'bot':'sparkles'),el('strong',name,'grow'),
+      el('small',active?active+(active===1?' vinculado':' vinculados'):bots.length?'Aguardando conexão':'Sem bots',active?'hubOn':''))
+    const desc=bots.length?bots.map(b=>'@'+b.handle).join(' · '):'Use o contexto do seu bot em #engenharia.'
+    const action=bots.length?button('Gerenciar bots',()=>go('agents')):button('Conectar '+name,()=>addBot(name))
+    card.append(title,el('p',desc),action)
+    grid.append(card)
+  }
+  root.append(head,grid)
+}
 function gitPage(root){
   const {repos}=state.integrations
-  const head=el('div','','projectHead')
-  const info=el('div','','grow')
-  info.append(el('small','GITHUB MCP'),el('h2',projectName()),el('p',repos.length===1?'1 repositório conectado':repos.length+' repositórios conectados'))
-  head.append(info,button('Conectar repositório',()=>state.integrations.shared?sharedGit():connectGit(),'primary'))
-  root.append(head)
-  const shared=state.integrations.shared
-  if(!shared){
-    const banner=el('section','','bar sharedBanner')
-    const body=el('div','','grow')
-    body.append(el('strong','Um app para várias contas'),el('p','Configure um GitHub App compartilhado para os projetos deste servidor.'))
-    banner.append(icon('git-pull-request'),body,button('Configurar app compartilhado',sharedSetup))
-    root.append(banner)
-  }else{
-    const badge=el('div','','bar sharedBadge')
-    badge.append(icon('check'),gitLink('https://github.com/apps/'+shared.slug,shared.slug+' ↗'),el('small','App compartilhado · @'+shared.account))
-    root.append(badge)
-  }
+  integrationCards(root)
   gitQueue(root)
-  if(!repos.length)root.append(el('p','Vincule os repositórios deste projeto. Você decide quais bots podem consultar dados ou propor alterações.'))
+  if(repos.length)root.append(el('h3','Repositórios do projeto · '+repos.length))
   for(const repo of repos){
     const card=el('section','','repoCard')
     const top=el('div','','bar')
@@ -1382,7 +1475,7 @@ function settings(){
   }else{
     if(!state.admin)return
     gitPage(root)
-    if(!state.github)return
+    if(!state.github||state.integrations.shared)return
     root.append(el('p',state.github?'Consulte as solicitações abertas pelo GitHub MCP. Somente leitura.':state.admin?'Defina GITHUB_MCP_TOKEN e GITHUB_REPO no servidor e reinicie para consultar PRs.':'Consulta disponível apenas para administradores.'))
     if(state.github){
       const results=el('div')
@@ -1409,8 +1502,8 @@ function go(next){
   view=next
   $('#shell').classList.remove('expanded')
   for(const b of all('[data-view]'))b.classList.toggle('active',b.dataset.view===view)
-  const heading={board:'Quadro de tarefas',chat:'#engenharia',review:'Revisões pendentes',agents:'Agentes',access:'Acessos',github:'GitHub'}[view]
-  $('#where').textContent={board:'Projetos',chat:'Canais',review:'Revisões',agents:'Agentes',access:'Acessos',github:'GitHub'}[view]
+  const heading={board:'Quadro de tarefas',chat:'#engenharia',review:'Revisões pendentes',agents:'Agentes',access:'Acessos',github:'Integrações'}[view]
+  $('#where').textContent={board:'Projetos',chat:'Canais',review:'Revisões',agents:'Agentes',access:'Acessos',github:'Projetos'}[view]
   $('#title').textContent=heading
   document.title=heading+' · '+projectName()
   $('#new').hidden=readOnly()||!['board','review','chat'].includes(view)
@@ -1455,7 +1548,11 @@ async function boot(){
       const response=await api('repos',{action:'callback',state:params.get('state'),code:params.get('code')})
       await refresh()
       if(response.ticket)await pickGit(response.ticket)
-      else if(response.shared)sharedGit()
+      else if(response.shared){
+        modal('GitHub','App cadastrado')
+        $('#detail').append(el('p','Agora conecte sua conta e escolha quais repositórios liberar para '+projectName()+'.'),
+          button('Conectar GitHub',e=>gitStart(e.currentTarget,'install_shared'),'primary'))
+      }
       else if(response.registered)connectGit(response.repo)
     }catch(e){showError(e.message)}
   }

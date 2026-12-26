@@ -687,6 +687,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual((dest.scheme,dest.netloc,dest.path),("https","github.com","/settings/apps/new"))
         manifest=data["manifest"]
         self.assertIs(manifest["public"],False)
+        self.assertIs(manifest["request_oauth_on_install"],False)
         self.assertEqual(manifest["url"],f"http://127.0.0.1:{self.port}/")
         self.assertEqual(manifest["hook_attributes"],dict(active=False,url=manifest["url"]+"hooks/github/app"))
         self.assertEqual(set(manifest["default_permissions"].values()),{"read"})
@@ -725,6 +726,10 @@ class Workspace(unittest.TestCase):
         data=self.req("repos",dict(request,org=True))
         self.assertEqual(urlsplit(data["url"]).path,"/organizations/seatrunk/settings/apps/new")
         self.assertTrue(data["manifest"]["public"])
+        self.assertTrue(data["manifest"]["request_oauth_on_install"])
+        self.req("repos",dict(action="install_shared"),400)
+        self.req("repos",dict(action="pick"),409)
+        self.req("repos",dict(action="disconnect_account",account=1,links=0),403)
         self.assertEqual(data["manifest"]["name"],"Maracuja")
         self.assertEqual(set(data["manifest"]["default_permissions"].values()),{"read"})
         self.assertEqual(data["manifest"]["hook_attributes"],dict(active=False,url=data["manifest"]["url"]+"hooks/github/app"))
@@ -735,8 +740,30 @@ class Workspace(unittest.TestCase):
         self.req("repos",dict(action="browse",ticket="unknown"),409)
         self.req("repos",dict(action="select",ticket="unknown",repo="seatrunk/piloto"),409)
         self.login("member",self.req("invite",{})["code"])
-        for action in ("setup_shared","authorize_shared","browse","select"):
+        for action in ("setup_shared","authorize_shared","install_shared","pick","browse","select","disconnect_account"):
             self.req("repos",dict(request,action=action),403)
+
+    def test_account_disconnect_preserves_independent_credentials(self):
+        # Populate new account rows directly so this test never contacts GitHub.
+        other=self.req("projects",dict(action="create",name="Outro"))["id"]
+        repo=self.req("repos",dict(action="connect",repo="seatrunk/piloto",token="test-provider"))["id"]
+        with sqlite3.connect(self.db) as db:
+            uid=db.execute("SELECT id FROM users WHERE admin=1").fetchone()[0]
+            db.execute("INSERT INTO github_accounts VALUES(7,?,123,'demo',x'00')",(uid,))
+            for pid in (1,other):
+                rid=db.execute("INSERT INTO repos(pid,name,credential) VALUES(?,'demo/repo',x'')",(pid,)).lastrowid
+                db.execute("INSERT INTO github_links VALUES(?,7,100,101)",(rid,))
+        summary=self.req()["integrations"]
+        self.assertEqual(summary["account"],dict(id=7,login="demo",links=2,projects=2))
+        ticket=self.req("repos",dict(action="pick"))["ticket"]
+        self.req("repos",dict(action="browse",ticket=ticket),409,**{"X-Maracuja-Project":str(other)})
+        self.req("repos",dict(action="disconnect_account",account=7,links=1),409)
+        self.req("repos",dict(action="disconnect_account",account=7,links=2))
+        self.req("repos",dict(action="browse",ticket=ticket),409)
+        self.assertIsNone(self.req()["integrations"]["account"])
+        self.assertEqual(self.req(**{"X-Maracuja-Project":str(other)})["integrations"]["repos"],[])
+        self.assertEqual([r["id"] for r in self.req()["integrations"]["repos"]],[repo])
+        self.assertTrue(self.req("repos",dict(action="query",id=repo,kind="pulls"))["items"])
 
     def test_oauth_state_binding(self):
         import urllib.parse

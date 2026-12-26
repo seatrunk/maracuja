@@ -1,33 +1,36 @@
-# GitHub no Maracujá 1.2
+# GitHub no Maracujá 1.3
 
-A página **GitHub** é exclusiva do administrador. A instalação pode usar um app compartilhado para várias contas, apps privados por proprietário ou tokens granulares. Atualizar o Maracujá mantém as conexões anteriores e não cadastra nada no GitHub.
+A página **Integrações** reúne GitHub, OpenBot e Grok Bot. O administrador controla os vínculos por projeto. A atualização mantém os repositórios e os acessos existentes. Ela não cadastra aplicativos no GitHub.
 
-## Piloto com um GitHub App compartilhado
+## Conectar e escolher repositórios
 
-### Cadastro pelo operador
+1. Selecione o projeto e abra **Integrações → Conectar GitHub**. No GitHub, escolha a conta ou a organização, permita apenas os repositórios necessários e autorize. Se o app já estiver instalado, use **Já instalei** para iniciar a autorização diretamente. A organização pode exigir aprovação.
+2. De volta ao Maracujá, selecione até 50 repositórios por vez. É possível marcar itens em páginas diferentes e alternar entre contas de instalação. O filtro atua na página visível. A seleção vale por dez minutos na sessão e no projeto de origem.
+3. Confira a quantidade e clique em **Conectar**. O Maracujá verifica a seleção novamente e consulta os pull requests pelo MCP. Se algum acesso falhar, nenhum item do lote será adicionado. Confira as permissões e atualize a lista.
+4. Para outro projeto, abra **Integrações → Escolher repositórios**. A autorização da conta é reutilizada. Os repositórios e as permissões dos bots precisam ser escolhidos em cada projeto.
 
-1. Confira o endereço público HTTPS do servidor. O GitHub exibirá esse endereço na página do app e usará a raiz com barra final para os retornos. No piloto o endereço é `https://maracuja.margalho.xyz/`.
-2. Abra **GitHub → Configurar app compartilhado**. Informe o usuário ou a organização que será dono do cadastro. Marque a opção de organização somente se for o caso. Use uma conta que possa registrar o aplicativo.
-3. A configuração inicial pede leitura de código, issues, pull requests e Actions. Se o serviço for executar alterações aprovadas, solicite escrita em código, issues e pull requests. Essa escolha vale para todas as instalações do app. O webhook do aplicativo fica inativo.
-4. Confira o endereço, confirme a visibilidade pública do app e clique em **Revisar no GitHub**. Confira o nome sugerido, `Maracuja`. Se estiver indisponível, edite-o no GitHub. Só confirme se o proprietário e as permissões estiverem corretos. Volte na mesma aba.
-5. O cadastro fica vinculado a este servidor. O administrador verá o nome e o proprietário no painel de todos os projetos. O GitHub permite que outras contas instalem um app público. A visibilidade dos repositórios, a entrada de pessoas no Maracujá e os acessos de bots continuam independentes.
+A lista inclui os repositórios [acessíveis à conta e à instalação](https://docs.github.com/en/rest/apps/installations). A página pode mostrar um botão para preparar o servidor se o operador ainda não tiver feito o cadastro inicial.
 
-A instalação compartilhada permite **um cadastro por banco de dados**. Não há substituição pela interface. Se o domínio mudar, atualize a página e os retornos do aplicativo no GitHub antes de mudar a origem do servidor. Preserve o banco e a chave de integrações. A instalação de outro servidor self-hosted não usa o cadastro deste servidor.
+## Gerenciar e remover acessos
 
-### Conectar um repositório ao projeto
+- Para remover apenas um vínculo, use **Configurar → Desconectar** no repositório do projeto.
+- Em **Gerenciar conta**, ajuste os repositórios liberados no GitHub ou renove a autorização com a mesma conta. Para trocar de usuário do GitHub, desconecte o anterior primeiro.
+- **Desconectar conta** remove a credencial local e todos os vínculos que dependem dela, incluindo permissões de bots e pedidos pendentes em todos os projetos. A confirmação informa a quantidade afetada. Os cartões e as conexões independentes são mantidos.
+- Para [revogar no GitHub](https://docs.github.com/en/apps/using-github-apps/reviewing-and-revoking-authorization-of-github-apps), abra **Gerenciar conta → Revogar autorização no GitHub** e confirme na conta que autorizou o aplicativo. Isso é independente da remoção local.
 
-1. Selecione o projeto e clique em **GitHub → Conectar repositório**. No primeiro acesso, abra **Instalar ou ajustar acesso**. No GitHub, escolha a conta ou organização e libere só os repositórios desejados. Aguarde a aprovação da organização, se necessária.
-2. Volte ao Maracujá e clique em **Autorizar e escolher repositório**. Autorize com uma conta que também tenha acesso aos repositórios. O navegador volta ao projeto original.
-3. Escolha a conta, se houver várias, e clique no repositório. A lista usa os [acessos concedidos ao aplicativo e à pessoa](https://docs.github.com/en/rest/apps/installations). Se o repositório não aparecer, ajuste a instalação e atualize a lista.
-4. O servidor confere novamente a seleção com o GitHub e testa a leitura de pull requests pelo MCP antes de salvar. Repita a autorização para conectar outro repositório. Cada bot começa sem acesso. Para liberar um bot específico, abra **Configurar** no repositório.
+## Cadastro único pelo operador
 
-A seleção temporária dura dez minutos, pertence à sessão e ao projeto e é consumida ao concluir uma conexão. O navegador recebe uma referência temporária. O servidor usa a API de instalações do GitHub para listar contas e repositórios, e o MCP para consultar e operar o repositório. O fluxo compartilhado usa OAuth com PKCE e as permissões do GitHub App, sem solicitar o escopo geral `repo`.
+1. Confira a origem pública HTTPS. O GitHub exibirá esse endereço na página do app e usará a raiz com barra final para os retornos. No piloto, o endereço é `https://maracuja.margalho.xyz/`.
+2. Abra **Integrações → Preparar GitHub** ou **Opções do servidor → Configurar app compartilhado**. Informe o usuário ou organização que administrará o cadastro. Marque a opção de organização somente se for o caso.
+3. O app começa com leitura de código, issues, pull requests e Actions. Solicite escrita apenas se quiser executar ações aprovadas. As permissões solicitadas se aplicam a todas as instalações desse app. O webhook do aplicativo fica inativo.
+4. Revise o domínio e a visibilidade pública do app. Outras contas poderão instalá-lo. A visibilidade dos repositórios permanece igual. Clique em **Revisar no GitHub**. Se o nome sugerido `Maracuja` estiver indisponível, ajuste-o no GitHub. Confirme o cadastro e aguarde o retorno.
+5. Use **Conectar GitHub** para instalar e autorizar a conta. O cadastro novo solicita autorização durante a instalação. Se o app foi criado na 1.2, habilite **Request user authorization (OAuth) during installation** nas configurações do GitHub ou use **Já instalei** depois de instalar.
+
+Há um cadastro compartilhado por servidor e uma credencial cifrada por administrador conectado. A renovação é centralizada. A criação e a renovação de vínculos não copiam a credencial entre projetos. Conexões criadas na versão 1.2 continuam independentes. Se o domínio mudar, atualize os endereços do aplicativo no GitHub antes de alterar a origem do servidor. Preserve o banco de dados e a chave das integrações.
 
 ## Self-hosting com app privado
 
-Se já houver um app compartilhado, selecione **Usar app privado ou token** no diálogo de conexão para acessar as alternativas.
-
-1. Entre como administrador, selecione o projeto e abra **GitHub → Conectar repositório**. Informe o proprietário e o repositório, por exemplo `seatrunk/maracuja`.
+1. Entre como administrador, selecione o projeto e abra **Integrações → Opções do servidor → Conectar repositório**. Informe o proprietário e o repositório, por exemplo `seatrunk/maracuja`.
 2. Se for uma organização, marque **O repositório pertence a uma organização**. Para uma conta pessoal, entre no GitHub como o dono da conta e deixe essa opção desmarcada. Comece com leitura de código, issues, pull requests e Actions. Se precisar executar alterações aprovadas, solicite também escrita ao cadastrar o aplicativo.
 3. Clique em **Continuar no GitHub**. Confira o nome e confirme a criação do [GitHub App privado](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest). A organização pode exigir um administrador. O navegador volta ao Maracujá. Essa etapa só acontece uma vez por proprietário nesta instalação.
 4. Abra **Instalar ou escolher repositórios** em outra aba e selecione apenas os repositórios que pretende conectar. Volte à aba original e clique em **Autorizar pelo GitHub**. O Maracujá valida a conexão listando os PRs abertos pelo [MCP oficial](https://github.com/github/github-mcp-server). A lista pode estar vazia. Para cada novo repositório do mesmo proprietário, confira se a instalação o inclui e autorize a conexão.
@@ -39,7 +42,7 @@ A conexão do ChatGPT e a chave SSH do atualizador são independentes. O Maracuj
 
 ## Credenciais e alternativas
 
-O navegador deve concluir cada retorno na aba original em até dez minutos. O estado é descartável e vinculado à sessão e ao projeto. A autorização usa PKCE. O servidor descarta a chave privada e o segredo de webhook gerados pelo cadastro. Ele guarda o segredo OAuth, as credenciais de acesso e os segredos de webhook configurados à parte com AES-256-GCM. Se o GitHub enviar uma credencial de renovação, o Maracujá renova o acesso sob demanda.
+O navegador deve concluir cada retorno na aba original em até dez minutos. O estado é descartável e vinculado à sessão e ao projeto. Na autorização direta, o Maracujá usa PKCE. No retorno integrado à instalação, o próprio GitHub inicia a autorização. O servidor descarta a chave privada e o segredo de webhook gerados pelo cadastro. Ele guarda o segredo OAuth, as credenciais de acesso e os segredos de webhook configurados à parte com AES-256-GCM. Se o GitHub enviar uma credencial de renovação, o Maracujá renova o acesso sob demanda.
 
 Para usar um [token granular](https://github.com/settings/personal-access-tokens/new), expanda **Usar token manualmente**. Selecione apenas o repositório desejado e um prazo de expiração no GitHub. Comece com **Pull requests → Read-only** e acrescente as permissões necessárias. Cole o token no campo protegido e clique em **Testar e conectar**. Esse caminho também usa o MCP.
 
@@ -51,14 +54,14 @@ A chave fica em `integrations.key`, na pasta de dados, com modo 0600 ao criar em
 
 ## Permissões e aprovação
 
-Somente o administrador usa a página GitHub. Cada bot começa sem acesso. Em **GitHub → Configurar**, selecione um bot do mesmo projeto. O proprietário de um bot pode operar sua credencial. Considere o acesso como compartilhado com essa pessoa e com a plataforma externa.
+Somente o administrador usa a página Integrações. Cada bot começa sem acesso. Em **Integrações → Configurar**, selecione um bot do mesmo projeto. O proprietário de um bot pode operar sua credencial. Considere o acesso como compartilhado com essa pessoa e com a plataforma externa.
 
 - **Leitura** libera listas de PRs, issues, branches, commits, Actions e releases. Os títulos podem conter informação interna.
 - **Código** libera a leitura de arquivos.
 - **Propostas** permite pedir criação de issue e comentário. Com código habilitado, permite também propor branch, gravação de arquivo, abertura de PR e merge. O servidor limita branches de escrita ao prefixo `maracuja/` e bloqueia gravações em `.github/`.
 - Atualize as ferramentas do cliente MCP após mudar permissões. `maracuja_github` consulta e `maracuja_github_request` solicita aprovação. A última exige um `requestId` único por ação. Alterar a permissão cancela pedidos pendentes do agente nesse repositório. Revogar o agente remove seus acessos.
 
-Em **GitHub → Aprovações**, confira autor, destino e conteúdo. Para um merge, revise as alterações e os testes no GitHub. O merge é squash. Uma revisão diferente, um PR em rascunho ou um servidor sem suporte a `expectedHeadSha` interrompe a execução. O app não impõe CI verde. Configure proteção de branch no próprio GitHub.
+Em **Integrações → Aprovações**, confira autor, destino e conteúdo. Para um merge, revise as alterações e os testes no GitHub. O merge é squash. Uma revisão diferente, um PR em rascunho ou um servidor sem suporte a `expectedHeadSha` interrompe a execução. O app não impõe CI verde. Configure proteção de branch no próprio GitHub.
 
 A autorização humana inicia uma tentativa. Uma revogação posterior não desfaz chamadas já autorizadas e em trânsito. Se o estado for **Verificar**, confira o GitHub antes de encerrar. Uma indisponibilidade ou reinicialização não gera repetição automática. O acesso administrativo registra pedidos e decisões em **Acessos**.
 
