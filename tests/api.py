@@ -1,4 +1,5 @@
 """Integration tests of the release binary with isolated SQLite and local protocol fixtures."""
+from contextlib import closing
 import http.client
 import http.server
 import json
@@ -422,7 +423,7 @@ class Workspace(unittest.TestCase):
         self.tool(key,"send",text="Antes da mudança",requestId="before")
         self.command("message",text="@ultra-pm conferir")
         self.stop(self.app)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("DROP TABLE bot_display_names")
         self.start()
         prior=self.req()
@@ -516,6 +517,99 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.req()["tasks"][0]["agent"],"@editor")
         self.command("return",id=key,version=1)
 
+    def test_channel_lifecycle_and_bot_delivery(self):
+        token=self.register("ultra-pm")
+        default=self.req()["channelId"]
+        self.assertFalse(self.req()["bots"][0]["wakeConfigured"])
+        self.req("channels",dict(action="remove",id=default),409)
+        for name in ("", "###", "produto!", "a"*41):
+            self.req("channels",dict(action="create",name=name),400)
+        channel=self.req("channels",dict(action="create",name="#Plano  de Ação"))["id"]
+        self.req("channels",dict(action="create",name="plano-de-ação"),409)
+        route=f"state?channel={channel}"
+        self.command("message",text="geral")
+        self.command("message",channelId=channel,text="@ultra-pm teste")
+        self.assertEqual([m["text"] for m in self.req()["messages"]],["geral"])
+        message,=self.req(route)["messages"]
+        mid=message["id"]
+        self.assertEqual(message["receipts"],{"ultra-pm":"pending"})
+        self.assertNotIn("fetched",message)
+        self.assertEqual(self.tool(token,"members")["channels"],self.req()["channels"])
+        self.assertNotIn("fetched",self.req(route)["messages"][0])
+        self.assertFalse(self.mock.calls)
+        mention,=self.tool(token,"inbox")["messages"]
+        self.assertEqual((mention["channelId"],mention["channel"]),(channel,"plano-de-ação"))
+        self.assertTrue(self.req(route)["messages"][0]["fetched"]["ultra-pm"])
+        self.assertEqual(self.req()["bots"][0]["pending"],1)
+        self.req("channels",dict(action="rename",id=channel,name="Equipe"))
+        self.assertEqual(self.tool(token,"context",message=mid)["channel"],"equipe")
+        self.command("message",409,text="errado",channelId=default,replyTo=mid)
+        self.tool(token,"send",error=True,text="errado",channelId=default,replyTo=mid,requestId="wrong")
+        self.tool(token,"send",text="certo",replyTo=mid,requestId="right")
+        self.tool(token,"send",text="outro",channelId=channel,requestId="second")
+        self.assertEqual([m["text"] for m in self.tool(token,"channel",channelId=channel)["messages"]],
+                         ["@ultra-pm teste","certo","outro"])
+        self.assertEqual(self.req(route)["messages"][0]["receipts"],{"ultra-pm":"replied"})
+        self.assertEqual(len(self.tool(token,"channel")["messages"]),1)
+        task=self.command("create",source=mid)["id"]
+        self.command("message",channelId=channel,text="@ultra-pm pendente")
+        self.stop(self.app)
+        self.start()
+        self.assertEqual(self.req(route)["channels"][1]["name"],"equipe")
+        self.req("channels",dict(action="remove",id=channel))
+        self.assertEqual(self.req(route)["channelId"],default)
+        self.assertEqual(self.req()["tasks"][0]["id"],task)
+        self.assertEqual(self.req()["bots"][0]["pending"],0)
+        self.assertFalse(self.tool(token,"inbox")["messages"])
+        self.req(f"messages/{mid}/context",status=404)
+        self.tool(token,"channel",channelId=channel,error=True)
+        self.tool(token,"send",error=True,text="tarde",replyTo=mid,requestId="late")
+        self.command("message",404,text="tarde",channelId=channel)
+        new=self.req("channels",dict(action="create",name="equipe"))["id"]
+        self.assertNotEqual(channel,new)
+        self.req("channels",dict(action="remove",id=default))
+        self.command("message",text="novo padrão")
+        self.assertEqual(self.req()["channelId"],new)
+        self.assertEqual([m["text"] for m in self.req()["messages"]],["novo padrão"])
+
+    def test_channel_upgrade_and_legacy_writes(self):
+        pid=self.req("projects",dict(action="create",name="Segundo"))["id"]
+        headers={"X-Maracuja-Project":str(pid)}
+        self.command("message",text="Primeiro")
+        self.req("commands",dict(action="message",text="Segundo"),**headers)
+        self.stop(self.app)
+        # Recreate the pre-channel schema with two populated projects.
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.executescript("""
+                DROP TRIGGER legacy_message_channel;
+                DROP TRIGGER project_channel;
+                DROP INDEX channel_messages;
+                ALTER TABLE messages DROP COLUMN channel_id;
+                ALTER TABLE bot_inbox DROP COLUMN fetched;
+                DROP TABLE channels;
+            """)
+        self.start()
+        self.assertEqual([m["text"] for m in self.req()["messages"]],["Primeiro"])
+        self.assertEqual([m["text"] for m in self.req(**headers)["messages"]],["Segundo"])
+        self.stop(self.app)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("INSERT INTO messages(text,bot,created,author,pid) VALUES('Antigo',0,1,'Admin',?)",(pid,))
+        self.start()
+        self.assertEqual([m["text"] for m in self.req(**headers)["messages"]],["Segundo","Antigo"])
+
+    def test_channel_permissions(self):
+        channel=self.req("channels",dict(action="create",name="restrito"))["id"]
+        pid=self.req("projects",dict(action="create",name="Segundo"))["id"]
+        headers={"X-Maracuja-Project":str(pid)}
+        self.assertEqual(self.req(**headers)["channels"][0]["name"],"engenharia")
+        self.req("commands",dict(action="message",text="fora",channelId=channel),404,**headers)
+        self.req("channels",dict(action="remove",id=channel),404,**headers)
+        self.req("channels",dict(action="rename",id=channel,name="x"),404,**headers)
+        self.login("membro",self.req("invite",{})["code"])
+        for action in ("create","rename","remove"):
+            self.req("channels",dict(action=action,id=channel,name="outro"),403)
+        self.command("message",channelId=channel,text="oi")
+
     def test_native_notifications(self):
         a=self.register("editor")
         b=self.register("analista",platform="Grok Bot")
@@ -524,7 +618,9 @@ class Workspace(unittest.TestCase):
             "editor":dict(url=self.base+"/v1/mcp/team",key="test-provider",agent="agent-editor"),
             "analista":dict(url=self.base+"/hook",key="test-provider")})
         self.start()
-        self.command("message",text="@editor @analista conteúdo privado do canal")
+        self.assertTrue(all(bot["wakeConfigured"] for bot in self.req()["bots"]))
+        channel=self.req("channels",dict(action="create",name="pesquisa"))["id"]
+        self.command("message",channelId=channel,text="@editor @analista conteúdo privado do canal")
         for _ in range(60):
             if all(bot["wake"]=="accepted" for bot in self.req()["bots"]):
                 break
@@ -747,7 +843,7 @@ class Workspace(unittest.TestCase):
         # Populate new account rows directly so this test never contacts GitHub.
         other=self.req("projects",dict(action="create",name="Outro"))["id"]
         repo=self.req("repos",dict(action="connect",repo="seatrunk/piloto",token="test-provider"))["id"]
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             uid=db.execute("SELECT id FROM users WHERE admin=1").fetchone()[0]
             db.execute("INSERT INTO github_accounts VALUES(7,?,123,'demo',x'00')",(uid,))
             for pid in (1,other):

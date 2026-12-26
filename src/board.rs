@@ -23,6 +23,7 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
     ")?;
     bots::init(&tx)?;
     projects::init(&tx)?;
+    channels::init(&tx)?;
     github::init(&tx)?;
     let has_author: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='author')",
@@ -72,9 +73,21 @@ pub(crate) fn post(
     bot: bool,
     id: Option<&str>,
 ) -> rusqlite::Result<i64> {
+    post_in(db, pid, channels::default_id(db, pid)?, who, text, bot, id)
+}
+
+pub(crate) fn post_in(
+    db: &Connection,
+    pid: i64,
+    channel: i64,
+    who: &str,
+    text: &str,
+    bot: bool,
+    id: Option<&str>,
+) -> rusqlite::Result<i64> {
     db.execute(
-        "INSERT INTO messages(text,bot,created,related,author,pid) VALUES(?,?,?,?,?,?)",
-        params![text, bot, now(), id, who, pid],
+        "INSERT INTO messages(text,bot,created,related,author,pid,channel_id) VALUES(?,?,?,?,?,?,?)",
+        params![text, bot, now(), id, who, pid,channel],
     )?;
     Ok(db.last_insert_rowid())
 }
@@ -96,7 +109,7 @@ pub(crate) fn create_for(
     bot: bool,
 ) -> rusqlite::Result<Value> {
     let title: String = db.query_row(
-        "SELECT text FROM messages WHERE id=? AND bot=? AND pid=?",
+        "SELECT text FROM messages WHERE id=? AND bot=? AND pid=? AND channel_id IN (SELECT id FROM channels WHERE archived=0)",
         params![source, bot, pid],
         |r| r.get(0),
     )?;
@@ -134,26 +147,26 @@ pub(crate) fn history(t: &mut Value) -> Result<&mut Vec<Value>> {
 }
 // Only shared data lives in this cache. Session and provider permissions are
 // resolved for every request, even if several browsers read the same revision.
-pub type Cache = Arc<Mutex<Option<((i64, i64), Arc<str>)>>>;
+pub type Cache = Arc<Mutex<Option<((i64, i64, i64), Arc<str>)>>>;
 const MAX_CACHE: usize = 128 * 1024;
 
-fn snapshot(db: &Connection, cache: &Cache, pid: i64) -> Result<Arc<str>> {
+fn snapshot(db: &Connection, cache: &Cache, pid: i64, channel: i64) -> Result<Arc<str>> {
     let rev = revision(db, pid)?;
     let mut slot = cache
         .lock()
         .map_err(|_| Error(500, "Cache indisponível."))?;
     if let Some((version, shared)) = slot.as_ref()
-        && *version == (pid, rev)
+        && *version == (pid, channel, rev)
     {
         return Ok(shared.clone());
     }
     let mut query = db.prepare_cached(
         "SELECT m.id,m.text,m.bot,m.created,coalesce(m.related,t.id),m.author,(SELECT parent FROM bot_replies WHERE message=m.id)
          FROM messages m LEFT JOIN tasks t ON t.source=m.id
-         WHERE m.pid=? ORDER BY m.id DESC LIMIT 100",
+         WHERE m.pid=? AND m.channel_id=? ORDER BY m.id DESC LIMIT 100",
     )?;
     let mut messages = query
-        .query_map([pid], |r| {
+        .query_map([pid, channel], |r| {
             Ok(json!({
                 "id":r.get::<_,i64>(0)?,
                 "text":r.get::<_,String>(1)?,
@@ -171,11 +184,12 @@ fn snapshot(db: &Connection, cache: &Cache, pid: i64) -> Result<Arc<str>> {
             "SELECT i.message,i.handle,CASE WHEN i.pending THEN 'pending'
                 WHEN EXISTS(SELECT 1 FROM bot_replies r JOIN messages m ON m.id=r.message
                     WHERE r.parent=i.message AND m.bot=1 AND m.author='@'||i.handle) THEN 'replied'
-                ELSE 'ack' END
-             FROM bot_inbox i JOIN bots b USING(handle) WHERE i.message>=? AND b.pid=? AND b.token IS NOT NULL
+                ELSE 'ack' END,i.fetched
+             FROM bot_inbox i JOIN bots b USING(handle) JOIN messages src ON src.id=i.message
+             WHERE i.message>=? AND b.pid=? AND src.channel_id=? AND b.token IS NOT NULL
              ORDER BY i.message,i.handle",
         )?;
-        let mut rows = receipts.query([first, pid])?;
+        let mut rows = receipts.query([first, pid, channel])?;
         let mut pos = 0;
         while let Some(row) = rows.next()? {
             let mid = row.get::<_, i64>(0)?;
@@ -184,6 +198,9 @@ fn snapshot(db: &Connection, cache: &Cache, pid: i64) -> Result<Arc<str>> {
             }
             if let Some(m) = messages.get_mut(pos) {
                 let handle = row.get::<_, String>(1)?;
+                if let Some(at) = row.get::<_, Option<i64>>(3)? {
+                    m["fetched"][&handle] = json!(at);
+                }
                 m["receipts"][handle] = json!(row.get::<_, String>(2)?);
             }
         }
@@ -197,31 +214,35 @@ fn snapshot(db: &Connection, cache: &Cache, pid: i64) -> Result<Arc<str>> {
         serde_json::to_string(&messages).map_err(|_| Error(500, "Mensagem inválida."))?;
     let shared: Arc<str> =
         format!(r#""revision":{rev},"messages":{messages},"tasks":{tasks}"#).into();
-    *slot = (shared.len() <= MAX_CACHE).then(|| ((pid, rev), shared.clone()));
+    *slot = (shared.len() <= MAX_CACHE).then(|| ((pid, channel, rev), shared.clone()));
     Ok(shared)
 }
 
 // The same bounded history is available to authenticated teammates and bots.
 // Only links to older messages can be written, so the chain is acyclic.
 pub(crate) fn conversation(db: &Connection, pid: i64, since: i64, id: i64) -> Result<Value> {
+    if id <= since {
+        return Err(Error(404, "Mensagem indisponível."));
+    }
+    let channel = channels::destination(db, pid, None, Some(id))?;
     let mut stmt = db.prepare_cached(
         "WITH RECURSIVE thread(id,depth) AS (
-            SELECT id,0 FROM messages WHERE id=?1 AND pid=?2
+            SELECT id,0 FROM messages WHERE id=?1 AND pid=?2 AND channel_id=?4
             UNION ALL SELECT r.parent,depth+1 FROM bot_replies r JOIN thread ON thread.id=r.message
             WHERE depth<11 AND r.parent<r.message
         )
         SELECT m.id,m.author,m.bot,m.text,m.created,r.parent
         FROM thread JOIN messages m USING(id) LEFT JOIN bot_replies r ON r.message=m.id
-        WHERE m.pid=?2 AND m.id>?3 ORDER BY depth DESC",
+        WHERE m.pid=?2 AND m.id>?3 AND m.channel_id=?4 ORDER BY depth DESC",
     )?;
-    let messages = stmt.query_map([id,pid,since], |r| Ok(json!({
+    let messages = stmt.query_map([id,pid,since,channel], |r| Ok(json!({
         "id":r.get::<_,i64>(0)?, "author":r.get::<_,String>(1)?, "bot":r.get::<_,bool>(2)?,
         "text":r.get::<_,String>(3)?, "created":r.get::<_,i64>(4)?, "replyTo":r.get::<_,Option<i64>>(5)?
     })))?.collect::<rusqlite::Result<Vec<_>>>()?;
     if messages.is_empty() {
         return Err(Error(404, "Mensagem indisponível."));
     }
-    Ok(json!({"channel":"engenharia","messages":messages}))
+    Ok(json!({"channel":channels::name(db,pid,channel)?,"channelId":channel,"messages":messages}))
 }
 
 pub async fn context(
@@ -236,19 +257,6 @@ pub async fn context(
     .await
 }
 
-pub(crate) fn check_parent(db: &Connection, pid: i64, parent: Option<i64>) -> Result<()> {
-    if let Some(id) = parent
-        && !db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND pid=?)",
-            [id, pid],
-            |r| r.get::<_, bool>(0),
-        )?
-    {
-        return Err(Error(404, "Mensagem indisponível."));
-    }
-    Ok(())
-}
-
 pub(crate) fn link_reply(db: &Connection, mid: i64, parent: i64) -> rusqlite::Result<()> {
     db.execute(
         "INSERT INTO bot_replies(message,parent) VALUES(?,?)",
@@ -257,16 +265,28 @@ pub(crate) fn link_reply(db: &Connection, mid: i64, parent: i64) -> rusqlite::Re
     Ok(())
 }
 
-pub async fn state(State(app): State<App>, h: HeaderMap) -> Result<Response> {
+#[derive(serde::Deserialize)]
+pub struct Selection {
+    channel: Option<i64>,
+}
+
+pub async fn state(
+    State(app): State<App>,
+    h: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<Selection>,
+) -> Result<Response> {
     let providers = app.agents.clone();
     let cache = app.snapshot.clone();
     app.sql(move |db| {
         let u = auth::user(db, &h)?;
         let people = db.prepare_cached("SELECT name FROM users WHERE admin=1 OR id IN (SELECT uid FROM access WHERE pid=?) ORDER BY name")?
             .query_map([u.pid],|row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let shared = snapshot(db, &cache,u.pid)?;
+        let channels=channels::list(db,u.pid)?;
+        let channel=q.channel.filter(|id|channels.iter().any(|c| c["id"]==*id))
+            .or_else(||channels.first()?.get("id")?.as_i64()).ok_or(Error(500,"Projeto sem canal."))?;
+        let shared = snapshot(db, &cache,u.pid,channel)?;
         let private = json!({
-            "integrations":github::summary(db,&u)?,"project":projects::details(db,&u)?,"projects":projects::list(db,&u)?,
+            "channels":channels,"channelId":channel,"integrations":github::summary(db,&u)?,"project":projects::details(db,&u)?,"projects":projects::list(db,&u)?,
             "bots":bots::roster(db,u.pid,u.admin,Some(u.id))?,"members":people.len(),"people":people,"agents":providers.available(u.admin && u.pid==1),
             "transports":(u.admin && u.pid==1).then(||json!({"OpenBot":providers.transport("OpenBot"),"GrokBot":providers.transport("GrokBot")})),
             "github":u.admin && u.pid==1 && providers.github_ready(),"name":u.name,"admin":u.admin
@@ -284,6 +304,8 @@ pub struct Command {
     action: String,
     id: Option<String>,
     source: Option<i64>,
+    #[serde(rename = "channelId")]
+    channel_id: Option<i64>,
     #[serde(rename = "replyTo")]
     reply_to: Option<i64>,
     version: Option<usize>,
@@ -313,8 +335,8 @@ fn run(
     match c.action.as_str() {
         "message" => {
             let content = checked(text)?;
-            check_parent(tx, pid, c.reply_to)?;
-            let mid = post(tx, pid, &u.name, content, false, None)?;
+            let channel = channels::destination(tx, pid, c.channel_id, c.reply_to)?;
+            let mid = post_in(tx, pid, channel, &u.name, content, false, None)?;
             if let Some(parent) = c.reply_to {
                 link_reply(tx, mid, parent)?;
             }
