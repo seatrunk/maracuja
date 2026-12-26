@@ -8,6 +8,8 @@
 4. Abra **Instalar ou escolher repositórios** em outra aba e selecione apenas os repositórios que pretende conectar. Volte à aba original e clique em **Autorizar pelo GitHub**. O Maracujá valida a conexão listando os PRs abertos pelo [MCP oficial](https://github.com/github/github-mcp-server). A lista pode estar vazia. Para cada novo repositório do mesmo proprietário, confira se a instalação o inclui e autorize a conexão.
 5. Use as abas para consultar o repositório. As listas pedem até 15 entradas por vez. A leitura de arquivos exibe até 32 mil caracteres. Clique em **Vincular cartão** para importar uma issue ou um PR aberto. O título e o link ficarão visíveis à equipe do projeto. Cada vínculo importa uma vez.
 
+O cadastro do aplicativo valida o formato de `proprietário/repositório`. A verificação de acesso ocorre depois da autorização, inclusive para repositórios privados. Se aparecer **Repositório não encontrado ou sem acesso**, confira a grafia, o acesso da sua conta, os repositórios selecionados na instalação e a permissão de leitura de pull requests. O Maracujá só salva a conexão depois que a consulta funciona.
+
 A conexão do ChatGPT e a chave SSH do atualizador são independentes. O Maracujá usa `https://api.githubcopilot.com/mcp/`. A variável de servidor `GITHUB_MCP_URL` substitui o destino de **todas** as credenciais MCP. Só use um servidor de confiança. Confira a URL pública HTTPS do serviço antes do cadastro. O endereço de retorno é a raiz dessa URL, com a barra final.
 
 ## Credenciais e alternativas

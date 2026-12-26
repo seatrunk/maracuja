@@ -94,6 +94,10 @@ class Caddy(unittest.TestCase):
                 self.assertIn(part,cookie)
             session = cookie.split(";")[0]
             self.assertTrue(json.loads(call(Cookie=session)[0])["admin"])
+            manifest=json.loads(call("POST","repos",dict(action="setup",repo="seatrunk/piloto"),
+                                     Cookie=session,Origin=origin)[0])["manifest"]
+            self.assertEqual(manifest["url"],origin+"/")
+            self.assertEqual(manifest["hook_attributes"],dict(active=False,url=origin+"/hooks/github/app"))
             call("POST",body={**login,"name":"someone","invite":key},Origin=origin,expected=401)
             self.assertIn(b"data:",call(route="events",Cookie=session)[0])
             call("POST","commands",dict(action="message",text="Olá"),Cookie=session,Origin=origin)

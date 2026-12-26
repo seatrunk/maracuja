@@ -1072,7 +1072,7 @@ function connectGit(initial=''){
         el('p','Na primeira vez, instale o app privado e escolha os repositórios. Depois, volte a esta aba para autorizar a conexão.'),
         gitLink('https://github.com/apps/'+app.slug+'/installations/new','Instalar ou escolher repositórios ↗'),authButton)
     }else{
-      panel.append(el('strong','Configurar uma vez'),el('p','Confirme um app privado no GitHub como dono do repositório. Você escolhe os repositórios na instalação. Nenhuma chave precisa ser copiada.'),
+      panel.append(el('strong','Configurar uma vez'),el('p','Confirme o app privado como proprietário no GitHub. Selecione o repositório na instalação. O acesso será verificado após a autorização.'),
         org.label,write.label,el('small','Por padrão, somente leitura de código, issues, pull requests e Actions.'),setup)
     }
   }
