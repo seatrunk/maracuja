@@ -1,0 +1,412 @@
+use super::*;
+use rusqlite::{OptionalExtension, Transaction, params};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
+    db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;")?;
+    let tx = db.transaction()?;
+    tx.execute_batch("
+        CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,name TEXT UNIQUE NOT NULL COLLATE NOCASE,hash TEXT NOT NULL,admin INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS sessions(token BLOB PRIMARY KEY,uid INTEGER REFERENCES users(id),expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS invites(token BLOB PRIMARY KEY,expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,text TEXT NOT NULL,bot INTEGER NOT NULL,created INTEGER NOT NULL,related TEXT);
+        CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,source INTEGER UNIQUE NOT NULL REFERENCES messages(id),payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS meta(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+        INSERT OR IGNORE INTO meta VALUES(1,0);
+    ")?;
+    let has_author: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='author')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_author {
+        tx.execute_batch("ALTER TABLE messages ADD COLUMN author TEXT NOT NULL DEFAULT 'Local'; UPDATE messages SET author='Atlas' WHERE bot=1;")?;
+    }
+    if revision(&tx)? == 0 && env::var("MARACUJA_EMPTY").as_deref() != Ok("1") {
+        for (title, status, tag) in [
+            ("Definir a linguagem visual do workspace", "done", "Design"),
+            ("Revisar os convites da equipe", "review", "Produto"),
+            ("Documentar a API de tarefas", "queued", "Engenharia"),
+            ("Desenhar o painel de atividade", "queued", "Design"),
+            ("Preparar o roteiro da primeira demo", "queued", "Produto"),
+            ("Testar o fluxo de aprovação", "done", "Engenharia"),
+            ("Mapear gargalos de desempenho", "working", "Pesquisa"),
+            ("Prototipar o chat da equipe", "working", "Design"),
+        ] {
+            let source = post(&tx, "Exemplo", title, false, None)?;
+            let mut t = create(&tx, source, tag, "Exemplo")?;
+            t["status"] = json!(status);
+            if status == "review" {
+                t["attempt"] = json!(1);
+                t["agent"] = json!("Atlas");
+                t["history"] = json!([{"action":"start","actor":"Exemplo","attempt":1},{"action":"submit","actor":"Atlas","attempt":1,"note":"1. Gerar um convite temporário.\n2. Confirmar que o convite funciona uma única vez.\n3. Conferir as permissões da nova conta."}]);
+            }
+            save(&tx, &t)?;
+        }
+        post(
+            &tx,
+            "Atlas",
+            "Olá! Envie @atlas resumo para consultar o quadro. Para começar uma tarefa, use o botão abaixo da mensagem.",
+            true,
+            None,
+        )?;
+        bump(&tx)?;
+    }
+    tx.commit()
+}
+fn revision(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row("SELECT revision FROM meta", [], |r| r.get(0))
+}
+fn bump(db: &Connection) -> rusqlite::Result<usize> {
+    db.execute("UPDATE meta SET revision=revision+1", [])
+}
+fn post(
+    db: &Connection,
+    who: &str,
+    text: &str,
+    bot: bool,
+    id: Option<&str>,
+) -> rusqlite::Result<i64> {
+    db.execute(
+        "INSERT INTO messages(text,bot,created,related,author) VALUES(?,?,?,?,?)",
+        params![text, bot, now(), id, who],
+    )?;
+    Ok(db.last_insert_rowid())
+}
+fn create(db: &Connection, source: i64, tag: &str, user: &str) -> rusqlite::Result<Value> {
+    let title: String = db.query_row(
+        "SELECT text FROM messages WHERE id=? AND bot=0",
+        [source],
+        |r| r.get(0),
+    )?;
+    let id: i64 = db.query_row("SELECT coalesce(max(rowid),0)+1 FROM tasks", [], |r| {
+        r.get(0)
+    })?;
+    let task = json!({"id":format!("MAR-{id}"),"title":title,"tag":tag,"source":source,"status":"queued","attempt":0,"history":[],"owner":user});
+    db.execute(
+        "INSERT INTO tasks VALUES(?,?,?)",
+        params![task["id"].as_str(), source, task.to_string()],
+    )?;
+    Ok(task)
+}
+fn save(db: &Connection, t: &Value) -> rusqlite::Result<usize> {
+    db.execute(
+        "UPDATE tasks SET payload=? WHERE id=?",
+        params![t.to_string(), t["id"].as_str()],
+    )
+}
+fn load(db: &Connection, id: &str) -> Result<Value> {
+    let raw: String = db
+        .query_row("SELECT payload FROM tasks WHERE id=?", [id], |r| r.get(0))
+        .optional()?
+        .ok_or(Error(404, "Tarefa inexistente."))?;
+    serde_json::from_str(&raw).map_err(|_| Error(500, "Cartão inconsistente."))
+}
+fn history(t: &mut Value) -> Result<&mut Vec<Value>> {
+    t["history"]
+        .as_array_mut()
+        .ok_or(Error(500, "Histórico indisponível."))
+}
+// Only shared data lives in this cache. Session and provider permissions are
+// resolved for every request, even if several browsers read the same revision.
+pub type Cache = Arc<Mutex<Option<(i64, Arc<str>)>>>;
+const MAX_CACHE: usize = 128 * 1024;
+
+fn snapshot(db: &Connection, cache: &Cache) -> Result<Arc<str>> {
+    let rev = revision(db)?;
+    let mut slot = cache
+        .lock()
+        .map_err(|_| Error(500, "Cache indisponível."))?;
+    if let Some((version, shared)) = slot.as_ref()
+        && *version == rev
+    {
+        return Ok(shared.clone());
+    }
+    let mut query = db.prepare_cached(
+        "SELECT m.id,m.text,m.bot,m.created,coalesce(m.related,t.id),m.author
+         FROM messages m LEFT JOIN tasks t ON t.source=m.id
+         ORDER BY m.id DESC LIMIT 100",
+    )?;
+    let mut messages = query
+        .query_map([], |r| {
+            Ok(json!({
+                "id":r.get::<_,i64>(0)?,
+                "text":r.get::<_,String>(1)?,
+                "bot":r.get::<_,bool>(2)?,
+                "created":r.get::<_,i64>(3)?,
+                "related":r.get::<_,Option<String>>(4)?,
+                "author":r.get::<_,String>(5)?
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    messages.reverse();
+    // SQLite verifies and combines the JSON stored by the transaction.
+    let tasks:String=db.query_row(
+        "SELECT json_group_array(json(payload)) FROM (SELECT payload FROM tasks ORDER BY rowid DESC)",
+        [],|row|row.get(0)
+    )?;
+    let messages =
+        serde_json::to_string(&messages).map_err(|_| Error(500, "Mensagem inválida."))?;
+    let shared: Arc<str> =
+        format!(r#""revision":{rev},"messages":{messages},"tasks":{tasks}"#).into();
+    *slot = (shared.len() <= MAX_CACHE).then(|| (rev, shared.clone()));
+    Ok(shared)
+}
+
+pub async fn state(State(app): State<App>, h: HeaderMap) -> Result<Response> {
+    let providers = app.agents.clone();
+    let cache = app.snapshot.clone();
+    app.sql(move |db| {
+        let u = auth::user(db, &h)?;
+        let members: i64 = db.query_row("SELECT count(*) FROM users", [], |r| r.get(0))?;
+        let shared = snapshot(db, &cache)?;
+        let private = json!({
+            "members":members,"agents":providers.available(u.admin),
+            "github":u.admin && providers.github_ready(),"name":u.name,"admin":u.admin
+        })
+        .to_string();
+        let body = format!("{{{shared},{}", &private[1..]);
+        Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+    })
+    .await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Command {
+    action: String,
+    id: Option<String>,
+    source: Option<i64>,
+    version: Option<usize>,
+    text: Option<String>,
+    agent: Option<String>,
+    tag: Option<String>,
+}
+fn checked(text: &str) -> Result<&str> {
+    let s = text.trim();
+    if s.is_empty() || s.chars().count() > 800 {
+        Err(Error(400, "Escreva entre 1 e 800 caracteres."))
+    } else {
+        Ok(s)
+    }
+}
+fn run(
+    tx: &Transaction,
+    c: Command,
+    u: auth::User,
+    p: &agents::Providers,
+) -> Result<(Option<String>, bool)> {
+    let text = c.text.as_deref().unwrap_or("");
+    match c.action.as_str() {
+        "message" => {
+            let content = checked(text)?;
+            post(tx, &u.name, content, false, None)?;
+            if content.eq_ignore_ascii_case("@atlas resumo") {
+                let mut lines = vec![];
+                for (status, label) in [
+                    ("queued", "A fazer"),
+                    ("running", "Agentes em execução"),
+                    ("working", "Em andamento"),
+                    ("review", "Em revisão"),
+                    ("done", "Concluídas"),
+                ] {
+                    let count: i64 = tx.query_row(
+                        "SELECT count(*) FROM tasks WHERE json_extract(payload,'$.status')=?",
+                        [status],
+                        |row| row.get(0),
+                    )?;
+                    lines.push(format!("{label} — {count}"));
+                }
+                post(tx, "Atlas", &lines.join("\n"), true, None)?;
+            }
+            Ok((None, false))
+        }
+        "create" => {
+            let source = match c.source {
+                Some(n) => n,
+                None => post(tx, &u.name, checked(text)?, false, None)?,
+            };
+            let old = tx
+                .query_row("SELECT id FROM tasks WHERE source=?", [source], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()?;
+            if old.is_some() {
+                return Ok((old, false));
+            }
+            let tag = c.tag.as_deref().unwrap_or("Produto");
+            if !["Engenharia", "Produto", "Design", "Pesquisa"].contains(&tag) {
+                return Err(Error(400, "Categoria inválida."));
+            }
+            let task = create(tx, source, tag, &u.name).map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Error(404, "Mensagem inválida."),
+                _ => e.into(),
+            })?;
+            Ok((task["id"].as_str().map(String::from), false))
+        }
+        _ => {
+            let id = c.id.ok_or(Error(400, "Falta a tarefa."))?;
+            let mut t = load(tx, &id)?;
+            if Some(history(&mut t)?.len()) != c.version {
+                return Err(Error(
+                    409,
+                    "A tarefa mudou. Confira o histórico antes de continuar.",
+                ));
+            }
+            let mut note = "";
+            let mut attempt = t["attempt"].as_u64().unwrap_or(0);
+            let status = match (t["status"].as_str(), c.action.as_str()) {
+                (Some("queued"), "start") => {
+                    let agent = c.agent.as_deref().unwrap_or("Atlas");
+                    if !p.available(u.admin).contains(&agent) {
+                        return Err(Error(403, "Agente indisponível para esta conta."));
+                    }
+                    t["agent"] = json!(agent);
+                    attempt += 1;
+                    "running"
+                }
+                (Some("queued"), "take") => {
+                    t["owner"] = json!(u.name);
+                    t["agent"] = Value::Null;
+                    "working"
+                }
+                (Some("working"), "return") => "queued",
+                (Some("working"), "complete")
+                | (Some("queued"), "complete")
+                | (Some("review"), "approve") => "done",
+                (Some("review"), "revise") => {
+                    note = checked(text)?;
+                    "queued"
+                }
+                _ => return Err(Error(409, "Ação indisponível nesta etapa.")),
+            };
+            t["attempt"] = json!(attempt);
+            t["status"] = json!(status);
+            history(&mut t)?.push(json!({"actor":u.name,"action":c.action,"note":note,"attempt":attempt,"created":now()}));
+            save(tx, &t)?;
+            Ok((Some(id), status == "running"))
+        }
+    }
+}
+pub async fn command(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(c): Json<Command>,
+) -> Result<Json<Value>> {
+    let providers = app.agents.clone();
+    let permit = if c.action == "start" {
+        Some(app.slots.clone().try_acquire_owned().map_err(|_| {
+            Error(
+                429,
+                "Três execuções em andamento. Tente novamente em instantes.",
+            )
+        })?)
+    } else {
+        None
+    };
+    let (id, start) = app
+        .sql(move |db| {
+            let tx = db.transaction()?;
+            let user = auth::user(&tx, &h)?;
+            let result = run(&tx, c, user, &providers)?;
+            bump(&tx)?;
+            tx.commit()?;
+            Ok(result)
+        })
+        .await?;
+    app.notify();
+    if let (true, Some(task), Some(slot)) = (start, id.clone(), permit) {
+        tokio::spawn(async move {
+            let _slot = slot;
+            if let Err(e) = execute(&app, task, false).await {
+                eprintln!("{}", e.1)
+            }
+        });
+    }
+    Ok(Json(json!({"id":id})))
+}
+
+async fn execute(app: &App, id: String, recovering: bool) -> Result<()> {
+    let key = id.clone();
+    let t = app.sql(move |db| load(db, &key)).await?;
+    let attempt = t["attempt"].clone();
+    let agent = t["agent"].as_str().unwrap_or("Atlas").to_owned();
+    let outcome = if recovering && agent != "Atlas" {
+        Err("Envio externo interrompido. Confira o provedor antes de tentar de novo.")
+    } else {
+        app.agents.execute(&agent, &t).await
+    };
+    app.sql(move |db| {
+        let tx = db.transaction()?;
+        let mut task = load(&tx, &id)?;
+        if task["status"] != "running" || task["attempt"] != attempt {
+            return Ok(());
+        }
+        let (status, action, note) = match outcome {
+            Ok(note) => ("review", "submit", note),
+            Err(reason) => ("queued", "failed", reason.to_owned()),
+        };
+        task["status"] = json!(status);
+        history(&mut task)?.push(
+            json!({"actor":agent,"action":action,"attempt":attempt,"note":note,"created":now()}),
+        );
+        save(&tx, &task)?;
+        let msg = if action == "submit" {
+            "Entrega disponível para revisão."
+        } else {
+            "Não consegui concluir. Confira os detalhes no cartão."
+        };
+        post(&tx, &agent, msg, true, Some(&id))?;
+        bump(&tx)?;
+        tx.commit()?;
+        Ok(())
+    })
+    .await?;
+    app.notify();
+    Ok(())
+}
+pub async fn recover(app: &App) -> Result<()> {
+    let ids = app
+        .sql(|db| {
+            let mut stmt = db
+                .prepare("SELECT id FROM tasks WHERE json_extract(payload,'$.status')='running'")?;
+            Ok(stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await?;
+    for id in ids {
+        execute(app, id, true).await?
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_task_per_human_message() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        init(&mut conn).unwrap();
+        let origin = post(&conn, "Ana", "Tarefa", false, None).unwrap();
+        create(&conn, origin, "Produto", "Ana").unwrap();
+        assert!(create(&conn, origin, "Produto", "Ana").is_err());
+        let bot = post(&conn, "Atlas", "Entrega", true, None).unwrap();
+        assert!(create(&conn, bot, "Produto", "Ana").is_err());
+    }
+
+    #[test]
+    fn reject_blank_or_oversized_input() {
+        assert!(checked(" \n").is_err());
+        assert!(checked(&"ç".repeat(801)).is_err());
+        assert_eq!(checked("  maracujá ").unwrap(), "maracujá");
+    }
+}

@@ -1,0 +1,205 @@
+"""Integration tests of the release binary with isolated SQLite and local protocol fixtures."""
+import http.client
+import http.server
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+
+class Provider(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, obj, status=200, event=False):
+        self.send_response(status)
+        self.send_header("Content-Type", "text/event-stream" if event else "application/json")
+        self.send_header("Mcp-Session-Id", "session-123")
+        self.end_headers()
+        if event:
+            self.wfile.write(b"event: message\ndata: ")
+        self.wfile.write(json.dumps(obj).encode() + b"\n\n")
+
+    def do_POST(self):
+        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.headers.get("Authorization") != "Bearer test-provider":
+            return self.reply({}, 401)
+        if self.path == "/mcp":
+            method = data["method"]
+            if method == "initialize":
+                return self.reply(dict(id=1, jsonrpc="2.0", result=dict(protocolVersion="2025-06-18")))
+            if self.headers.get("Mcp-Session-Id") != "session-123":
+                return self.reply({}, 400)
+            if method == "notifications/initialized":
+                self.server.ready = True
+                return self.reply({}, 202)
+            params = data["params"]
+            if (self.server.ready and method == "tools/call" and params["name"] == "list_pull_requests"
+                    and params["arguments"]["repo"] == "maracuja" and self.headers.get("X-MCP-Readonly") == "true"):
+                result = dict(content=[dict(type="text", text=json.dumps([dict(number=13, title="Port")]))])
+                return self.reply(dict(id=2, jsonrpc="2.0", result=result), event=True)
+        if self.path == "/v1/agents/test-bot/messages":
+            if self.headers.get("OpenBot-Protocol-Version") != "7" or data["attachmentDraftIds"]:
+                return self.reply({}, 400)
+            self.server.marker = re.search(r"\[maracuja-[0-9a-f]+\]", data["text"])[0]
+            return self.reply({"accepted": True}, 202)
+        if self.path in ["/grok", "/chat/completions"]:
+            if "rejeitar" in data["messages"][0]["content"]:
+                return self.reply({}, 403)
+            return self.reply({"choices": [{"message": {"content": data["model"] + " respondeu"}}]})
+        self.reply({}, 400)
+
+    def do_GET(self):
+        if self.path == "/v1/agents/test-bot/conversation":
+            return self.reply({"messages": [dict(role="assistant", text=self.server.marker+" plano"),
+                                            dict(role="assistant", text="Outra conversa")]})
+        self.reply({}, 404)
+
+
+class Workspace(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.db = temp.name + "/maracuja.sqlite"
+        mock = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+        threading.Thread(target=mock.serve_forever, daemon=True).start()
+        self.addCleanup(mock.server_close)
+        self.addCleanup(mock.shutdown)
+        base = "http://127.0.0.1:" + str(mock.server_port)
+        self.env = dict(os.environ, PORT="0", MARACUJA_DATA=temp.name, MARACUJA_EMPTY="1",
+                        OPENBOT_URL=base, OPENBOT_TOKEN="test-provider", OPENBOT_AGENT_ID="test-bot",
+                        LLM_KEY="test-provider", LLM_URL=base+"/chat/completions", LLM_MODEL="modelo",
+                        GROK_URL=base+"/grok", XAI_API_KEY="test-provider", GROK_MODEL="grok",
+                        GITHUB_MCP_URL=base+"/mcp", GITHUB_MCP_TOKEN="test-provider", GITHUB_REPO="seatrunk/maracuja")
+        self.start()
+        self.cookie = ""
+        self.login("admin")
+
+    def start(self):
+        self.app = subprocess.Popen(["target/release/maracuja"], env=self.env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop, self.app)
+        self.port = int(self.app.stdout.readline().strip().split(":")[-1])
+
+    def stop(self, app):
+        app.terminate()
+        app.wait(timeout=5)
+        app.stdout.close()
+
+    def req(self, path="state", data=None, status=200, method=None, **headers):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=6)
+        try:
+            conn.request(method or ("POST" if data is not None else "GET"), "/api/"+path,
+                         json.dumps(data) if data is not None else None,
+                         {"Content-Type": "application/json", "Cookie": self.cookie, **headers})
+            r = conn.getresponse()
+            raw = r.read()
+            self.assertEqual(r.status, status, raw)
+            if r.getheader("Set-Cookie"):
+                self.assertIn("HttpOnly", r.getheader("Set-Cookie"))
+                self.cookie = r.getheader("Set-Cookie").split(";")[0]
+            return json.loads(raw) if raw and status < 400 else None
+        finally:
+            conn.close()
+
+    def login(self, name, invite=None, status=200):
+        self.req("session", dict(name=name, invite=invite, password="exemplo-local-1234"), status)
+
+    def command(self, action, status=200, **fields):
+        return self.req("commands", dict(action=action, **fields), status)
+
+    def task(self, provider, title="Testar API"):
+        task_id = self.command("create", text=title)["id"]
+        self.command("start", id=task_id, version=0, agent=provider)
+        for _ in range(80):
+            item = self.req()["tasks"][0]
+            if item["status"] != "running":
+                return item
+            time.sleep(.05)
+        self.fail("Sem resultado de "+provider)
+
+    def test_invite_permissions_session(self):
+        owner = self.cookie
+        code = self.req("invite", {})["code"]
+        self.cookie = ""
+        self.req(status=401)
+        self.login("outsider", status=401)
+        self.login("ana", code)
+        self.assertFalse(self.req()["admin"])
+        self.req("invite", {}, 403)
+        self.req("github", {}, 403)
+        self.command("message", text="oi")
+        key = self.command("create", source=1)["id"]
+        self.command("start", 403, id=key, agent="LLM", version=0)
+        saved = self.cookie
+        self.req("session", method="DELETE")
+        self.cookie = saved
+        self.req(status=401)
+        self.login("bia", code, 401)
+        self.cookie = owner
+        self.assertEqual(self.req()["messages"][0]["author"], "ana")
+        self.req("commands", {}, 403, Origin="https://invalid.example")
+        self.req(status=403, Host="evil.example")
+
+    def test_board(self):
+        self.command("message", 400, text=" ")
+        self.command("message", 422, actor="bot", text="fake")
+        self.command("create", 404, source=99)
+        item = self.task("Atlas")
+        key = item["id"]
+        self.assertEqual(key, self.command("create", source=1)["id"])
+        self.assertEqual(item["status"], "review")
+        self.command("revise", id=key, version=2, text="incluir 403")
+        self.command("start", id=key, version=3)
+        for _ in range(100):
+            if self.req()["tasks"][0]["status"] == "review":
+                break
+            time.sleep(.02)
+        self.command("approve", 409, id=key, version=2)
+        self.command("approve", id=key, version=5)
+        self.command("message", text="@atlas resumo")
+        self.stop(self.app)
+        self.start()
+        snapshot = self.req()
+        self.assertEqual(snapshot["tasks"][0]["status"], "done")
+        self.assertIn("403", snapshot["tasks"][0]["history"][4]["note"])
+        self.assertIn("Concluídas — 1", snapshot["messages"][-1]["text"])
+
+    def test_connectors(self):
+        self.assertEqual(self.req("github", {})["items"][0]["number"], 13)
+        for provider, answer in [("LLM", "modelo respondeu"), ("GrokBot", "grok respondeu"), ("OpenBot", "plano")]:
+            self.assertEqual(self.task(provider)["history"][-1]["note"], answer)
+        self.assertEqual(self.task("LLM", "rejeitar")["status"], "queued")
+        self.assertNotIn("test-provider", json.dumps(self.req()))
+
+    def test_legacy_and_restart(self):
+        self.stop(self.app)
+        os.remove(self.db)
+        db = sqlite3.connect(self.db)
+        db.executescript("""
+          CREATE TABLE messages(id INTEGER PRIMARY KEY,text TEXT,bot INTEGER,created INTEGER,related TEXT);
+          CREATE TABLE tasks(id TEXT PRIMARY KEY,source INTEGER UNIQUE,payload TEXT);
+          CREATE TABLE meta(id INTEGER PRIMARY KEY,revision INTEGER);
+          INSERT INTO meta VALUES(1, 9);
+        """)
+        for i, agent in enumerate(["Atlas", "OpenBot"], start=1):
+            item = dict(id=f"MAR-{i}", title="Teste", status="running", source=i, attempt=1, history=[])
+            if agent != "Atlas":
+                item["agent"] = agent
+            db.execute("INSERT INTO messages VALUES(?,'Teste',0,123,NULL)", (i,))
+            db.execute("INSERT INTO tasks VALUES(?,?,?)", (item["id"], i, json.dumps(item)))
+        db.commit()
+        db.close()
+        self.start()
+        self.login("admin")
+        snapshot = self.req()
+        self.assertEqual([t["status"] for t in snapshot["tasks"]], ["queued", "review"])
+        self.assertEqual(snapshot["messages"][0]["author"], "Local")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

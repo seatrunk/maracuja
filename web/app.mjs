@@ -1,223 +1,363 @@
-import { columns } from './flow.mjs'
-
-const $ = selector => document.querySelector(selector)
-const dialog = $('dialog')
-const input = $('#send textarea')
-const clock = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' })
-let state = { revision: -1, messages: [], tasks: [] }
-let pendingOnly = false
-let selected = null
-let busy = false
-
-function el(tag, text = '', className = '') {
-  const node = document.createElement(tag)
-  node.textContent = text
-  node.className = className
+const $ = s => document.querySelector(s)
+const all = s => [...document.querySelectorAll(s)]
+const el = (tag, text='', cls='') => Object.assign(document.createElement(tag),{textContent:text,className:cls})
+const svg = (tag, attrs, parent) => {
+  const node = document.createElementNS('http://www.w3.org/2000/svg',tag)
+  for (const [k,v] of Object.entries(attrs)) node.setAttribute(k,v)
+  parent?.append(node)
   return node
 }
-
-function replace(node, ...children) {
-  node.textContent = ''
-  node.append(...children)
-}
-
-function button(label, action, style) {
-  const node = el('button', label, style)
-  node.onclick = action
+function icon(name) {
+  const node = svg('svg', {class:'icon','aria-hidden':'true'})
+  svg('use',{href:'#i-'+name},node)
   return node
 }
+for (const i of all('i[data-icon]')) i.replaceWith(icon(i.dataset.icon))
+for(let i=0;i<8;i++) svg('ellipse',{cx:20,cy:10,rx:2.4,ry:4.1,transform:'rotate('+45*i+' 20 20)'},$('#seeds'))
+svg('circle',{cx:20,cy:20,r:3},$('#seeds'))
+for(let i=0;i<42;i++) svg('path',{d:'M-15 '+(i*5-46)+' C120 '+(200-i*4)+' 170 '+(-145+i*7)+' 398 '+(2+i*4)},$('#waves'))
+for(let i=0;i<74;i++) {
+  svg('ellipse',{cx:0,cy:-103,rx:58+14*Math.cos(i*.51),ry:155+23*Math.sin(i*.51),transform:'rotate('+i*360/74+')',stroke:i%2?'#ffe07d':'#fff3bd',fill:'none','stroke-width':1.4},$('#bloom'))
+}
+svg('use',{href:'#fruit',x:-75,y:-75,width:150,height:150},$('#bloom'))
 
-function sync(next) {
-  if (next.revision <= state.revision) return
-  const before = state.tasks.find(t => t.id === selected)
-  const changed = next.tasks.find(t => t.id === selected)
-  const updateMessages = state.revision < 0 || next.messages.length !== state.messages.length ||
-    next.tasks.length !== state.tasks.length
-  state = next
-  if (updateMessages) renderMessages()
+const dialog=$('dialog')
+const statuses={queued:'A fazer',working:'Em andamento',review:'Em revisão',done:'Concluído'}
+const labels={start:'Iniciou uma tentativa',take:'Assumiu a tarefa',return:'Devolveu à fila',submit:'Enviou uma proposta',complete:'Concluiu a tarefa',approve:'Aprovou o plano',revise:'Pediu ajustes',failed:'Falha na execução'}
+const tags=['Design','Engenharia','Produto','Pesquisa']
+const clock=new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit'})
+let state,view='board',selected,events,first,joining=false,submitting=false,toastTimer
+function button(title,action,cls='') {
+  const b=el('button',title,cls)
+  b.type='button'
+  b.onclick=action
+  return b
+}
+function avatar(name,bot=false){
+  const node=el('span',bot?'':name.slice(0,2).toUpperCase(),'avatar'+(bot?' robot':''))
+  if(bot)node.append(icon('sparkles'))
+  return node
+}
+function showError(message){
+  if(dialog.open) $('#problem').textContent=message
+  else {
+    $('#toast').hidden=false
+    $('#toast').textContent=message
+    clearTimeout(toastTimer)
+    toastTimer=setTimeout(()=>$('#toast').hidden=true,5000)
+  }
+}
+async function api(route,body,method=body?'POST':'GET'){
+  const res=await fetch('/api/'+route,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})
+  if(res.status===401 && route!=='session'){location.reload();throw Error('Sessão expirada')}
+  if(!res.ok)throw Error((await res.json().catch(()=>null))?.error || 'Não foi possível concluir a ação.')
+  return res.headers.get('Content-Type')?.includes('application/json')?res.json():null
+}
+function loginForm(){
+  $('#landing').hidden=false
+  $('#welcome').textContent=first?'Crie seu espaço':joining?'Entre na equipe':'Que bom te ver'
+  $('#hint').textContent=first?'A primeira conta administra a equipe e as integrações.':joining?'Use o código que recebeu do administrador.':'Entre para continuar no Maracujá.'
+  $('#enter').textContent=first?'Criar conta e entrar':joining?'Aceitar convite':'Entrar'
+  $('#join').hidden=first
+  $('#join').textContent=joining?'Já tenho uma conta':'Tenho um convite'
+  $('#invitation').hidden=!joining
+  $('#code').required=joining
+  $('#password').autocomplete=first||joining?'new-password':'current-password'
+  $('#login-error').textContent=''
+}
+$('#join').onclick=()=>{joining=!joining;loginForm()}
+$('#login').onsubmit=async e=>{
+  e.preventDefault()
+  $('#enter').disabled=true
+  try{
+    await api('session',{name:$('#username').value,password:$('#password').value,invite:joining?$('#code').value:null})
+    location.reload()
+  }catch(error){$('#login-error').textContent=error.message}
+  finally{$('#enter').disabled=false}
+}
+$('#exit').onclick=async()=>{try{await api('session',null,'DELETE');location.reload()}catch(e){showError(e.message)}}
+$('#invite').onclick=async()=>{
+  $('#shell').classList.remove('expanded')
+  try{
+    const {code}=await api('invite',{})
+    modal('Equipe','Convite de uso único')
+    const value=el('input')
+    value.readOnly=true
+    value.value=code
+    value.onclick=()=>value.select()
+    $('#detail').append(el('p','Compartilhe este código em privado. Ele expira em 30 minutos e permite entrar no espaço compartilhado.'),value,button('Copiar código',async e=>{
+      try{await navigator.clipboard.writeText(code);e.target.textContent='Copiado'}catch{value.select()}
+    },'primary'))
+  }catch(e){showError(e.message)}
+}
+function modal(ref,title){
+  selected=null
+  $('#ref').textContent=ref
+  $('#detail-title').textContent=title
+  $('#detail').replaceChildren()
+  $('#problem').textContent=''
+  if(!dialog.open)dialog.showModal()
+}
+$('#close').onclick=()=>dialog.close()
+dialog.onclose=()=>{selected=null;$('#detail').replaceChildren()}
+async function refresh(){
+  const data=await api('state')
+  if(state && data.revision<state.revision)return
+  if(state && state.name!==data.name)return location.reload()
+  if(state && state.revision===data.revision && state.members===data.members &&
+      state.github===data.github && state.agents.join()===data.agents.join())return
+  const old=state?.tasks.find(t=>t.id===selected)
+  const prior=state?.messages.at(-1)?.id
+  state=data
+  $('#who').textContent=state.name
+  $('#role').textContent=state.admin?'Administrador':'Membro'
+  $('#invite').hidden=!state.admin
+  $('#initial').replaceChildren(avatar(state.name))
+  $('#count').textContent=state.tasks.filter(t=>t.status==='review').length
+  $('#team').replaceChildren(...state.agents.map(name=>{
+    const row=el('div','','teamLine')
+    row.append(avatar(name,true),el('span',name),el('small',name==='Atlas'?'Local':'API'))
+    return row
+  }))
   renderBoard()
-  if (dialog.open && changed && before?.history.length !== changed.history.length) openTask(selected)
+  if (view==='chat')renderMessages(prior!==data.messages.at(-1)?.id)
+  const next=state.tasks.find(t=>t.id===selected)
+  if(dialog.open && old && next && old.history.length!==next.history.length){
+    if(old.status==='running')openTask(selected)
+    else $('#problem').textContent='Alterado em outra janela. Reabra o cartão antes de decidir.'
+  }
 }
-
-const events = new EventSource('/api/events')
-events.onmessage = event => {
-  $('.demo').textContent = 'Local · conectado'
-  $('.demo').classList.add('online')
-  sync(JSON.parse(event.data))
-}
-events.onerror = () => {
-  $('.demo').textContent = 'Reconectando…'
-  $('.demo').classList.remove('online')
-}
-
-async function command(data, done) {
-  if (busy) return
-  busy = true
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 10000)
-  $('#error').hidden = true
-  try {
-    const response = await fetch('/api/commands', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-      signal: controller.signal,
-    })
-    const result = await response.json()
-    if (!response.ok) throw new Error(result.error)
-    sync(result.state)
+async function command(data,done){
+  if(submitting)return
+  submitting=true
+  try{
+    const result=await api('commands',data)
+    await refresh()
     done?.(result.id)
-  } catch (error) {
-    const message = error instanceof TypeError || error.name === 'AbortError'
-      ? 'Falha de conexão. Confira se a alteração foi salva antes de repetir.' : error.message
-    if (dialog.open) $('#detail').prepend(el('p', message, 'warning'))
-    else {
-      $('#error').textContent = message
-      $('#error').hidden = false
+  }catch(e){showError(e.message)}
+  finally{submitting=false}
+}
+function statusOf(task){return task.status==='running'?'working':task.status}
+function renderBoard(){
+  const root=$('#board')
+  const query=$('#search').value.trim().toLowerCase()
+  root.replaceChildren()
+  root.classList.toggle('single',view==='review')
+  for(const [status,title] of Object.entries(statuses)){
+    if(view==='review'&&status!=='review')continue
+    const column=el('section','','column '+status)
+    const tasks=state.tasks.filter(t=>statusOf(t)===status&&(!$('#category').value||t.tag===$('#category').value)&&(t.title+' '+t.id).toLowerCase().includes(query))
+    const head=el('h3')
+    head.append(el('span','','dot'),el('span',title),el('small',tasks.length))
+    column.append(head)
+    if(!tasks.length)column.append(el('div',query?'Nenhum resultado':'Sem tarefas','empty'))
+    for(const t of tasks){
+      const card=button('',()=>openTask(t.id),'card')
+      const top=el('div','','bar')
+      top.append(el('code',t.id),el('span','','grow'),el('span',t.tag||'Produto','tag t'+tags.indexOf(t.tag)))
+      card.append(top)
+      if(t.tag==='Design'&&t.status==='working'){
+        const art=svg('svg',{class:'art',viewBox:'0 0 360 132','aria-hidden':'true'})
+        svg('use',{href:'#lines'},art)
+        card.append(art)
+      }
+      const foot=el('div','','bar foot')
+      const who=t.agent||t.owner||'Local'
+      foot.append(avatar(who,!!t.agent),el('span',who),el('span','','grow'))
+      if(t.history.length)foot.append(icon('clock-3'),el('span',t.history.length))
+      if(t.status==='running')foot.append(el('span','Gerando…','pulse'))
+      card.append(el('b',t.title),foot)
+      column.append(card)
     }
-  } finally {
-    clearTimeout(timer)
-    busy = false
-  }
-}
-
-function renderMessages() {
-  const list = $('#messages')
-  const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 30
-  const linked = new Map(state.tasks.map(t => [t.source, t.id]))
-  const fragment = document.createDocumentFragment()
-  for (const message of state.messages) {
-    const item = el('article')
-    const author = el('div', '', 'byline')
-    author.append(message.bot ? el('span', '✦', 'avatar bot-icon') : el('span', 'RP', 'avatar'),
-      el('strong', message.bot ? 'Atlas' : 'Ricardo Prins'))
-    if (message.bot) author.append(el('small', 'Bot local', 'bot'))
-    author.append(el('time', clock.format(message.created)))
-    item.append(author, el('p', message.text))
-    const id = message.related || linked.get(message.id)
-    if (id) item.append(button('↗ ' + id, () => openTask(id)))
-    else if (!message.bot) item.append(button('＋ Criar tarefa', () => create({ source: message.id })))
-    fragment.append(item)
-  }
-  replace(list, fragment)
-  if (atEnd) list.scrollTop = list.scrollHeight
-}
-
-function renderBoard() {
-  const tasks = state.tasks
-  const count = status => tasks.filter(t => t.status === status).length
-  $('#summary').textContent = count('done') + ' de ' + tasks.length + ' concluídas'
-  $('#all').setAttribute('aria-pressed', String(!pendingOnly))
-  $('#pending').setAttribute('aria-pressed', String(pendingOnly))
-  replace($('#board'))
-  for (const [status, name] of Object.entries(columns)) {
-    if (pendingOnly && status !== 'review') continue
-    const section = el('section', '', status)
-    const heading = el('h3', name)
-    heading.append(el('small', count(status)))
-    section.append(heading)
-    if (!count(status)) section.append(el('small', 'Sem tarefas'))
-    for (const task of tasks.filter(t => t.status === status)) {
-      const card = button('', () => openTask(task.id), 'card')
-      const label = task.attempt ? 'Atlas · tentativa ' + task.attempt : 'Ricardo'
-      card.append(el('code', task.id), el('b', task.title), el('small', label, task.attempt ? 'bot' : 'human'))
-      section.append(card)
+    if(status==='queued'){
+      const add=button('Adicionar tarefa',newTask,'quick')
+      add.prepend(icon('plus'))
+      column.append(add)
     }
-    $('#board').append(section)
+    root.append(column)
   }
 }
-
-function create(fields) {
-  command({ action: 'create', ...fields }, id => {
-    pendingOnly = false
-    renderBoard()
+$('#search').oninput=$('#category').onchange=renderBoard
+for(const id of ['grid','list'])$('#'+id).onclick=()=>{
+  $('#board').classList.toggle('list',id==='list')
+  for(const x of ['grid','list'])$('#'+x).classList.toggle('active',id===x)
+}
+document.onkeydown=e=>{
+  if(e.key==='/'&&!dialog.open&&!$('#project').hidden&&!['INPUT','TEXTAREA'].includes(e.target.tagName)){e.preventDefault();$('#search').focus()}
+  if(e.key==='Escape')$('#shell').classList.remove('expanded')
+}
+function openTask(id){
+  const t=state.tasks.find(t=>t.id===id)
+  if(!t)return
+  modal(id+'  /  '+statuses[statusOf(t)],t.title)
+  selected=id
+  const detail=$('#detail')
+  const version=t.history.length
+  const act=(action,extra={})=>command({id,action,version,...extra},()=>{
+    if(!dialog.open||selected!==id)return
+    if(action==='start')openTask(id)
+    else dialog.close()
+  })
+  detail.append(el('small','#engenharia  ·  '+(t.tag||'Produto')+'  ·  '+(t.owner||'Local')))
+  for(const event of t.history){
+    const line=el('div','','history')
+    line.append(el('strong',event.actor),el('span',labels[event.action]))
+    if(event.note)line.append(el('p',event.note))
+    detail.append(line)
+  }
+  const row=el('div','','bar actions')
+  if(t.status==='queued'){
+    const agent=el('select')
+    agent.setAttribute('aria-label','Agente')
+    for(const a of state.agents)agent.add(new Option(a,a))
+    const hint=el('p')
+    const start=button('',()=>act('start',{agent:agent.value}),'primary')
+    agent.onchange=()=>{
+      start.textContent='Iniciar com '+agent.value
+      hint.textContent=agent.value==='Atlas'?'Atlas usa regras locais. Aprovar o plano encerra o cartão.':'O título e o último ajuste serão enviados ao provedor. '+(agent.value==='OpenBot'?'Use apenas um agente isolado, sem acesso a arquivos nem ferramentas sensíveis.':'A chamada pode ter custo.')
+    }
+    agent.onchange()
+    const run=el('div','','bar actions')
+    run.append(agent,start)
+    detail.append(hint,run)
+    row.append(button('Assumir tarefa',()=>act('take')),button('Concluir manualmente',()=>act('complete')))
+  }else if(t.status==='working'){
+    row.append(button('Voltar à fila',()=>act('return')),button('Concluir tarefa',()=>act('complete'),'primary'))
+  }else if(t.status==='running'){
+    detail.append(el('p','Aguardando a resposta de '+(t.agent||'Atlas')+'…'))
+  }else if(t.status==='review'){
+    const note=el('textarea')
+    note.placeholder='Descreva o ajuste que deseja pedir'
+    note.setAttribute('aria-label','Ajustes solicitados')
+    note.maxLength=800
+    detail.append(note)
+    row.append(button('Pedir ajustes',()=>note.value.trim()?act('revise',{text:note.value}):note.focus()),button('Aprovar',()=>act('approve'),'primary'))
+  }
+  detail.append(row)
+  dialog.scrollTop=dialog.scrollHeight
+}
+function create(data){
+  command({action:'create',...data},id=>{
+    if(view!=='chat')go('board')
     openTask(id)
-    $('#messages').scrollTop = $('#messages').scrollHeight
   })
 }
-
-const actions = {
-  start: 'Ricardo solicitou um plano ao Atlas',
-  submit: 'Atlas propôs um plano de trabalho',
-  approve: 'Ricardo aprovou o plano',
-  revise: 'Ricardo pediu ajustes',
-  complete: 'Ricardo concluiu a tarefa',
-}
-
-function openTask(id) {
-  const task = state.tasks.find(t => t.id === id)
-  selected = id
-  $('#tag').textContent = task.id + ' / ' + columns[task.status]
-  $('#title').textContent = task.title
-  const detail = $('#detail')
-  replace(detail, el('small', 'Origem · #engenharia · mensagem ' + task.source))
-  for (const event of task.history) {
-    detail.append(el('p', actions[event.action] + (event.attempt ? ' · ' + event.attempt : '')))
-    if (event.note) detail.append(el('p', event.note, 'bot'))
-  }
-  const buttons = el('div', '', 'bar')
-  function apply(action, text) {
-    command({ id, action, text, version: task.history.length }, () => {
-      if (action !== 'start' && selected === id) dialog.close()
-    })
-  }
-  if (task.status === 'queued') {
-    detail.append(el('p', 'O Atlas monta um plano por regras locais. Aprovar o plano encerra este cartão.'))
-    buttons.append(button('Concluir manualmente', () => apply('complete')),
-      button('Iniciar com Atlas', () => apply('start'), 'primary'))
-  } else if (task.status === 'running') {
-    detail.append(el('p', 'Atlas está preparando o plano…', 'bot'))
-  } else if (task.status === 'review') {
-    const note = el('textarea')
-    note.maxLength = 800
-    note.placeholder = 'Que ajustes você quer pedir?'
-    note.setAttribute('aria-label', 'Ajustes solicitados')
-    note.oninput = () => note.setCustomValidity('')
-    detail.append(note)
-    buttons.append(button('Pedir ajustes', () => {
-      if (!note.value.trim()) {
-        note.setCustomValidity('Descreva os ajustes necessários.')
-        return note.reportValidity()
-      }
-      apply('revise', note.value)
-    }), button('Aprovar', () => apply('approve'), 'primary'))
-  }
-  detail.append(buttons)
-  if (!dialog.open) dialog.showModal()
-  dialog.scrollTop = dialog.scrollHeight
-}
-
-$('#close').onclick = () => dialog.close()
-$('#all').onclick = () => { pendingOnly = false; renderBoard() }
-$('#pending').onclick = () => { pendingOnly = true; renderBoard() }
-$('#new').onclick = () => {
-  selected = null
-  $('#tag').textContent = 'NOVA TAREFA / #engenharia'
-  $('#title').textContent = 'O que precisa ser feito?'
-  const title = el('textarea')
-  title.setAttribute('aria-label', 'Título da tarefa')
-  title.maxLength = 300
-  const bar = el('div', '', 'bar')
-  bar.append(button('Publicar e criar tarefa', () => {
-    if (!title.value.trim()) return title.focus()
-    create({ text: title.value.trim() })
-  }, 'primary'))
-  replace($('#detail'), title, bar)
-  dialog.showModal()
+function newTask(){
+  modal('MARACUJÁ CORE','Nova tarefa')
+  const title=el('textarea')
+  title.placeholder='O que precisa ser feito?'
+  title.maxLength=800
+  title.setAttribute('aria-label','Título da tarefa')
+  const category=el('select')
+  category.setAttribute('aria-label','Categoria')
+  for(const tag of tags)category.add(new Option(tag,tag))
+  category.value=$('#category').value||'Produto'
+  const row=el('div','','bar actions')
+  row.append(category,button('Publicar e criar tarefa',()=>title.value.trim()?create({text:title.value,tag:category.value}):title.focus(),'primary'))
+  $('#detail').append(el('small','A tarefa também será publicada em #engenharia.'),title,row)
   title.focus()
 }
-$('#send').onsubmit = e => {
+$('#new').onclick=newTask
+function renderMessages(scroll=true){
+  const list=$('#messages')
+  const end=list.scrollHeight-list.scrollTop-list.clientHeight<60
+  list.replaceChildren()
+  if(!state.messages.length)list.append(el('p','Escreva a primeira mensagem do canal.'))
+  for(const m of state.messages){
+    const item=el('article')
+    const body=el('div')
+    const action=m.related?button('Abrir '+m.related,()=>openTask(m.related)):button('Criar tarefa',()=>create({source:m.id}))
+    body.append(el('strong',m.author),el('time',clock.format(m.created)),el('p',m.text))
+    if(!m.bot||m.related)body.append(action)
+    item.append(avatar(m.author,m.bot),body)
+    list.append(item)
+  }
+  if(scroll&&end)list.scrollTop=list.scrollHeight
+}
+const input=$('#send textarea')
+$('#send').onsubmit=e=>{
   e.preventDefault()
-  const text = input.value
-  if (!text.trim()) return
-  command({ action: 'message', text }, () => {
-    if (input.value === text) input.value = ''
-    $('#messages').scrollTop = $('#messages').scrollHeight
+  const text=input.value
+  if(text.trim())command({action:'message',text},()=>{
+    if(input.value===text)input.value=''
+    $('#messages').scrollTop=$('#messages').scrollHeight
   })
 }
-input.onkeydown = e => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-    e.preventDefault()
-    $('#send').requestSubmit()
+input.onkeydown=e=>{
+  if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('#send').requestSubmit()}
+}
+function settings(){
+  const root=$('#settings')
+  root.replaceChildren()
+  if(view==='agents'){
+    for(const [name,desc] of Object.entries({Atlas:'Planos por regras e resumo do quadro. Funciona offline.',LLM:'Modelo local ou remoto compatível com Chat Completions.',OpenBot:'Conversas com um agente dedicado pela Team API.',GrokBot:'Planos de trabalho pelo modelo Grok da xAI.'})){
+      const line=el('div','','line')
+      const descBox=el('div')
+      descBox.append(el('strong',name),el('p',desc))
+      line.append(avatar(name,true),descBox,el('small',state.agents.includes(name)?'Configurado':state.admin?'Não configurado':'Somente admin'))
+      root.append(line)
+    }
+    root.append(el('p','Para usar um agente configurado, abra uma tarefa na coluna A fazer.'))
+  }else{
+    root.append(el('p',state.github?'Consulte as solicitações abertas pelo GitHub MCP. Somente leitura.':state.admin?'Defina GITHUB_MCP_TOKEN e GITHUB_REPO no servidor e reinicie para consultar PRs.':'Consulta disponível apenas para administradores.'))
+    if(state.github){
+      const results=el('div')
+      root.append(button('Consultar pull requests',async e=>{
+        const b=e.currentTarget
+        b.disabled=true
+        try{
+          const {repo,items}=await api('github',{})
+          results.replaceChildren(el('h3',repo+' · '+items.length+' PRs'))
+          for(const item of items){
+            const link=el('a','#'+item.number+'  '+item.title,'line')
+            link.href=item.url;link.target='_blank';link.rel='noopener noreferrer'
+            link.append(icon('arrow-up-right'))
+            results.append(link)
+          }
+        }catch(error){showError(error.message)}
+        finally{b.disabled=false}
+      },'primary'),results)
+    }
   }
 }
+function go(next){
+  view=next
+  $('#shell').classList.remove('expanded')
+  for(const b of all('[data-view]'))b.classList.toggle('active',b.dataset.view===view)
+  const heading={board:'Quadro de tarefas',chat:'# engenharia',review:'Revisões pendentes',agents:'Agentes',github:'GitHub'}[view]
+  $('#where').textContent={board:'Projetos',chat:'Canais',review:'Revisões',agents:'Agentes',github:'GitHub'}[view]
+  $('#title').textContent=heading
+  document.title=heading+' · Maracujá'
+  $('#new').hidden=!['board','review','chat'].includes(view)
+  $('#project').hidden=!['board','review'].includes(view)
+  $('#chat').hidden=view!=='chat'
+  $('#settings').hidden=!['github','agents'].includes(view)
+  $('#category').value=$('#search').value=''
+  $('#page').scrollTop=0
+  if(!$('#project').hidden)renderBoard()
+  if(view==='chat'){renderMessages();$('#messages').scrollTop=$('#messages').scrollHeight;input.focus()}
+  if(!$('#settings').hidden)settings()
+}
+for(const b of all('[data-view]'))b.onclick=()=>go(b.dataset.view)
+$('#menu').onclick=()=>$('#shell').classList.toggle('expanded')
+$('main').onclick=e=>{if(!e.target.closest('#menu'))$('#shell').classList.remove('expanded')}
+async function boot(){
+  const session=await api('session')
+  first=session.first
+  if(!session.name)return loginForm()
+  await refresh()
+  $('#shell').hidden=false
+  go('board')
+  events=new EventSource('/api/events')
+  events.onmessage=()=>{
+    $('#connection').textContent='Conectado'
+    $('#connection').classList.add('online')
+    refresh().catch(e=>showError(e.message))
+  }
+  events.onerror=()=>{
+    $('#connection').textContent='Reconectando'
+    $('#connection').classList.remove('online')
+    api('session').then(s=>{if(!s.name)location.reload()}).catch(()=>{})
+  }
+}
+boot().catch(e=>showError(e.message))

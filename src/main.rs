@@ -1,0 +1,172 @@
+mod agents;
+mod auth;
+mod board;
+
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Request, State},
+    http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
+    response::{
+        IntoResponse, Response, Sse,
+        sse::{Event, KeepAlive},
+    },
+    routing::{get, post},
+};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::{
+    env,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::{Semaphore, broadcast};
+use tokio_stream::{StreamExt, wrappers::BroadcastStream};
+
+#[derive(Clone)]
+struct App {
+    db: Arc<Mutex<Connection>>,
+    snapshot: board::Cache,
+    changes: broadcast::Sender<()>,
+    hashes: Arc<Semaphore>,
+    slots: Arc<Semaphore>,
+    agents: Arc<agents::Providers>,
+}
+type Result<T> = std::result::Result<T, Error>;
+#[derive(Debug)]
+struct Error(u16, &'static str);
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        eprintln!("SQLite: {e}");
+        Error(500, "Erro no armazenamento.")
+    }
+}
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        (
+            StatusCode::from_u16(self.0).unwrap(),
+            Json(json!({"error":self.1})),
+        )
+            .into_response()
+    }
+}
+impl App {
+    async fn sql<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut db = db.lock().map_err(|_| Error(500, "Banco indisponível."))?;
+            op(&mut db)
+        })
+        .await
+        .map_err(|_| Error(500, "Operação interrompida."))?
+    }
+    fn notify(&self) {
+        let _ = self.changes.send(());
+    }
+}
+async fn guard(State(port): State<u16>, req: Request, next: Next) -> Response {
+    let h = req.headers();
+    let host = h.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !(host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}"))
+        || h.get("origin")
+            .is_some_and(|v| v.as_bytes() != format!("http://{host}").as_bytes())
+        || h.get("sec-fetch-site").is_some_and(|v| v == "cross-site")
+    {
+        return Error(403, "Origem inválida.").into_response();
+    }
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    headers.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'".parse().unwrap());
+    response
+}
+async fn events(State(app): State<App>, h: HeaderMap) -> Result<Response> {
+    let rx = app.changes.subscribe();
+    app.sql(move |db| auth::user(db, &h)).await?;
+    // Only a refresh hint travels over SSE. Data reads always recheck the session.
+    let stream = tokio_stream::once(())
+        .chain(BroadcastStream::new(rx).map(|_| ()))
+        .map(|_| Ok::<_, std::convert::Infallible>(Event::default().data("refresh")));
+    Ok(Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response())
+}
+#[tokio::main(worker_threads = 2)]
+async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let port = env::var("PORT")
+        .unwrap_or_else(|_| "8713".into())
+        .parse::<u16>()?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let port = listener.local_addr()?.port();
+    let dir =
+        std::path::PathBuf::from(env::var_os("MARACUJA_DATA").unwrap_or_else(|| "data".into()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(&dir)?;
+    let mut db = Connection::open(dir.join("maracuja.sqlite"))?;
+    board::init(&mut db)?;
+    let app = App {
+        db: Arc::new(Mutex::new(db)),
+        snapshot: Default::default(),
+        changes: broadcast::channel(32).0,
+        hashes: Arc::new(Semaphore::new(1)),
+        slots: Arc::new(Semaphore::new(3)),
+        agents: Arc::new(agents::Providers::load()?),
+    };
+    board::recover(&app).await.map_err(|e| e.1)?;
+    let routes = Router::new()
+        .route(
+            "/geist.woff2",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "font/woff2")],
+                    include_bytes!("../web/geist.woff2").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/",
+            get(|| async { axum::response::Html(include_str!("../web/index.html")) }),
+        )
+        .route(
+            "/app.mjs",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/app.mjs"),
+                )
+            }),
+        )
+        .route(
+            "/style.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/style.css"),
+                )
+            }),
+        )
+        .route(
+            "/api/session",
+            get(auth::session).post(auth::enter).delete(auth::logout),
+        )
+        .route("/api/invite", post(auth::invite))
+        .route("/api/events", get(events))
+        .route("/api/state", get(board::state))
+        .route("/api/commands", post(board::command))
+        .route("/api/github", post(agents::github))
+        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(middleware::from_fn_with_state(port, guard))
+        .with_state(app);
+    println!("Maracujá • http://127.0.0.1:{port}");
+    axum::serve(listener, routes).await?;
+    Ok(())
+}
