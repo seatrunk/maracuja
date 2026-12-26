@@ -66,7 +66,7 @@ class Caddy(unittest.TestCase):
                 client = http.client.HTTPSConnection(hostname,https,context=ctx,timeout=5)
                 client.sock = ctx.wrap_socket(raw,server_hostname=hostname)
                 try:
-                    client.request(method,"/api/"+route,json.dumps(body) if body is not None else None,
+                    client.request(method,route if route=="/mcp" else "/api/"+route,json.dumps(body) if body is not None else None,
                                    {"Content-Type":"application/json",**headers})
                     response = client.getresponse()
                     data = response.readline() if route=="events" else response.read()
@@ -98,6 +98,15 @@ class Caddy(unittest.TestCase):
             self.assertIn(b"data:",call(route="events",Cookie=session)[0])
             call("POST","commands",dict(action="message",text="Olá"),Cookie=session,Origin=origin)
             self.assertEqual(json.loads(call(route="state",Cookie=session)[0])["messages"][0]["text"],"Olá")
+            bot=json.loads(call("POST","bots",dict(action="add",handle="editor",platform="OpenBot"),
+                                Cookie=session,Origin=origin)[0])
+            header="Bearer "+bot["token"]
+            rpc=dict(jsonrpc="2.0",id=1,method="tools/list")
+            call("POST","/mcp",rpc,expected=401)
+            call("POST","/mcp",rpc,expected=403,Authorization=header,Origin="https://other.test")
+            call("POST","/mcp",rpc,expected=403,Authorization=header,Cookie=session)
+            tools=json.loads(call("POST","/mcp",rpc,Authorization=header)[0])["result"]["tools"]
+            self.assertIn("maracuja_inbox",[item["name"] for item in tools])
             call("DELETE",Cookie=session,Origin=origin)
             call(route="state",Cookie=session,expected=401)
             self.assertEqual(call(hostname="api.test")[0],b"existing")

@@ -2,7 +2,7 @@ use super::*;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -21,6 +21,7 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS meta(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
         INSERT OR IGNORE INTO meta VALUES(1,0);
     ")?;
+    bots::init(&tx)?;
     let has_author: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='author')",
         [],
@@ -64,10 +65,10 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
 fn revision(db: &Connection) -> rusqlite::Result<i64> {
     db.query_row("SELECT revision FROM meta", [], |r| r.get(0))
 }
-fn bump(db: &Connection) -> rusqlite::Result<usize> {
+pub(crate) fn bump(db: &Connection) -> rusqlite::Result<usize> {
     db.execute("UPDATE meta SET revision=revision+1", [])
 }
-fn post(
+pub(crate) fn post(
     db: &Connection,
     who: &str,
     text: &str,
@@ -81,9 +82,18 @@ fn post(
     Ok(db.last_insert_rowid())
 }
 fn create(db: &Connection, source: i64, tag: &str, user: &str) -> rusqlite::Result<Value> {
+    create_for(db, source, tag, user, false)
+}
+pub(crate) fn create_for(
+    db: &Connection,
+    source: i64,
+    tag: &str,
+    user: &str,
+    bot: bool,
+) -> rusqlite::Result<Value> {
     let title: String = db.query_row(
-        "SELECT text FROM messages WHERE id=? AND bot=0",
-        [source],
+        "SELECT text FROM messages WHERE id=? AND bot=?",
+        params![source, bot],
         |r| r.get(0),
     )?;
     let id: i64 = db.query_row("SELECT coalesce(max(rowid),0)+1 FROM tasks", [], |r| {
@@ -96,20 +106,20 @@ fn create(db: &Connection, source: i64, tag: &str, user: &str) -> rusqlite::Resu
     )?;
     Ok(task)
 }
-fn save(db: &Connection, t: &Value) -> rusqlite::Result<usize> {
+pub(crate) fn save(db: &Connection, t: &Value) -> rusqlite::Result<usize> {
     db.execute(
         "UPDATE tasks SET payload=? WHERE id=?",
         params![t.to_string(), t["id"].as_str()],
     )
 }
-fn load(db: &Connection, id: &str) -> Result<Value> {
+pub(crate) fn load(db: &Connection, id: &str) -> Result<Value> {
     let raw: String = db
         .query_row("SELECT payload FROM tasks WHERE id=?", [id], |r| r.get(0))
         .optional()?
         .ok_or(Error(404, "Tarefa inexistente."))?;
     serde_json::from_str(&raw).map_err(|_| Error(500, "Cartão inconsistente."))
 }
-fn history(t: &mut Value) -> Result<&mut Vec<Value>> {
+pub(crate) fn history(t: &mut Value) -> Result<&mut Vec<Value>> {
     t["history"]
         .as_array_mut()
         .ok_or(Error(500, "Histórico indisponível."))
@@ -130,7 +140,7 @@ fn snapshot(db: &Connection, cache: &Cache) -> Result<Arc<str>> {
         return Ok(shared.clone());
     }
     let mut query = db.prepare_cached(
-        "SELECT m.id,m.text,m.bot,m.created,coalesce(m.related,t.id),m.author
+        "SELECT m.id,m.text,m.bot,m.created,coalesce(m.related,t.id),m.author,(SELECT parent FROM bot_replies WHERE message=m.id)
          FROM messages m LEFT JOIN tasks t ON t.source=m.id
          ORDER BY m.id DESC LIMIT 100",
     )?;
@@ -142,7 +152,7 @@ fn snapshot(db: &Connection, cache: &Cache) -> Result<Arc<str>> {
                 "bot":r.get::<_,bool>(2)?,
                 "created":r.get::<_,i64>(3)?,
                 "related":r.get::<_,Option<String>>(4)?,
-                "author":r.get::<_,String>(5)?
+                "author":r.get::<_,String>(5)?,"replyTo":r.get::<_,Option<i64>>(6)?
             }))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -168,7 +178,7 @@ pub async fn state(State(app): State<App>, h: HeaderMap) -> Result<Response> {
         let members: i64 = db.query_row("SELECT count(*) FROM users", [], |r| r.get(0))?;
         let shared = snapshot(db, &cache)?;
         let private = json!({
-            "members":members,"agents":providers.available(u.admin),
+            "bots":bots::roster(db,u.admin)?,"members":members,"agents":providers.available(u.admin),
             "transports":u.admin.then(||json!({"OpenBot":providers.transport("OpenBot"),"GrokBot":providers.transport("GrokBot")})),
             "github":u.admin && providers.github_ready(),"name":u.name,"admin":u.admin
         })
@@ -190,7 +200,7 @@ pub struct Command {
     agent: Option<String>,
     tag: Option<String>,
 }
-fn checked(text: &str) -> Result<&str> {
+pub(crate) fn checked(text: &str) -> Result<&str> {
     let s = text.trim();
     if s.is_empty() || s.chars().count() > 800 {
         Err(Error(400, "Escreva entre 1 e 800 caracteres."))
@@ -208,7 +218,8 @@ fn run(
     match c.action.as_str() {
         "message" => {
             let content = checked(text)?;
-            post(tx, &u.name, content, false, None)?;
+            let mid = post(tx, &u.name, content, false, None)?;
+            bots::address(tx, mid, content, None, u.admin)?;
             if content.eq_ignore_ascii_case("@atlas resumo") {
                 let mut lines = vec![];
                 for (status, label) in [
@@ -264,6 +275,12 @@ fn run(
             let mut note = "";
             let mut attempt = t["attempt"].as_u64().unwrap_or(0);
             let status = match (t["status"].as_str(), c.action.as_str()) {
+                (Some("queued"), "delegate") if u.admin => {
+                    let target = c.agent.as_deref().ok_or(Error(400, "Escolha um bot."))?;
+                    bots::assign(tx, &mut t, &u.name, target, true)?;
+                    note = target;
+                    "working"
+                }
                 (Some("queued"), "start") => {
                     let agent = c.agent.as_deref().unwrap_or("Atlas");
                     if !p.available(u.admin).contains(&agent) {
@@ -278,7 +295,11 @@ fn run(
                     t["agent"] = Value::Null;
                     "working"
                 }
-                (Some("working"), "return") => "queued",
+                (Some("working"), "return") => {
+                    t["agent"] = Value::Null;
+                    t["owner"] = json!(u.name);
+                    "queued"
+                }
                 (Some("working"), "complete")
                 | (Some("queued"), "complete")
                 | (Some("review"), "approve") => "done",

@@ -114,6 +114,38 @@ def health(host):
     raise RuntimeError("O serviço não confirmou a conta existente.")
 
 
+def alerts(lines):
+    stored = next((s.split("=",1)[1].strip().strip("'") for s in lines if s.startswith("MARACUJA_WAKES=")), "{}")
+    routes = json.loads(stored)
+    print("Avisos opcionais para menções do administrador. Use o mesmo identificador da tela Agentes.")
+    handle = input("Identificador do bot: ").strip().lower().lstrip("@")
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{1,23}",handle):
+        raise SystemExit("Identificador inválido.")
+    choice = choose("Plataforma",["OpenBot · chat principal", "Grok Bot · rotina por webhook", "Desativar aviso"])
+    if choice==2:
+        routes.pop(handle,None)
+    else:
+        url=getpass.getpass("URL MCP do OpenBot: " if choice==0 else "URL do webhook da rotina do Grok Bot: ").strip()
+        parsed=urllib.parse.urlsplit(url)
+        if not (parsed.hostname and (parsed.scheme=="https" or
+            (parsed.scheme=="http" and parsed.hostname in ("127.0.0.1","localhost","::1")))
+            and not parsed.username and not parsed.password and not parsed.fragment and
+            all(32<ord(c)<127 and c not in "'\"\\ " for c in url)):
+            raise SystemExit("URL inválida. Use HTTPS ou HTTP local.")
+        print("Destino da chave:",parsed.hostname)
+        route=dict(url=url,key=secret("Chave MCP com acesso Chats" if choice==0 else "Chave do webhook da rotina"))
+        if choice==0:
+            agent=input("ID exato do agente existente, incluindo agent-: ").strip()
+            if not re.fullmatch(r"agent-[a-zA-Z0-9_-]{1,100}",agent):
+                raise SystemExit("ID inválido.")
+            route["agent"]=agent
+        routes[handle]=route
+    encoded=json.dumps(routes,separators=(",",":"))
+    if "'" in encoded:
+        raise SystemExit("Caractere incompatível com o arquivo de ambiente.")
+    return {"MARACUJA_WAKES":"'"+encoded+"'"}
+
+
 def upgrade():
     if not BIN.is_file() or not CONFIG.is_file() or not (DATA/"maracuja.sqlite").is_file():
         raise SystemExit("Esperada uma instalação existente pelo instalador da VPS.")
@@ -126,7 +158,16 @@ def upgrade():
     if not host:
         raise SystemExit("Confira a origem HTTPS em server.env.")
     health(host)
-    values = setup()
+    if sys.argv[1:]==["--alerts"]:
+        if BIN.read_bytes()!=(ROOT/"maracuja").read_bytes():
+            raise SystemExit("Atualize primeiro ou utilize o pacote da versão instalada.")
+        values=alerts(lines)
+    elif sys.argv[1:]==["--planners"]:
+        values=setup()
+    elif not sys.argv[1:]:
+        values={}
+    else:
+        raise SystemExit("Opções aceitas: --alerts ou --planners.")
     after = "".join(s for s in lines if s.split("=",1)[0].strip() not in values).rstrip("\n")+"\n"
     after += "".join(f"{k}={v}\n" for k,v in values.items())
     if CONFIG.read_bytes()!=before:
@@ -150,7 +191,7 @@ def upgrade():
         service("restart")
         health(host)
         raise
-    print("Conta existente confirmada. Recarregue o site e abra Agentes → Testar conexão.")
+    print("Conta existente confirmada. Recarregue o site e abra Agentes → Bots da equipe.")
 
 
 if __name__=="__main__":

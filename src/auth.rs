@@ -4,12 +4,12 @@ use rand::{RngCore, rngs::OsRng};
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
-fn random() -> String {
+pub(crate) fn random() -> String {
     let mut bytes = [0; 32];
     OsRng.fill_bytes(&mut bytes);
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn digest(s: &str) -> Vec<u8> {
+pub(crate) fn digest(s: &str) -> Vec<u8> {
     Sha256::digest(s.as_bytes()).to_vec()
 }
 fn cookie(h: &HeaderMap) -> Vec<u8> {
@@ -116,6 +116,7 @@ pub async fn enter(State(app): State<App>, Json(data): Json<Login>) -> Result<Re
         let tx=db.transaction()?;
         tx.execute("DELETE FROM sessions WHERE expires<=unixepoch()",[])?;
         if new {
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM bots WHERE handle=lower(?))",[&name],|r|r.get::<_,bool>(0))?{return Err(Error(409,"Nome reservado por um bot."))}
             let admin=first && empty(&tx)?;
             if !admin && tx.execute("DELETE FROM invites WHERE token=? AND expires>unixepoch()",
                 [digest(data.invite.as_deref().unwrap_or(""))])?!=1 {return Err(Error(401,"Login, senha ou convite inválido."))}

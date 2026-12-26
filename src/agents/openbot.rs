@@ -197,3 +197,31 @@ impl Session {
             .collect())
     }
 }
+
+pub(super) async fn notify_chat(
+    client: &Client,
+    url: &str,
+    key: &str,
+    agent: &str,
+    text: &str,
+    request_id: &str,
+) -> Reply<()> {
+    let ob = OpenBot {
+        url: url.to_owned(),
+        key: key.to_owned(),
+        agent: agent.to_owned(),
+        grok: String::new(),
+    };
+    let result = ob
+        .connect(client)
+        .await?
+        .tool(
+            "send_chat_message",
+            json!({"agentId":agent,"text":text,"requestId":request_id}),
+        )
+        .await?;
+    if result["messageId"].is_null() {
+        return Err(FORMAT);
+    }
+    Ok(())
+}

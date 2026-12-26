@@ -1,6 +1,7 @@
 mod agents;
 mod auth;
 mod board;
+mod bots;
 mod site;
 
 use axum::{
@@ -125,7 +126,10 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         agents: Arc::new(agents::Providers::load()?),
     };
     board::recover(&app).await.map_err(|e| e.1)?;
+    bots::start(&app);
     let routes = Router::new()
+        .route("/mcp", post(bots::mcp))
+        .route("/api/bots", post(bots::manage))
         .route(
             "/geist.woff2",
             get(|| async {

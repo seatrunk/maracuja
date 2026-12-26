@@ -1,5 +1,7 @@
 # Integrações
 
+**Bots existentes do OpenBot e do Grok Bot** — [conecte os agentes à equipe](bots.md). As seções abaixo tratam das integrações independentes de planejamento e GitHub.
+
 Defina as variáveis no ambiente do processo e reinicie. O servidor não lê arquivos .env automaticamente. Evite colocar tokens em comandos que fiquem no histórico do terminal. As chaves ficam no servidor. Não cole segredos no canal. Para URLs configuráveis, use HTTPS ou HTTP em localhost. O cliente não segue redirecionamentos.
 
 ## Modelos de linguagem
@@ -14,9 +16,9 @@ export LLM_MODEL=qwen
 
 Se o provedor exige autenticação, defina também `LLM_KEY`. Nenhum modelo é incluído no executável. A interface mostra a opção **LLM** em tarefas a fazer. O servidor envia o título e a última solicitação de ajuste com uma instrução de planejamento. A resposta fica no histórico compartilhado do cartão, limitada a 12 mil caracteres.
 
-## OpenBot do openbot.run e GrokBot
+## Assistentes de planejamento por cartão
 
-O Maracujá 0.2.2 pode delegar um cartão a dois agentes pelo mesmo servidor MCP do [OpenBot](https://openbot.run/). O botão **OpenBot** usa o primeiro agente escolhido. **GrokBot** pode apontar para outro agente desse servidor ou consultar a API da xAI diretamente. A conexão vale para as tarefas do quadro. A resposta vai para revisão e fica visível à equipe. O chat geral não é sincronizado.
+O adaptador anterior pode delegar um cartão a dois agentes pelo mesmo servidor MCP do [OpenBot](https://openbot.run/). O botão **OpenBot** usa o primeiro agente escolhido. **GrokBot** pode apontar para outro agente desse servidor ou consultar a API da xAI diretamente. A conexão vale para as tarefas do quadro. A resposta vai para revisão e fica visível à equipe. O chat geral não é sincronizado.
 
 ### Preparar o OpenBot
 
@@ -26,19 +28,19 @@ O Maracujá 0.2.2 pode delegar um cartão a dois agentes pelo mesmo servidor MCP
 4. Para duas VPS, em **Where the app runs**, escolha **On another computer or in the cloud**. Deixe o redirecionamento OAuth vazio. Crie e copie a URL HTTPS completa e a chave exibida uma vez. A opção pública exige uma conta conectada ao servidor ou uma origem HTTPS própria. Na mesma VPS, se os processos compartilham a rede do host, pode usar a opção local e a URL de loopback informada pelo OpenBot.
 5. O endereço público gerenciado passa pelo OpenBot Signal, que pode ler pedidos, chaves e respostas em trânsito. Para evitar esse intermediário, use uma origem HTTPS própria conforme o [guia remoto](https://github.com/openbot-hub/openbot/blob/main/docs/openbot-mcp-remote.md). Não exponha a Team API. Para revogar a conexão, use **MCP access**.
 
-### Atualizar a instalação da VPS
+### Configurar os assistentes opcionais
 
-Use o pacote 0.2.2 na máquina do Maracujá. Para uma instalação 0.2.1 com administrador criado, aguarde a conclusão de tarefas em curso e rode na pasta extraída em um terminal privado:
+Para conectar bots com memória própria, siga [Bots da equipe](bots.md). Para gerar planos independentes em cartões, use o comando abaixo na pasta da versão instalada.
 
 ```sh
-sudo python3 -I deploy/upgrade.py
+sudo python3 -I deploy/upgrade.py --planners
 ```
 
 - A opção **1** pede a URL e a chave MCP sem eco no terminal. Verifique o domínio antes de fornecer a chave. O assistente lista os agentes permitidos. Escolha o destino de OpenBot e depois o agente Grok. Enter na segunda escolha mantém a rota de GrokBot como está.
 - A opção **2** configura GrokBot diretamente pela xAI, consulta o catálogo e pede um modelo de texto. A conexão de OpenBot é mantida.
 - A opção **3** atualiza o binário preservando as conexões. Para mudar as conexões depois, rode novamente o assistente do pacote em uso.
 
-O assistente verifica o pacote, a sessão e a descoberta dos agentes ou modelos antes de parar o serviço. Ele salva o executável, o ambiente e a pasta de dados em um diretório privado em `/etc/maracuja/backup-*`. Faz uma breve parada apenas do Maracujá, sem alterar Caddy ou DNS. Se o serviço não confirmar a conta existente, tenta restaurar o binário e ambiente anteriores. A versão 0.2.2 não altera o esquema do banco. Proteja os backups, que contêm segredos, e remova cópias antigas depois de verificar o funcionamento. Em uma instalação nova use primeiro o [guia da VPS](vps.md) e crie o administrador.
+O assistente verifica o pacote, a sessão e a descoberta dos agentes ou modelos antes de parar o serviço. Ele salva o executável, o ambiente e a pasta de dados em um diretório privado em `/etc/maracuja/backup-*`. Faz uma breve parada apenas do Maracujá, sem alterar Caddy ou DNS. Se o serviço não confirmar a conta existente, tenta restaurar o binário e ambiente anteriores. A versão 0.3.0 adiciona as tabelas dos bots. Proteja os backups, que contêm segredos, e remova cópias antigas depois de verificar o funcionamento. Em uma instalação nova use primeiro o [guia da VPS](vps.md) e crie o administrador.
 
 Recarregue a tela e abra **Agentes → Testar conexão**. Somente o administrador pode testar e iniciar tarefas externas. O teste consulta o catálogo e confirma a presença do agente ou modelo. Não mede saldo nem executa inferência. Para o teste completo, crie um cartão de exemplo sem informação privada, selecione o agente e inicie uma tentativa. Essa chamada pode ter custo.
 

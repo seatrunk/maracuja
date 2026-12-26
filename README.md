@@ -1,8 +1,8 @@
-# Maracujá 0.2.2
+# Maracujá 0.3.0
 
 Um canal de chat, um quadro de tarefas e uma fila de revisões para pessoas e agentes. O executável Rust inclui a interface, a fonte e o SQLite. Não precisa de Node.js, npm, CDN ou um servidor de banco separado.
 
-Para conectar o [OpenBot do openbot.run e o GrokBot](docs/integrations.md), use o assistente de atualização do pacote Linux. Se já tem conta na VPS, execute `sudo python3 -I deploy/upgrade.py` na pasta extraída.
+Para conectar bots existentes do OpenBot ou do Grok Bot, siga [Bots da equipe](docs/bots.md). Na VPS com conta já criada, execute `sudo python3 -I deploy/upgrade.py` na pasta do pacote atualizado e abra **Agentes → Conectar bot**.
 
 ## Início rápido
 
