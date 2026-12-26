@@ -33,6 +33,18 @@ function button(title,action,cls='') {
   b.onclick=action
   return b
 }
+// Stable @handles are stored in messages and tasks. Resolve labels only for display.
+let botNames=new Map(), namesVersion=0
+function memberLabel(id){
+  const label=botNames.get(id)
+  return label?label+' · '+id:id
+}
+function fold(value){
+  return value.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase()
+}
+function suggestedHandle(value){
+  return fold(value).replace(/^[^a-z]+/,'').replace(/[^a-z0-9_]+/g,'-').slice(0,24).replace(/-+$/,'')
+}
 function avatar(name,bot=false){
   const node=el('span',bot?'':name.slice(0,2).toUpperCase(),'avatar'+(bot?' robot':''))
   if(bot)node.append(icon('sparkles'))
@@ -113,6 +125,10 @@ async function refresh(){
   if(state && state.revision===data.revision && state.members===data.members &&
       state.github===data.github && JSON.stringify(state.transports)===JSON.stringify(data.transports) && state.agents.join()===data.agents.join())return
   const old=state?.tasks.find(t=>t.id===selected)
+  if(data.bots.length!==botNames.size||data.bots.some(b=>botNames.get('@'+b.handle)!==b.displayName)){
+    botNames=new Map(data.bots.map(b=>['@'+b.handle,b.displayName]))
+    namesVersion++
+  }
   state=data
   $('#who').textContent=state.name
   $('#role').textContent=state.admin?'Administrador':'Membro'
@@ -121,7 +137,9 @@ async function refresh(){
   $('#count').textContent=state.tasks.filter(t=>t.status==='review').length
   $('#team').replaceChildren(...state.bots.map(bot=>{
     const row=button('',()=>mention(bot.handle),'teamLine')
-    row.append(avatar(bot.handle,true),el('span','@'+bot.handle))
+    const identity=el('span',bot.displayName||'@'+bot.handle,'teamIdentity')
+    if(bot.displayName)identity.append(el('small','@'+bot.handle))
+    row.append(avatar(bot.handle,true),identity)
     if(bot.pending)row.append(el('small',bot.pending,'inboxCount'))
     row.title='Mencionar @'+bot.handle
     return row
@@ -176,7 +194,7 @@ function renderBoard(){
       }
       const foot=el('div','','bar foot')
       const who=t.agent||t.owner||'Local'
-      foot.append(avatar(who,!!t.agent),el('span',who),el('span','','grow'))
+      foot.append(avatar(who,!!t.agent),el('span',memberLabel(who)),el('span','','grow'))
       if(t.history.length)foot.append(icon('clock-3'),el('span',t.history.length))
       if(t.status==='running')foot.append(el('span','Gerando…','pulse'))
       card.append(el('b',t.title),foot)
@@ -211,10 +229,10 @@ function openTask(id){
     if(action==='start')openTask(id)
     else dialog.close()
   })
-  detail.append(el('small','#engenharia  ·  '+(t.tag||'Produto')+'  ·  '+(t.owner||'Local')))
+  detail.append(el('small','#engenharia  ·  '+(t.tag||'Produto')+'  ·  '+memberLabel(t.owner||'Local')))
   for(const event of t.history){
     const line=el('div','','history')
-    line.append(el('strong',event.actor),el('span',labels[event.action]))
+    line.append(el('strong',memberLabel(event.actor)),el('span',labels[event.action]))
     if(event.note)line.append(el('p',event.note))
     detail.append(line)
   }
@@ -223,7 +241,7 @@ function openTask(id){
     const agent=el('select')
     agent.setAttribute('aria-label','Agente')
     for(const a of state.agents)agent.add(new Option(a==='GrokBot'?'Grok · plano':a,a))
-    if(state.admin)for(const bot of state.bots.filter(b=>b.board))agent.add(new Option('@'+bot.handle,'@'+bot.handle))
+    if(state.admin)for(const bot of state.bots.filter(b=>b.board))agent.add(new Option(memberLabel('@'+bot.handle),'@'+bot.handle))
     const hint=el('p')
     const start=button('',()=>act(agent.value.startsWith('@')?'delegate':'start',{agent:agent.value}),'primary')
     agent.onchange=()=>{
@@ -308,7 +326,9 @@ function messageLine(m,compact=false){
   const author=el('div','','byline')
   const time=el('time',clock.format(m.created))
   time.title=new Date(m.created).toLocaleString('pt-BR')
-  author.append(el('strong',m.author))
+  const displayName=botNames.get(m.author)
+  author.append(el('strong',displayName||m.author))
+  if(displayName)author.append(el('small',m.author,'botHandle'))
   if(m.bot)author.append(el('small','BOT','botLabel'))
   author.append(time)
   body.append(author)
@@ -316,7 +336,7 @@ function messageLine(m,compact=false){
     const parent=state.messages.find(msg=>msg.id===m.replyTo)
     const quote=button('',()=>showContext(m.id),'replyRef')
     quote.title='Ver conversa'
-    quote.append(icon('reply'),el('span',parent?parent.author+' · '+parent.text:'Ver mensagem anterior'))
+    quote.append(icon('reply'),el('span',parent?memberLabel(parent.author)+' · '+parent.text:'Ver mensagem anterior'))
     body.append(quote)
   }
   body.append(chatText(m))
@@ -359,6 +379,7 @@ function renderMessages(scroll=true){
   const end=list.scrollHeight-list.scrollTop-list.clientHeight<60
   const nodes=[]
   channelInfo()
+  if(replying)$('#replyAuthor').textContent='Respondendo a '+memberLabel(replying.author)
   if(!state.messages.length){
     const intro=el('div','','chatIntro')
     const art=svg('svg',{viewBox:'0 0 40 40','aria-hidden':'true'})
@@ -376,7 +397,7 @@ function renderMessages(scroll=true){
     }
     const key='message-'+m.id
     const prior=document.getElementById(key)
-    const stamp=JSON.stringify([m.related,m.receipts,m.replyTo&&m.replyTo>=state.messages[0].id,state.bots.length])
+    const stamp=JSON.stringify([m.related,m.receipts,m.replyTo&&m.replyTo>=state.messages[0].id,namesVersion])
     const row=prior?.dataset.stamp===stamp?prior:messageLine(m)
     row.id=key
     row.dataset.stamp=stamp
@@ -399,7 +420,7 @@ function startReply(m){
   clearReply()
   replying=m
   $('#replying').hidden=false
-  $('#replyAuthor').textContent='Respondendo a '+m.author
+  $('#replyAuthor').textContent='Respondendo a '+memberLabel(m.author)
   $('#replyText').textContent=m.text
   if(m.bot&&state.bots.some(b=>'@'+b.handle===m.author)&&!input.value.startsWith(m.author+' ')){
     const prefix=m.author+' '
@@ -441,9 +462,11 @@ function selectOption(index){
 }
 function suggest(){
   const end=input.selectionStart
-  const match=input.value.slice(0,end).match(/(?<![\p{L}\p{N}_@.\-])@([a-z0-9_-]*)$/iu)
+  const match=input.value.slice(0,end).match(/(?<![\p{L}\p{N}_@.\-])@([\p{L}\p{M}\p{N}_-]*)$/u)
   if(!match||end!==input.selectionEnd||/[\p{L}\p{N}_-]/u.test(input.value[end]||''))return hidePicker()
-  const bots=[...state.bots,{handle:'atlas',platform:'Resumo do quadro'}].filter(b=>b.handle.startsWith(match[1].toLowerCase()))
+  const term=fold(match[1])
+  const bots=[...state.bots,{handle:'atlas',platform:'Resumo do quadro'}].filter(b=>
+    b.handle.startsWith(term)||fold(b.displayName||'').split(' ').some(word=>word.startsWith(term)))
   if(!bots.length)return hidePicker()
   picker.replaceChildren(...bots.map((b,i)=>{
     const row=button('',()=>{
@@ -456,7 +479,7 @@ function suggest(){
     row.id='option-'+i
     row.setAttribute('role','option')
     row.onmousedown=e=>e.preventDefault()
-    row.append(avatar(b.handle,true),el('strong','@'+b.handle),el('small',b.platform))
+    row.append(avatar(b.handle,true),el('strong',b.displayName||'@'+b.handle),el('small',b.displayName?'@'+b.handle:b.platform))
     return row
   }))
   picker.hidden=false
@@ -553,10 +576,28 @@ async function changeBot(body,b){
   }catch(e){showError(e.message)}
   finally{b.disabled=false}
 }
+function displayField(value=''){
+  const label=el('label','Nome de exibição','botNameField')
+  const field=el('input')
+  field.placeholder='Ex. Ultra PM'
+  field.autocomplete='off'
+  field.value=value||''
+  field.maxLength=64
+  label.append(field)
+  return {label,field}
+}
 function addBot(){
   modal('EQUIPE','Conectar um bot existente')
+  const {label,field}=displayField()
+  const mentionLabel=el('label','Identificador do bot','botNameField')
   const handle=el('input')
-  handle.placeholder='ex. arquiteto'
+  handle.placeholder='ultra-pm'
+  const line=el('span','','mentionField')
+  line.append(el('span','@'),handle)
+  mentionLabel.append(line)
+  let custom=false
+  field.oninput=()=>{if(!custom)handle.value=suggestedHandle(field.value)}
+  handle.oninput=()=>{custom=!!handle.value}
   handle.maxLength=24
   handle.autocomplete='off'
   handle.setAttribute('aria-label','Identificador do bot')
@@ -567,14 +608,21 @@ function addBot(){
   const board=el('input')
   board.type='checkbox'
   scope.append(board,el('span','Permitir leitura, criação, delegação e entrega de tarefas'))
-  const submit=button('Gerar chave',()=>changeBot({action:'add',handle:handle.value,board:board.checked,platform:platform.value},submit),'primary')
-  $('#detail').append(el('p','Escolha o nome para as @menções e a plataforma onde o bot já trabalha.'),handle,platform,
+  const submit=button('Gerar chave',()=>changeBot({action:'add',displayName:field.value,handle:handle.value,board:board.checked,platform:platform.value},submit),'primary')
+  $('#detail').append(label,mentionLabel,
+    el('p','O nome aceita espaços e acentos. O identificador é fixo e serve para as @menções. Ele pode ser diferente do nome na plataforma.','botHint'),platform,
     el('p','O bot poderá ler o histórico de #engenharia e publicar mensagens para toda a equipe. A memória privada fica na origem.'),scope,submit)
-  handle.focus()
+  field.focus()
 }
 function editBot(bot){
   const handle=bot.handle
   modal(bot.platform,'@'+handle)
+  const {label,field}=displayField(bot.displayName)
+  const save=button('Salvar nome',()=>changeBot({action:'rename',handle,displayName:field.value},save),'primary')
+  field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();save.click()}}
+  const edit=el('div','','editName')
+  edit.append(label,save)
+  $('#detail').append(edit,el('p','O identificador @'+handle+' e a chave permanecem iguais. Deixe o nome em branco para exibir só o identificador.','botHint'))
   const buttons=el('div','','bar actions')
   for(const [action,name] of [['rotate','Trocar chave'],['revoke','Revogar acesso']]){
     const b=button(name,()=>{
@@ -598,7 +646,9 @@ function botRoster(root){
   for(const bot of state.bots){
     const row=el('div','','botRow bar')
     const box=el('div','','grow')
-    box.append(el('strong','@'+bot.handle),el('p',bot.platform+' · '+(bot.board?'Canal e quadro':'Canal')))
+    const title=el('strong',bot.displayName||'@'+bot.handle)
+    if(bot.displayName)title.append(el('small','@'+bot.handle,'botHandle'))
+    box.append(title,el('p',bot.platform+' · '+(bot.board?'Canal e quadro':'Canal')))
     if(state.admin)box.append(el('small',bot.seen?(bot.identityChecked?'Identidade consultada':'Contato MCP')+' · '+new Date(bot.seen).toLocaleString('pt-BR'):'Aguardando conexão',bot.identityChecked?'verified':''))
     if(bot.pending)box.append(el('small',bot.pending+(bot.pending===1?' pendente':' pendentes'),'inboxCount'))
     const chat=button('Mencionar',()=>mention(bot.handle))

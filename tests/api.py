@@ -345,6 +345,44 @@ class Workspace(unittest.TestCase):
         self.assertIsNone(self.req()["bots"][0]["seen"])
         self.assertIsNone(self.req()["bots"][0]["identityChecked"])
 
+    def test_bot_display_names(self):
+        # Older installs have a bot, messages and an active key before names exist.
+        key=self.register("ultra-pm")
+        self.tool(key,"members")
+        self.tool(key,"send",text="Antes da mudança",requestId="before")
+        self.command("message",text="@ultra-pm conferir")
+        self.stop(self.app)
+        with sqlite3.connect(self.db) as db:
+            db.execute("DROP TABLE bot_display_names")
+        self.start()
+        prior=self.req()
+        self.assertIsNone(prior["bots"][0]["displayName"])
+        rename=dict(action="rename",handle="ultra-pm",displayName="  Ultra   PM  ")
+        self.assertEqual(self.req("bots",rename),dict(renamed=True,handle="ultra-pm"))
+        self.stop(self.app)
+        self.start()
+        current=self.req()
+        self.assertEqual(current["messages"],prior["messages"])
+        self.assertEqual(current["bots"][0],dict(prior["bots"][0],displayName="Ultra PM"))
+        info=self.tool(key,"members")
+        self.assertEqual(info["you"],"ultra-pm")
+        self.assertEqual(info["bots"][0]["displayName"],"Ultra PM")
+        mention,=self.tool(key,"inbox")["messages"]
+        self.tool(key,"send",text="Depois",replyTo=mention["id"],requestId="after")
+        self.assertEqual(self.req()["messages"][-1]["author"],"@ultra-pm")
+        self.assertFalse(self.tool(key,"inbox")["messages"])
+        for invalid in ["x"*65,"@alguem","a\nb","b\u202ec"]:
+            self.req("bots",dict(rename,displayName=invalid),400)
+        self.req("bots",dict(rename,handle="outro"),404)
+        self.req("bots",dict(action="rename",handle="ultra-pm"),400)
+        self.req("bots",dict(action="add",handle="teste",displayName="@admin",platform="OpenBot"),400)
+        self.req("bots",dict(action="add",handle="teste",displayName="Gestão de Produto",platform="OpenBot"))
+        self.assertEqual(self.req()["bots"][0]["displayName"],"Gestão de Produto")
+        self.req("bots",dict(rename,displayName=""))
+        self.assertIsNone(self.req()["bots"][1]["displayName"])
+        self.login("member",self.req("invite",{})["code"])
+        self.req("bots",rename,403)
+
     def test_conversation_and_receipts(self):
         a=self.register("editor",False)
         b=self.register("pesquisa",False,"Grok Bot")
