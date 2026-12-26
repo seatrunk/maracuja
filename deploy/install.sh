@@ -6,7 +6,8 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 [[ $EUID == 0 ]] || fail 'Use sudo bash deploy/install.sh'
 root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$root"
-domain=${1:-maracuja.margalho.dev}
+read -r default_domain _ < deploy/Caddyfile.maracuja
+domain=${1:-$default_domain}
 [[ $domain =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || fail 'Domínio inválido.'
 for tool in caddy systemctl openssl curl cmp flock systemd-analyze; do
     command -v "$tool" >/dev/null || fail "Comando ausente: $tool"
@@ -67,7 +68,7 @@ trap finish EXIT
 cp -p "$cfg" "$original"
 cp -p "$cfg" "$candidate"
 printf '\n' >>"$candidate"
-sed "s/^maracuja\.margalho\.dev /$domain /" deploy/Caddyfile.maracuja >>"$candidate"
+sed "1s/^[^[:space:]]*/$domain/" deploy/Caddyfile.maracuja >>"$candidate"
 caddy validate --config "$candidate" --adapter caddyfile
 
 install -d -m 0700 "$etc"
