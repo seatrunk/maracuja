@@ -34,10 +34,11 @@ fn empty(db: &Connection) -> rusqlite::Result<bool> {
     db.query_row("SELECT NOT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0))
 }
 pub async fn session(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+    let protected = app.site.public.is_some();
     app.sql(move|db|{
         let first=empty(db)?;
         let me=user(db,&h).ok();
-        Ok(Json(json!({"first":first,"name":me.as_ref().map(|u|&u.name),"admin":me.is_some_and(|u|u.admin)})))
+        Ok(Json(json!({"first":first,"setup":first && protected,"name":me.as_ref().map(|u|&u.name),"admin":me.is_some_and(|u|u.admin)})))
     }).await
 }
 
@@ -48,6 +49,7 @@ pub struct Login {
     invite: Option<String>,
 }
 pub async fn enter(State(app): State<App>, Json(data): Json<Login>) -> Result<Response> {
+    app.site.check_login_rate()?;
     let name = data.name.trim().to_owned();
     if !(2..=32).contains(&name.len())
         || !name
@@ -79,6 +81,15 @@ pub async fn enter(State(app): State<App>, Json(data): Json<Login>) -> Result<Re
             ))
         })
         .await?;
+    if first
+        && let Some(code) = &app.site.setup
+        && data.invite.as_deref() != Some(code.as_str())
+    {
+        return Err(Error(
+            401,
+            "O código de ativação da VPS é obrigatório ou inválido.",
+        ));
+    }
     let new = stored.is_none();
     let hash = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -114,14 +125,7 @@ pub async fn enter(State(app): State<App>, Json(data): Json<Login>) -> Result<Re
         tx.commit()?;
         Ok(())
     }).await?;
-    Ok((
-        [(
-            header::SET_COOKIE,
-            format!("maracuja={key}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800"),
-        )],
-        "",
-    )
-        .into_response())
+    Ok(([(header::SET_COOKIE, app.site.cookie(&key, 604800))], "").into_response())
 }
 pub async fn logout(State(app): State<App>, h: HeaderMap) -> Result<Response> {
     app.sql(move |db| {
@@ -130,14 +134,7 @@ pub async fn logout(State(app): State<App>, h: HeaderMap) -> Result<Response> {
     })
     .await?;
     app.notify();
-    Ok((
-        [(
-            header::SET_COOKIE,
-            "maracuja=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
-        )],
-        "",
-    )
-        .into_response())
+    Ok(([(header::SET_COOKIE, app.site.cookie("", 0))], "").into_response())
 }
 pub async fn invite(
     State(app): State<App>,
