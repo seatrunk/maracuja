@@ -1,3 +1,4 @@
+mod openbot;
 use super::*;
 use futures_util::StreamExt;
 use rand::random;
@@ -42,6 +43,7 @@ pub struct Providers {
     client: Client,
     llm: Model,
     grok: Model,
+    remote: openbot::OpenBot,
     openbot: String,
     ob_key: String,
     ob_id: String,
@@ -115,6 +117,7 @@ impl Providers {
                 key: env_value("XAI_API_KEY"),
                 name: env_value("GROK_MODEL"),
             },
+            remote: openbot::OpenBot::load()?,
             openbot: endpoint("OPENBOT_URL", "")?,
             ob_key: env_value("OPENBOT_TOKEN"),
             ob_id: env_value("OPENBOT_AGENT_ID"),
@@ -129,15 +132,83 @@ impl Providers {
             if !self.llm.url.is_empty() && !self.llm.name.is_empty() {
                 v.push("LLM")
             }
-            if !self.grok.key.is_empty() && !self.grok.name.is_empty() && !self.grok.url.is_empty()
-            {
+            if self.enabled("GrokBot") {
                 v.push("GrokBot")
             }
-            if !self.openbot.is_empty() && !self.ob_key.is_empty() && valid_id(&self.ob_id) {
+            if self.enabled("OpenBot") {
                 v.push("OpenBot")
             }
         }
         v
+    }
+    fn enabled(&self, name: &str) -> bool {
+        if self.remote.selected(name) {
+            return self.remote.ready(name);
+        }
+        match name {
+            "GrokBot" => {
+                !self.grok.key.is_empty() && !self.grok.name.is_empty() && !self.grok.url.is_empty()
+            }
+            "OpenBot" => {
+                !self.openbot.is_empty() && !self.ob_key.is_empty() && valid_id(&self.ob_id)
+            }
+            _ => false,
+        }
+    }
+    pub fn transport(&self, name: &str) -> &'static str {
+        if self.remote.selected(name) {
+            "MCP"
+        } else if name == "GrokBot" {
+            "xAI"
+        } else if self.enabled(name) {
+            "Team API"
+        } else {
+            "MCP"
+        }
+    }
+    pub async fn discover(&self, which: &str) -> Reply<Value> {
+        match which {
+            "--openbot-agents" => Ok(json!(self.remote.list(&self.client).await?)),
+            "--grok-models" => Ok(json!(self.models().await?)),
+            _ => Err("Comando desconhecido."),
+        }
+    }
+    async fn models(&self) -> Reply<Vec<String>> {
+        let url = self
+            .grok
+            .url
+            .strip_suffix("/chat/completions")
+            .ok_or("A URL Grok personalizada não oferece consulta de modelos.")?;
+        if self.grok.key.is_empty() {
+            return Err("Falta a chave da xAI.");
+        }
+        let resp = request(
+            self.client
+                .get(format!("{url}/models"))
+                .bearer_auth(&self.grok.key),
+        )
+        .await?;
+        let body = read(resp, None).await?;
+        Ok(body["data"]
+            .as_array()
+            .ok_or(FORMAT)?
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .filter(|s| valid_id(s))
+            .map(str::to_owned)
+            .collect())
+    }
+    async fn check(&self, name: &str) -> Reply<Value> {
+        if self.remote.selected(name) {
+            return self.remote.check(&self.client, name).await;
+        }
+        if name == "GrokBot" {
+            if !self.models().await?.contains(&self.grok.name) {
+                return Err("O modelo configurado não aparece na lista da chave xAI.");
+            }
+            return Ok(json!({"via":"xAI","name":self.grok.name}));
+        }
+        Err("O teste do OpenBot requer uma conexão MCP.")
     }
     pub fn github_ready(&self) -> bool {
         !self.github_key.is_empty()
@@ -177,6 +248,14 @@ impl Providers {
         let prompt = format!(
             "Produza um plano em português com passos e critérios verificáveis. Apenas responda em texto, sem executar ações ou usar ferramentas.\nTarefa: {title}\nAjuste solicitado: {revision}"
         );
+        if self.remote.selected(agent) {
+            return tokio::time::timeout(
+                Duration::from_secs(300),
+                self.remote.plan(&self.client, agent, &prompt),
+            )
+            .await
+            .map_err(|_| "Tempo esgotado. Confira a tarefa no OpenBot antes de repetir.")?;
+        }
         if agent == "OpenBot" {
             return tokio::time::timeout(Duration::from_secs(90), self.openbot(&prompt))
                 .await
@@ -293,6 +372,30 @@ impl Providers {
         }
         Ok(json!({"repo":self.repo,"items":items}))
     }
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Probe {
+    agent: String,
+}
+pub async fn test_connection(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(input): Json<Probe>,
+) -> Result<Json<Value>> {
+    let admin = app.sql(move |db| Ok(auth::user(db, &h)?.admin)).await?;
+    if !admin || !app.agents.enabled(&input.agent) {
+        return Err(Error(403, "Conexão indisponível."));
+    }
+    let _slot = app
+        .slots
+        .try_acquire()
+        .map_err(|_| Error(429, "Aguarde as execuções atuais."))?;
+    tokio::time::timeout(Duration::from_secs(35), app.agents.check(&input.agent))
+        .await
+        .map_err(|_| Error(504, "Tempo esgotado ao verificar a conexão."))?
+        .map(Json)
+        .map_err(|s| Error(502, s))
 }
 pub async fn github(
     State(app): State<App>,

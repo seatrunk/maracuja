@@ -14,13 +14,52 @@ export LLM_MODEL=qwen
 
 Se o provedor exige autenticação, defina também `LLM_KEY`. Nenhum modelo é incluído no executável. A interface mostra a opção **LLM** em tarefas a fazer. O servidor envia o título e a última solicitação de ajuste com uma instrução de planejamento. A resposta fica no histórico compartilhado do cartão, limitada a 12 mil caracteres.
 
-## GrokBot
+## OpenBot do openbot.run e GrokBot
 
-Nesta versão, GrokBot é o nome do adaptador de Grok por API compatível com Chat Completions. Defina `XAI_API_KEY` e `GROK_MODEL` com o identificador habilitado na sua conta. `GROK_URL` usa por padrão `https://api.x.ai/v1/chat/completions`. Uma URL alternativa precisa aceitar esse contrato e receberá a credencial. Não há dependência de uma instalação do Grok CLI.
+O Maracujá 0.2.2 pode delegar um cartão a dois agentes pelo mesmo servidor MCP do [OpenBot](https://openbot.run/). O botão **OpenBot** usa o primeiro agente escolhido. **GrokBot** pode apontar para outro agente desse servidor ou consultar a API da xAI diretamente. A conexão vale para as tarefas do quadro. A resposta vai para revisão e fica visível à equipe. O chat geral não é sincronizado.
 
-## OpenBot
+### Preparar o OpenBot
 
-O adaptador usa a [Team API do seatrunk/openbot](https://github.com/seatrunk/openbot/blob/main/src/main/team-api/route-agent-conversation.ts). Ele requer uma instância que exponha a API local e uma sessão autorizada. Não autentica pela interface desktop nem estabelece uma conexão WebRTC.
+1. No servidor do OpenBot, crie ou escolha um agente dedicado ao Maracujá. Para a segunda rota, configure um agente com provedor **Grok**. Confirme o provedor na própria interface do OpenBot, pois a listagem MCP não informa o modelo. O [Grok no OpenBot](https://openbot.run/providers/grok) usa o Grok CLI. Para usar uma chave própria, disponibilize `XAI_API_KEY` no ambiente do servidor OpenBot e confira a conta ativa. Um login Grok já existente pode ter prioridade. Em modo MCP o Maracujá precisa apenas da chave MCP.
+2. Selecione **Workspace only**, desative **Computer Use** e remova pastas extras. Mantenha segredos fora do alcance desses agentes. O provedor pode ler arquivos, rodar comandos e fazer chamadas de rede mesmo com limites de escrita. Confira o título e o ajuste do cartão antes de enviá-los.
+3. Abra **Server Settings → MCP access → New connection** como administrador. Dê à conexão o nome Maracuja, desmarque **Select all** e selecione só os agentes que pretende usar. Conceda **Tasks**. As permissões de chat, arquivos, administração e ferramentas nomeadas são desnecessárias.
+4. Para duas VPS, em **Where the app runs**, escolha **On another computer or in the cloud**. Deixe o redirecionamento OAuth vazio. Crie e copie a URL HTTPS completa e a chave exibida uma vez. A opção pública exige uma conta conectada ao servidor ou uma origem HTTPS própria. Na mesma VPS, se os processos compartilham a rede do host, pode usar a opção local e a URL de loopback informada pelo OpenBot.
+5. O endereço público gerenciado passa pelo OpenBot Signal, que pode ler pedidos, chaves e respostas em trânsito. Para evitar esse intermediário, use uma origem HTTPS própria conforme o [guia remoto](https://github.com/openbot-hub/openbot/blob/main/docs/openbot-mcp-remote.md). Não exponha a Team API. Para revogar a conexão, use **MCP access**.
+
+### Atualizar a instalação da VPS
+
+Use o pacote 0.2.2 na máquina do Maracujá. Para uma instalação 0.2.1 com administrador criado, aguarde a conclusão de tarefas em curso e rode na pasta extraída em um terminal privado:
+
+```sh
+sudo python3 -I deploy/upgrade.py
+```
+
+- A opção **1** pede a URL e a chave MCP sem eco no terminal. Verifique o domínio antes de fornecer a chave. O assistente lista os agentes permitidos. Escolha o destino de OpenBot e depois o agente Grok. Enter na segunda escolha mantém a rota de GrokBot como está.
+- A opção **2** configura GrokBot diretamente pela xAI, consulta o catálogo e pede um modelo de texto. A conexão de OpenBot é mantida.
+- A opção **3** atualiza o binário preservando as conexões. Para mudar as conexões depois, rode novamente o assistente do pacote em uso.
+
+O assistente verifica o pacote, a sessão e a descoberta dos agentes ou modelos antes de parar o serviço. Ele salva o executável, o ambiente e a pasta de dados em um diretório privado em `/etc/maracuja/backup-*`. Faz uma breve parada apenas do Maracujá, sem alterar Caddy ou DNS. Se o serviço não confirmar a conta existente, tenta restaurar o binário e ambiente anteriores. A versão 0.2.2 não altera o esquema do banco. Proteja os backups, que contêm segredos, e remova cópias antigas depois de verificar o funcionamento. Em uma instalação nova use primeiro o [guia da VPS](vps.md) e crie o administrador.
+
+Recarregue a tela e abra **Agentes → Testar conexão**. Somente o administrador pode testar e iniciar tarefas externas. O teste consulta o catálogo e confirma a presença do agente ou modelo. Não mede saldo nem executa inferência. Para o teste completo, crie um cartão de exemplo sem informação privada, selecione o agente e inicie uma tentativa. Essa chamada pode ter custo.
+
+### Configuração manual
+
+| Variável | Finalidade |
+| --- | --- |
+| `OPENBOT_MCP_URL` | URL completa do servidor MCP. Preserve o caminho gerado, sem acrescentar /mcp. |
+| `OPENBOT_MCP_KEY` | Chave de acesso dessa conexão, sem prefixo Bearer. |
+| `OPENBOT_MCP_AGENT_ID` | ID do agente de OpenBot. |
+| `GROK_OPENBOT_AGENT_ID` | ID do agente Grok no mesmo servidor. Se preenchido, GrokBot usa somente MCP, mesmo na presença de uma chave xAI local. |
+| `XAI_API_KEY`, `GROK_MODEL` | Para a API direta, na máquina do Maracujá, deixe `GROK_OPENBOT_AGENT_ID` vazio e configure chave e modelo. |
+| `GROK_URL` | URL completa de Chat Completions. O assistente usa https://api.grok.com/v1/chat/completions. A configuração manual mantém o padrão anterior https://api.x.ai/v1/chat/completions. |
+
+Com as variáveis definidas no processo, `./maracuja --openbot-agents` e `./maracuja --grok-models` consultam os catálogos sem iniciar o servidor. O teste de modelos deriva a rota /models de uma URL terminada em /chat/completions.
+
+O cliente usa [MCP por HTTP](https://github.com/openbot-hub/openbot/blob/main/docs/openbot-mcp.md), com autenticação Bearer. Ele verifica `list_agents`, envia `start_task` uma vez por tentativa e chama `wait_for_task` com o recibo correspondente. Só importa o texto final, limitado a 12 mil caracteres. O limite total é de cinco minutos. Se faltar uma resposta humana, o serviço cair ou o tempo se esgotar, verifique o trabalho no OpenBot antes de repetir. O trabalho remoto pode continuar e uma nova tentativa cria outra tarefa. O Maracujá não alterna automaticamente para a API direta.
+
+### Compatibilidade com a Team API local
+
+Se nenhuma variável OPENBOT_MCP estiver definida, a configuração anterior da [Team API](https://github.com/openbot-hub/openbot/blob/main/src/main/team-api/route-agent-conversation.ts) continua disponível. Ele requer uma instância que exponha a API local e uma sessão autorizada. Não autentica pela interface desktop nem estabelece uma conexão WebRTC.
 
 - `OPENBOT_URL` é a origem local da Team API, sem o caminho /v1.
 - `OPENBOT_TOKEN` é o token Bearer de uma sessão autorizada a conversar com o agente.

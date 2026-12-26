@@ -111,7 +111,7 @@ async function refresh(){
   if(state && data.revision<state.revision)return
   if(state && state.name!==data.name)return location.reload()
   if(state && state.revision===data.revision && state.members===data.members &&
-      state.github===data.github && state.agents.join()===data.agents.join())return
+      state.github===data.github && JSON.stringify(state.transports)===JSON.stringify(data.transports) && state.agents.join()===data.agents.join())return
   const old=state?.tasks.find(t=>t.id===selected)
   const prior=state?.messages.at(-1)?.id
   state=data
@@ -122,7 +122,7 @@ async function refresh(){
   $('#count').textContent=state.tasks.filter(t=>t.status==='review').length
   $('#team').replaceChildren(...state.agents.map(name=>{
     const row=el('div','','teamLine')
-    row.append(avatar(name,true),el('span',name),el('small',name==='Atlas'?'Local':'API'))
+    row.append(avatar(name,true),el('span',name),el('small',name==='Atlas'?'Local':state.transports?.[name]||'API'))
     return row
   }))
   renderBoard()
@@ -220,7 +220,7 @@ function openTask(id){
     const start=button('',()=>act('start',{agent:agent.value}),'primary')
     agent.onchange=()=>{
       start.textContent='Iniciar com '+agent.value
-      hint.textContent=agent.value==='Atlas'?'Atlas usa regras locais. Aprovar o plano encerra o cartão.':'O título e o último ajuste serão enviados ao provedor. '+(agent.value==='OpenBot'?'Use apenas um agente isolado, sem acesso a arquivos nem ferramentas sensíveis.':'A chamada pode ter custo.')
+      hint.textContent=agent.value==='Atlas'?'Atlas usa regras locais. Aprovar o plano encerra o cartão.':'O título e o último ajuste serão enviados ao provedor. '+(agent.value==='OpenBot'||state.transports?.[agent.value]==='MCP'?'A tarefa pode ter custo. Use um agente isolado, sem acesso a arquivos sensíveis.':'A chamada pode ter custo.')
     }
     agent.onchange()
     const run=el('div','','bar actions')
@@ -296,14 +296,46 @@ function settings(){
   const root=$('#settings')
   root.replaceChildren()
   if(view==='agents'){
-    for(const [name,desc] of Object.entries({Atlas:'Planos por regras e resumo do quadro. Funciona offline.',LLM:'Modelo local ou remoto compatível com Chat Completions.',OpenBot:'Conversas com um agente dedicado pela Team API.',GrokBot:'Planos de trabalho pelo modelo Grok da xAI.'})){
-      const line=el('div','','line')
-      const descBox=el('div')
-      descBox.append(el('strong',name),el('p',desc))
-      line.append(avatar(name,true),descBox,el('small',state.agents.includes(name)?'Configurado':state.admin?'Não configurado':'Somente admin'))
+    const via=state.transports||{}
+    const agents={
+      Atlas:'Planos por regras e resumo do quadro. Funciona offline.',
+      OpenBot:via.OpenBot==='Team API'?'Conversa local com a Team API do OpenBot.':'Tarefas delegadas a um agente do openbot.run via MCP.',
+      GrokBot:via.GrokBot==='MCP'?'Agente Grok selecionado no servidor OpenBot.':'Grok com sua chave da xAI ou por um agente do OpenBot via MCP.',
+      LLM:'Modelo local ou remoto compatível com Chat Completions.'
+    }
+    for(const [name,desc] of Object.entries(agents)){
+      const enabled=state.agents.includes(name)
+      const line=el('div','','line agentLine')
+      const box=el('div','','grow')
+      const title=el('strong',name)
+      if(enabled&&via[name])title.append(el('small',via[name],'transport'))
+      box.append(title,el('p',desc))
+      line.append(avatar(name,true),box)
+      if(enabled&&state.admin&&['MCP','xAI'].includes(via[name])){
+        const result=el('p','','probe')
+        result.setAttribute('role','status')
+        box.append(result)
+        const check=button('Testar conexão',async()=>{
+          check.disabled=true
+          result.className='probe'
+          result.textContent='Verificando acesso…'
+          try{
+            const info=await api('agents/check',{agent:name})
+            result.textContent=(info.via==='MCP'?'Agente autorizado · ':'Modelo disponível · ')+info.name+(info.busy?' · ocupado':'')
+            result.classList.add('ok')
+          }catch(error){
+            result.textContent=error.message
+            result.classList.add('error')
+          }finally{check.disabled=false}
+        },'checkAgent')
+        check.setAttribute('aria-label','Testar conexão com '+name)
+        line.append(check)
+      }else{
+        line.append(el('small',name==='Atlas'?'Local':enabled?'Configurado':state.admin?'Não configurado':'Somente admin'))
+      }
       root.append(line)
     }
-    root.append(el('p','Para usar um agente configurado, abra uma tarefa na coluna A fazer.'))
+    if(state.admin)root.append(el('p','O teste consulta os agentes ou modelos disponíveis. Para pedir um plano, abra um cartão em A fazer e escolha o agente.'))
   }else{
     root.append(el('p',state.github?'Consulte as solicitações abertas pelo GitHub MCP. Somente leitura.':state.admin?'Defina GITHUB_MCP_TOKEN e GITHUB_REPO no servidor e reinicie para consultar PRs.':'Consulta disponível apenas para administradores.'))
     if(state.github){
