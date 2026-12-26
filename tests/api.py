@@ -712,6 +712,32 @@ class Workspace(unittest.TestCase):
         self.req("repos",dict(action="connect",repo="seatrunk/piloto",token="test-provider"))
         self.assertEqual(self.req()["integrations"]["repos"][0]["name"],"seatrunk/piloto")
 
+    def test_public_app_requires_admin_and_explicit_consent(self):
+        from urllib.parse import urlsplit,parse_qs
+        self.assertIsNone(self.req()["integrations"]["shared"])
+        request=dict(action="setup_shared",owner="seatrunk")
+        self.req("repos",request,400)
+        request["confirmPublic"]=True
+        self.req("repos",dict(request,owner="seatrunk/test"),400)
+        self.req("repos",dict(action="authorize_shared"),409)
+        personal=self.req("repos",request)
+        self.assertEqual(urlsplit(personal["url"]).path,"/settings/apps/new")
+        data=self.req("repos",dict(request,org=True))
+        self.assertEqual(urlsplit(data["url"]).path,"/organizations/seatrunk/settings/apps/new")
+        self.assertTrue(data["manifest"]["public"])
+        self.assertEqual(data["manifest"]["name"],"Maracuja")
+        self.assertEqual(set(data["manifest"]["default_permissions"].values()),{"read"})
+        self.assertEqual(data["manifest"]["hook_attributes"],dict(active=False,url=data["manifest"]["url"]+"hooks/github/app"))
+        nonce=parse_qs(urlsplit(data["url"]).query)["state"][0]
+        callback=dict(action="callback",code="invalid/path",state=nonce)
+        self.req("repos",callback,400)
+        self.req("repos",callback,403)
+        self.req("repos",dict(action="browse",ticket="unknown"),409)
+        self.req("repos",dict(action="select",ticket="unknown",repo="seatrunk/piloto"),409)
+        self.login("member",self.req("invite",{})["code"])
+        for action in ("setup_shared","authorize_shared","browse","select"):
+            self.req("repos",dict(request,action=action),403)
+
     def test_oauth_state_binding(self):
         import urllib.parse
         self.stop(self.app)

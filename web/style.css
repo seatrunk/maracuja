@@ -334,3 +334,21 @@ article .robot{background:linear-gradient(145deg,#593c8b,#30214b);border-radius:
 .mcpConnect small{display:block}
 .gitManual{margin-top:20px;padding:0 3px}
 .gitManual summary{color:#c0bccd;cursor:pointer;font-size:13px}
+
+.sharedBanner,.sharedBadge,.sharedInfo .bar,.gitNav{flex-wrap:wrap}
+.sharedBanner{margin:20px 0;padding:18px;border:1px solid #4f4265;border-radius:16px;background:linear-gradient(110deg,#302541,#1c1a26)}
+.sharedBanner>.icon,.sharedInfo .icon{color:var(--lilac)}
+.sharedBanner .grow{min-width:min(230px,100%)}
+#settings .sharedBanner p{margin:4px 0 0;font-size:13px}
+.sharedBanner button{color:#f4edff;background:#493962}
+.sharedBadge{color:var(--mint);margin:16px 0;font-size:13px}
+.sharedBadge a,.sharedInfo strong,.sharedInfo small,.gitChoices strong{overflow-wrap:anywhere;min-width:0}
+.sharedInfo small{margin-left:auto}
+#detail .gitAlt{padding:10px 0;color:var(--lilac);font-size:13px}
+.gitChoices{max-height:42vh;overflow:auto}
+.gitChoices button{width:100%;padding:13px 10px;border-bottom:1px solid var(--line);border-radius:8px;text-align:left}
+.gitChoices .icon{color:var(--lilac)}
+.gitChoices [aria-busy]{color:var(--gold)}
+.gitNav{margin:16px 0;gap:6px}
+.gitNav button{background:#312a40;font-size:13px}
+@media(max-width:580px){.sharedBanner button{width:100%}.sharedBanner>.icon{display:none}}
