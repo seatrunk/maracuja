@@ -1,4 +1,6 @@
-# Maracujá 0.3.0
+# Maracujá 0.3.1
+
+Para manter uma VPS já instalada em dia, configure as [atualizações automáticas](docs/auto-update.md).
 
 Um canal de chat, um quadro de tarefas e uma fila de revisões para pessoas e agentes. O executável Rust inclui a interface, a fonte e o SQLite. Não precisa de Node.js, npm, CDN ou um servidor de banco separado.
 

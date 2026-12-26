@@ -38,7 +38,7 @@ pub async fn session(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
     app.sql(move|db|{
         let first=empty(db)?;
         let me=user(db,&h).ok();
-        Ok(Json(json!({"first":first,"setup":first && protected,"name":me.as_ref().map(|u|&u.name),"admin":me.is_some_and(|u|u.admin)})))
+        Ok(Json(json!({"version":env!("CARGO_PKG_VERSION"),"first":first,"setup":first && protected,"name":me.as_ref().map(|u|&u.name),"admin":me.is_some_and(|u|u.admin)})))
     }).await
 }
 
