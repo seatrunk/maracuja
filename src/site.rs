@@ -67,10 +67,19 @@ impl Site {
                     .is_none_or(|v| v.as_bytes() == origin.as_bytes())
                 && (!write || h.get("sec-fetch-site").is_none_or(|v| v == "same-origin"));
         }
+        // GitHub returns via a top-level navigation to the static shell.
+        // The authenticated state exchange is a separate same-origin POST.
+        let callback = req.method() == Method::GET
+            && req.uri().path() == "/"
+            && h.get("sec-fetch-mode").is_some_and(|v| v == "navigate")
+            && req
+                .uri()
+                .query()
+                .is_some_and(|q| q.split('&').any(|p| p.starts_with("state=")));
         (host == format!("127.0.0.1:{}", self.port) || host == format!("localhost:{}", self.port))
             && h.get("origin")
                 .is_none_or(|v| v.as_bytes() == format!("http://{host}").as_bytes())
-            && h.get("sec-fetch-site").is_none_or(|v| v != "cross-site")
+            && (callback || h.get("sec-fetch-site").is_none_or(|v| v != "cross-site"))
     }
 
     // Cap work before Argon2. Don't rely on untrusted client IP headers.

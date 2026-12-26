@@ -88,7 +88,7 @@ async fn guard(State(site): State<Arc<site::Site>>, req: Request, next: Next) ->
     headers.insert(header::CACHE_CONTROL, cache.parse().unwrap());
     headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
-    headers.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'".parse().unwrap());
+    headers.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://github.com".parse().unwrap());
     response
 }
 #[derive(serde::Deserialize)]
