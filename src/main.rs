@@ -74,9 +74,15 @@ async fn guard(State(site): State<Arc<site::Site>>, req: Request, next: Next) ->
     if !site.accepts(&req) {
         return Error(403, "Origem inválida.").into_response();
     }
+    let icon = matches!(req.uri().path(), "/favicon.svg" | "/favicon.ico");
     let mut response = next.run(req).await;
+    let cache = if icon && response.status().is_success() {
+        "public, max-age=86400"
+    } else {
+        "no-store"
+    };
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    headers.insert(header::CACHE_CONTROL, cache.parse().unwrap());
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     headers.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'".parse().unwrap());
     response
@@ -130,6 +136,24 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let routes = Router::new()
         .route("/mcp", post(bots::mcp))
         .route("/api/bots", post(bots::manage))
+        .route(
+            "/favicon.svg",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/svg+xml")],
+                    include_str!("../web/favicon.svg"),
+                )
+            }),
+        )
+        .route(
+            "/favicon.ico",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/x-icon")],
+                    include_bytes!("../web/favicon.ico").as_slice(),
+                )
+            }),
+        )
         .route(
             "/geist.woff2",
             get(|| async {

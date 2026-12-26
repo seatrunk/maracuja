@@ -13,8 +13,6 @@ function icon(name) {
   return node
 }
 for (const i of all('i[data-icon]')) i.replaceWith(icon(i.dataset.icon))
-for(let i=0;i<8;i++) svg('ellipse',{cx:20,cy:10,rx:2.4,ry:4.1,transform:'rotate('+45*i+' 20 20)'},$('#seeds'))
-svg('circle',{cx:20,cy:20,r:3},$('#seeds'))
 for(let i=0;i<42;i++) svg('path',{d:'M-15 '+(i*5-46)+' C120 '+(200-i*4)+' 170 '+(-145+i*7)+' 398 '+(2+i*4)},$('#waves'))
 for(let i=0;i<74;i++) {
   svg('ellipse',{cx:0,cy:-103,rx:58+14*Math.cos(i*.51),ry:155+23*Math.sin(i*.51),transform:'rotate('+i*360/74+')',stroke:i%2?'#ffe07d':'#fff3bd',fill:'none','stroke-width':1.4},$('#bloom'))
