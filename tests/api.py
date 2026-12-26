@@ -31,7 +31,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
             return self.reply({}, 401)
         if self.path == "/hook":
             self.server.calls.append(("hook",data))
-            return self.reply({})
+            return self.reply({},202)
         if self.path == "/v1/mcp/team":
             if self.headers.get("Origin") or "text/event-stream" not in self.headers.get("Accept",""):
                 return self.reply({},400)
@@ -299,9 +299,11 @@ class Workspace(unittest.TestCase):
         c=self.register("chat-only",False)
         self.assertEqual(self.mcp(a,"initialize")["protocolVersion"],"2025-11-25")
         self.mcp(a,"notifications/initialized",202)
-        self.assertEqual(len(self.mcp(c)["tools"]),5)
-        self.assertEqual(len(self.mcp(a)["tools"]),9)
+        self.assertEqual(len(self.mcp(c)["tools"]),6)
+        self.assertEqual(len(self.mcp(a)["tools"]),10)
+        self.assertIsNone(self.req()["bots"][0]["identityChecked"])
         self.assertEqual(self.tool(a,"members")["you"],"ana-bot")
+        self.assertTrue(self.req()["bots"][0]["identityChecked"])
         self.tool(c,"tasks",error=True)
         self.tool(a,"send",error=True,author="impersonator",text="x",requestId="x")
         self.mcp(a,status=403,Origin="https://other.example")
@@ -332,6 +334,8 @@ class Workspace(unittest.TestCase):
         new=self.req("bots",dict(action="rotate",handle="ana-bot"))["token"]
         self.mcp(a,status=401)
         self.mcp(new)
+        self.assertIsNone(self.req()["bots"][0]["identityChecked"])
+        self.tool(b,"members")
         self.req("bots",dict(action="revoke",handle="ana-bot"))
         self.mcp(new,status=401)
         self.assertEqual(len(self.req()["bots"]),2)
@@ -339,6 +343,44 @@ class Workspace(unittest.TestCase):
         self.login("member",code)
         self.req("bots",dict(action="revoke",handle="bia-bot"),403)
         self.assertIsNone(self.req()["bots"][0]["seen"])
+        self.assertIsNone(self.req()["bots"][0]["identityChecked"])
+
+    def test_conversation_and_receipts(self):
+        a=self.register("editor",False)
+        b=self.register("pesquisa",False,"Grok Bot")
+        self.command("message",status=404,text="@editor",replyTo=1)
+        self.assertFalse(self.req()["messages"])
+        self.command("message",text="@editor @pesquisa revisem")
+        first=self.req()["messages"][0]
+        self.assertEqual(first["receipts"],dict(editor="pending",pesquisa="pending"))
+        self.assertEqual([x["pending"] for x in self.req()["bots"]],[1,1])
+        self.tool(a,"send",text="Minha resposta",requestId="send",replyTo=first["id"])
+        self.tool(b,"ack",message=first["id"],requestId="ack")
+        first,second=self.req()["messages"]
+        self.assertEqual(first["receipts"],dict(editor="replied",pesquisa="ack"))
+        self.command("message",text="nota sem menção",replyTo=second["id"])
+        self.assertFalse(self.tool(a,"inbox")["messages"])
+        self.command("message",text="@editor e o prazo?",replyTo=second["id"])
+        follow,=self.tool(a,"inbox")["messages"]
+        route="messages/%d/context"%follow["id"]
+        context=self.tool(a,"context",message=follow["id"])
+        self.assertEqual(self.req(route),context)
+        self.assertEqual([m["text"] for m in context["messages"]],["@editor @pesquisa revisem","Minha resposta","@editor e o prazo?"])
+        self.tool(a,"context",message=9999,error=True)
+        self.req("messages/9999/context",status=404)
+        cookie=self.cookie
+        self.cookie=""
+        self.req(route,status=401)
+        self.cookie=cookie
+        parent=follow["id"]
+        for n in range(14):
+            self.command("message",text=str(n),replyTo=parent)
+            parent=self.req()["messages"][-1]["id"]
+        self.stop(self.app)
+        self.start()
+        window=self.tool(b,"context",message=parent)["messages"]
+        self.assertEqual([m["text"] for m in window],list(map(str,range(2,14))))
+        self.assertIsNotNone(window[0]["replyTo"])
 
     def test_bot_delegation(self):
         a=self.register("editor")

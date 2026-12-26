@@ -157,6 +157,29 @@ fn snapshot(db: &Connection, cache: &Cache) -> Result<Arc<str>> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     messages.reverse();
+    // One indexed range scan for all visible receipts, including replies outside the window.
+    if let Some(first) = messages.first().and_then(|m| m["id"].as_i64()) {
+        let mut receipts = db.prepare_cached(
+            "SELECT i.message,i.handle,CASE WHEN i.pending THEN 'pending'
+                WHEN EXISTS(SELECT 1 FROM bot_replies r JOIN messages m ON m.id=r.message
+                    WHERE r.parent=i.message AND m.bot=1 AND m.author='@'||i.handle) THEN 'replied'
+                ELSE 'ack' END
+             FROM bot_inbox i JOIN bots b USING(handle) WHERE i.message>=? AND b.token IS NOT NULL
+             ORDER BY i.message,i.handle",
+        )?;
+        let mut rows = receipts.query([first])?;
+        let mut pos = 0;
+        while let Some(row) = rows.next()? {
+            let mid = row.get::<_, i64>(0)?;
+            while pos < messages.len() && messages[pos]["id"] != mid {
+                pos += 1;
+            }
+            if let Some(m) = messages.get_mut(pos) {
+                let handle = row.get::<_, String>(1)?;
+                m["receipts"][handle] = json!(row.get::<_, String>(2)?);
+            }
+        }
+    }
     // SQLite verifies and combines the JSON stored by the transaction.
     let tasks:String=db.query_row(
         "SELECT json_group_array(json(payload)) FROM (SELECT payload FROM tasks ORDER BY rowid DESC)",
@@ -168,6 +191,62 @@ fn snapshot(db: &Connection, cache: &Cache) -> Result<Arc<str>> {
         format!(r#""revision":{rev},"messages":{messages},"tasks":{tasks}"#).into();
     *slot = (shared.len() <= MAX_CACHE).then(|| (rev, shared.clone()));
     Ok(shared)
+}
+
+// The same bounded history is available to authenticated teammates and bots.
+// Only links to older messages can be written, so the chain is acyclic.
+pub(crate) fn conversation(db: &Connection, id: i64) -> Result<Value> {
+    let mut stmt = db.prepare_cached(
+        "WITH RECURSIVE thread(id,depth) AS (
+            VALUES(?1,0)
+            UNION ALL SELECT r.parent,depth+1 FROM bot_replies r JOIN thread ON thread.id=r.message
+            WHERE depth<11 AND r.parent<r.message
+        )
+        SELECT m.id,m.author,m.bot,m.text,m.created,r.parent
+        FROM thread JOIN messages m USING(id) LEFT JOIN bot_replies r ON r.message=m.id
+        ORDER BY depth DESC",
+    )?;
+    let messages = stmt.query_map([id], |r| Ok(json!({
+        "id":r.get::<_,i64>(0)?, "author":r.get::<_,String>(1)?, "bot":r.get::<_,bool>(2)?,
+        "text":r.get::<_,String>(3)?, "created":r.get::<_,i64>(4)?, "replyTo":r.get::<_,Option<i64>>(5)?
+    })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    if messages.is_empty() {
+        return Err(Error(404, "Mensagem indisponível."));
+    }
+    Ok(json!({"channel":"engenharia","messages":messages}))
+}
+
+pub async fn context(
+    State(app): State<App>,
+    h: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Result<Json<Value>> {
+    app.sql(move |db| {
+        auth::user(db, &h)?;
+        conversation(db, id).map(Json)
+    })
+    .await
+}
+
+pub(crate) fn check_parent(db: &Connection, parent: Option<i64>) -> Result<()> {
+    if let Some(id) = parent
+        && !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?)",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Err(Error(404, "Mensagem indisponível."));
+    }
+    Ok(())
+}
+
+pub(crate) fn link_reply(db: &Connection, mid: i64, parent: i64) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO bot_replies(message,parent) VALUES(?,?)",
+        params![mid, parent],
+    )?;
+    Ok(())
 }
 
 pub async fn state(State(app): State<App>, h: HeaderMap) -> Result<Response> {
@@ -195,6 +274,8 @@ pub struct Command {
     action: String,
     id: Option<String>,
     source: Option<i64>,
+    #[serde(rename = "replyTo")]
+    reply_to: Option<i64>,
     version: Option<usize>,
     text: Option<String>,
     agent: Option<String>,
@@ -218,7 +299,11 @@ fn run(
     match c.action.as_str() {
         "message" => {
             let content = checked(text)?;
+            check_parent(tx, c.reply_to)?;
             let mid = post(tx, &u.name, content, false, None)?;
+            if let Some(parent) = c.reply_to {
+                link_reply(tx, mid, parent)?;
+            }
             bots::address(tx, mid, content, None, u.admin)?;
             if content.eq_ignore_ascii_case("@atlas resumo") {
                 let mut lines = vec![];
@@ -236,7 +321,8 @@ fn run(
                     )?;
                     lines.push(format!("{label} — {count}"));
                 }
-                post(tx, "Atlas", &lines.join("\n"), true, None)?;
+                let reply = post(tx, "Atlas", &lines.join("\n"), true, None)?;
+                link_reply(tx, reply, mid)?;
             }
             Ok((None, false))
         }
