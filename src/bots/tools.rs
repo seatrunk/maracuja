@@ -37,6 +37,13 @@ fn schemas(board: bool) -> Vec<Value> {
         false,
     );
     add(
+        "maracuja_context",
+        "Leia a mensagem e até 11 anteriores do mesmo fio. Se a primeira ainda tiver replyTo, consulte esse ID para continuar.",
+        json!({"message":mid}),
+        &["message"],
+        false,
+    );
+    add(
         "maracuja_inbox",
         "Até 30 menções pendentes em ordem de chegada. Responda com replyTo ou confirme com maracuja_ack.",
         json!({}),
@@ -168,6 +175,12 @@ pub(super) fn call(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<
         "maracuja_members" => {
             return Ok((json!({"you":bot.handle,"bots":roster(db,false)?}), false));
         }
+        "maracuja_context" => {
+            return Ok((
+                board::conversation(db, a["message"].as_i64().unwrap())?,
+                false,
+            ));
+        }
         "maracuja_channel" | "maracuja_inbox" => {
             return Ok((
                 messages(db, bot, name == "maracuja_inbox", a["after"].as_i64())?,
@@ -231,18 +244,10 @@ fn write(db: &Connection, key: &str, name: &str, a: &Value) -> Result<Value> {
     if name == "maracuja_send" {
         let text = field("text");
         let parent = a["replyTo"].as_i64();
-        if let Some(id) = parent
-            && !db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?)",
-                [id],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
-            return Err(Error(404, "Mensagem indisponível."));
-        }
+        board::check_parent(db, parent)?;
         let mid = post(db, &actor, text, true, None)?;
         if let Some(id) = parent {
-            db.execute("INSERT INTO bot_replies VALUES(?,?)", params![mid, id])?;
+            board::link_reply(db, mid, id)?;
             ack(id)?;
         }
         address(db, mid, text, Some(key), false)?;

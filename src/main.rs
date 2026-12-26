@@ -168,6 +168,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/api/invite", post(auth::invite))
         .route("/api/events", get(events))
         .route("/api/state", get(board::state))
+        .route("/api/messages/{id}/context", get(board::context))
         .route("/api/commands", post(board::command))
         .route("/api/agents/check", post(agents::test_connection))
         .route("/api/github", post(agents::github))

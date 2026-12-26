@@ -11,6 +11,10 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     CREATE TABLE IF NOT EXISTS bots(
         handle TEXT PRIMARY KEY, platform TEXT NOT NULL, token BLOB UNIQUE,
         board INTEGER NOT NULL, seen INTEGER, last_wake INTEGER, wake_status TEXT);
+    CREATE TABLE IF NOT EXISTS bot_identity_checks(
+        handle TEXT PRIMARY KEY REFERENCES bots(handle), checked INTEGER NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS reset_bot_identity AFTER UPDATE OF token ON bots
+        BEGIN DELETE FROM bot_identity_checks WHERE handle=OLD.handle; END;
     CREATE TABLE IF NOT EXISTS bot_inbox(
         handle TEXT REFERENCES bots(handle), message INTEGER REFERENCES messages(id),
         pending INTEGER NOT NULL DEFAULT 1, wake INTEGER NOT NULL DEFAULT 0,
@@ -19,6 +23,8 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     CREATE INDEX IF NOT EXISTS inbox_wake ON bot_inbox(wake,message);
     CREATE TABLE IF NOT EXISTS bot_replies(
         message INTEGER PRIMARY KEY REFERENCES messages(id),parent INTEGER NOT NULL REFERENCES messages(id));
+    CREATE INDEX IF NOT EXISTS replies_parent ON bot_replies(parent);
+    CREATE INDEX IF NOT EXISTS inbox_message ON bot_inbox(message,handle);
     CREATE TABLE IF NOT EXISTS bot_requests(
         handle TEXT REFERENCES bots(handle), rid TEXT, fingerprint BLOB NOT NULL, result TEXT NOT NULL,
         created INTEGER NOT NULL,PRIMARY KEY(handle,rid));
@@ -26,12 +32,25 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
 }
 
 pub fn roster(db: &Connection, admin: bool) -> rusqlite::Result<Vec<Value>> {
-    let mut query=db.prepare_cached("SELECT handle,platform,board,seen,wake_status FROM bots WHERE token IS NOT NULL ORDER BY handle")?;
-    query.query_map([],|row|{
-        Ok(json!({"handle":row.get::<_,String>(0)?,"platform":row.get::<_,String>(1)?,"board":row.get::<_,bool>(2)?,
-          "seen":if admin{row.get::<_,Option<u64>>(3)?}else{None},
-          "wake":if admin{row.get::<_,Option<String>>(4)?}else{None}}))
-    })?.collect()
+    let mut query = db.prepare_cached(
+        "SELECT b.handle,b.platform,b.board,b.seen,b.wake_status,c.checked,
+            (SELECT count(*) FROM bot_inbox i WHERE i.handle=b.handle AND i.pending=1)
+         FROM bots b LEFT JOIN bot_identity_checks c USING(handle)
+         WHERE b.token IS NOT NULL ORDER BY b.handle",
+    )?;
+    query
+        .query_map([], |row| {
+            let private_time = |column: usize| -> rusqlite::Result<Option<u64>> {
+                if admin { row.get(column) } else { Ok(None) }
+            };
+            Ok(json!({
+                "handle":row.get::<_,String>(0)?, "platform":row.get::<_,String>(1)?,
+                "board":row.get::<_,bool>(2)?, "pending":row.get::<_,i64>(6)?,
+                "seen":private_time(3)?, "identityChecked":private_time(5)?,
+                "wake":if admin{row.get::<_,Option<String>>(4)?}else{None}
+            }))
+        })?
+        .collect()
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -202,9 +221,15 @@ pub async fn mcp(
             Err(e)=>return Err(e)
         };
         let seen=tx.execute("UPDATE bots SET seen=? WHERE handle=? AND (seen IS NULL OR seen<?)",params![now(),bot.handle,now().saturating_sub(60000)])?>0;
-        if seen||changed{bump(&tx)?;}
+        // A discovery handshake alone does not prove the client has run a tool.
+        let checked = body["method"]=="tools/call" && body["params"]["name"]=="maracuja_members"
+            && v["result"]["structuredContent"]["you"]==bot.handle
+            && tx.execute("INSERT OR IGNORE INTO bot_identity_checks(handle,checked) VALUES(?,?)",
+                params![bot.handle,now()])?>0;
+        let changed = changed || seen || checked;
+        if changed{bump(&tx)?;}
         tx.commit()?;
-        Ok((Some(v),changed||seen))
+        Ok((Some(v),changed))
     }).await?;
     if changed {
         app.notify()

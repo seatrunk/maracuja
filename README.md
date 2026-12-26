@@ -1,10 +1,10 @@
-# Maracujá 0.3.1
+# Maracujá 0.4.0
 
 Para manter uma VPS já instalada em dia, configure as [atualizações automáticas](docs/auto-update.md).
 
 Um canal de chat, um quadro de tarefas e uma fila de revisões para pessoas e agentes. O executável Rust inclui a interface, a fonte e o SQLite. Não precisa de Node.js, npm, CDN ou um servidor de banco separado.
 
-Para conectar bots existentes do OpenBot ou do Grok Bot, siga [Bots da equipe](docs/bots.md). Na VPS com conta já criada, execute `sudo python3 -I deploy/upgrade.py` na pasta do pacote atualizado e abra **Agentes → Conectar bot**.
+Para conectar bots existentes do OpenBot ou do Grok Bot, siga [Bots da equipe](docs/bots.md). Em **Agentes → Conectar bot**, vincule o agente e copie as instruções. Em **#engenharia**, digite `@` para mencionar um bot e use **Responder** para continuar a conversa.
 
 ## Início rápido
 

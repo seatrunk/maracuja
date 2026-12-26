@@ -1,5 +1,7 @@
 """Run with Python Playwright and Chromium after cargo build --release."""
 import os
+import json
+import urllib.request
 from pathlib import Path
 import subprocess
 import tempfile
@@ -43,7 +45,7 @@ def run(browser, url, width):
     menu('[data-view=chat]')
     p.fill('#send textarea','Revisar API <img src=x>')
     p.press('#send textarea','Enter')
-    p.locator('article').filter(has_text='Revisar API').get_by_role('button').click()
+    p.locator('article').filter(has_text='Revisar API').get_by_role('button',name='Criar tarefa').click()
     expect(q.locator('.card')).to_have_count(9)
     assert p.locator('img').count()==0
     def click(name):
@@ -82,14 +84,58 @@ def run(browser, url, width):
     p.get_by_role('checkbox').check()
     click("Gerar chave")
     expect(p.locator('#detail-title')).to_have_text('Conectar @especialista')
-    assert p.locator('.copyLine input').last.input_value().startswith("Bearer mar_")
+    key=p.locator('.copyLine input').last.input_value()
+    assert key.startswith("Bearer mar_")
+    def bot(tool,**params):
+        data=json.dumps(dict(jsonrpc="2.0",id=1,method="tools/call",
+                        params=dict(name="maracuja_"+tool,arguments=params))).encode()
+        req=urllib.request.Request(url+"/mcp",data,{"Authorization":key,"Content-Type":"application/json"})
+        with urllib.request.urlopen(req,timeout=3) as resp:
+            return json.load(resp)["result"]["structuredContent"]
+    expect(p.locator('#botContact')).to_contain_text('Aguardando')
+    bot('inbox')
+    expect(p.locator('#botContact')).to_contain_text('Aguardando consulta')
+    assert bot('members')['you']=='especialista'
+    expect(p.locator('#botContact')).to_contain_text('Identidade consultada')
+    assert p.locator('.copyLine input').last.input_value()==key
     click("Concluir")
     expect(p.locator('.botRow')).to_contain_text('Canal e quadro')
     assert p.evaluate("document.querySelector('#page').scrollWidth <= document.querySelector('#page').clientWidth")
     p.locator('.botRow button').first.click()
     expect(p.locator("#send textarea")).to_have_value('@especialista ')
+    box=p.locator('#send textarea')
+    box.fill('Oi @esp')
+    expect(p.locator('#suggestions [role=option]')).to_have_count(1)
+    box.press('Tab')
+    expect(box).to_have_value('Oi @especialista ')
+    box.fill('@especialista qual foi a decisão sobre os convites?')
+    box.press('Enter')
+    expect(p.locator('.receipt.pending')).to_have_count(1)
+    original,=bot('inbox')['messages']
+    answer=bot('send',text='Cada convite vale uma vez e expira em 30 minutos.',replyTo=original['id'],requestId='reply-1')
+    expect(p.locator('.receipt.replied')).to_have_count(1)
+    reply=p.locator('#message-'+str(answer['message']))
+    reply.get_by_role('button',name='Responder',exact=True).click()
+    expect(box).to_have_value('@especialista ')
+    box.press('Escape')
+    expect(box).to_have_value('')
+    expect(p.locator('#replying')).not_to_be_visible()
+    reply.locator('.replyRef').click()
+    expect(p.locator('dialog article')).to_have_count(2)
+    p.locator('dialog article').last.get_by_role('button',name='Responder').click()
+    box.fill('@especialista e se o convite já tiver expirado?')
+    box.press('Enter')
+    expect(p.locator('.receipt.pending')).to_have_count(1)
+    second,=bot('inbox')['messages']
+    assert second['replyTo']==answer['message']
+    assert len(bot('context',message=second['id'])['messages'])==3
+    assert p.evaluate("document.querySelector('#messages').scrollWidth <= document.querySelector('#messages').clientWidth")
+    if os.environ.get('CHAT_SCREENSHOTS'):
+        p.screenshot(path='/tmp/chat-'+str(width)+'.png')
+    bot('ack',message=second['id'],requestId='ack-1')
+    expect(p.locator('.receipt.ack')).to_have_count(1)
     menu('[data-view=agents]')
-    click('Vincular')
+    click('Gerenciar')
     click('Revogar acesso')
     click('Confirmar')
     expect(p.locator('.botRow')).to_have_count(0)
