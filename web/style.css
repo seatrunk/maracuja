@@ -237,3 +237,38 @@ article .robot{background:linear-gradient(145deg,#593c8b,#30214b);border-radius:
 #detail .actions select{max-width:100%}
 #detail .history strong,#detail>small{overflow-wrap:anywhere}
 #suggestions small{max-width:51%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* Consultas privadas do canal */
+#commandResult{flex:none;max-height:min(42dvh,360px);overflow:auto;scrollbar-width:thin;overscroll-behavior:contain;border-radius:15px;border:1px solid #46404d;background:linear-gradient(115deg,#211d2b,#18191e 78%);margin-bottom:10px}
+.shortcutHead{position:sticky;top:0;background:#201e27;color:var(--gold);padding:6px 13px;border-bottom:1px solid #ffffff0d}
+.shortcutHead strong{font-size:14px;font-weight:580}
+.shortcutHead small{font-size:11px}
+.shortcutHead button{padding:7px;color:var(--muted)}
+.shortcutBody{padding:8px}
+.shortcutBody p{padding:7px 10px;font-size:12px}
+.shortcutRow{width:100%;justify-content:flex-start;text-align:left;font-weight:450;gap:12px}
+.shortcutRow strong{min-width:88px;font-weight:560;color:var(--gold)}
+.shortcutRow span:not(.avatar,.dot){white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shortcutRow code,.shortcutRow small,.shortcutRow .dot{flex:none}
+.shortcutRow small{margin-left:auto}
+.shortcutRow .icon{color:var(--lilac)}
+.shortcutRow:hover{background:#ffffff09}
+.shortcutBody .more,.summaryFoot button{color:var(--gold)}
+.summaryGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.summaryGrid>div{padding:11px 14px;border-radius:10px;background:#ffffff06;border:1px solid #ffffff09}
+.summaryGrid small{display:flex;align-items:center;gap:8px}
+.summaryGrid strong{display:block;font-size:24px;font-weight:550;letter-spacing:-.05em;margin-top:5px}
+.summaryFoot{padding:6px 0 0 10px}
+.summaryFoot progress{flex:1;min-width:0;height:6px;accent-color:var(--mint)}
+#addCommand{font-size:18px;line-height:1;color:var(--gold);width:31px}
+#send>.bar:last-child{gap:4px}
+#send>.bar:last-child small{margin-left:6px}
+@media(max-width:680px){
+ .summaryGrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+ .summaryGrid>div{padding:6px 9px}
+ .summaryGrid strong{font-size:19px;margin-top:1px}
+ .shortcutRow{gap:7px;padding:9px 6px;font-size:12px}
+ .shortcutRow code,.shortcutRow small{font-size:10px}
+ .shortcutRow strong{min-width:78px}
+ #send>.bar:last-child small{display:none}
+}

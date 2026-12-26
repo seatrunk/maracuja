@@ -135,17 +135,18 @@ async function refresh(){
   $('#invite').hidden=!state.admin
   $('#initial').replaceChildren(avatar(state.name))
   $('#count').textContent=state.tasks.filter(t=>t.status==='review').length
-  $('#team').replaceChildren(...state.bots.map(bot=>{
+  $('#team').replaceChildren(...state.people.map(name=>{
+    const row=el('div','','teamLine')
+    row.append(avatar(name),el('span',name))
+    if(name===state.name)row.append(el('small','Você'))
+    return row
+  }),...state.bots.map(bot=>{
     const row=button('',()=>mention(bot.handle),'teamLine')
     const identity=el('span',bot.displayName||'@'+bot.handle,'teamIdentity')
     if(bot.displayName)identity.append(el('small','@'+bot.handle))
     row.append(avatar(bot.handle,true),identity)
     if(bot.pending)row.append(el('small',bot.pending,'inboxCount'))
     row.title='Mencionar @'+bot.handle
-    return row
-  }),...state.agents.map(name=>{
-    const row=el('div','','teamLine')
-    row.append(avatar(name,true),el('span',name==='GrokBot'?'Grok · plano':name),el('small',name==='Atlas'?'Local':state.transports?.[name]||'API'))
     return row
   }))
   if(view==='board'||view==='review')renderBoard()
@@ -163,8 +164,9 @@ async function command(data,done){
   submitting=true
   try{
     const result=await api('commands',data)
-    await refresh()
-    done?.(result.id)
+    if(!result.command||result.revision>state.revision)await refresh()
+    if(result.command)showShortcut(result)
+    done?.(result.id,result.command)
   }catch(e){showError(e.message)}
   finally{submitting=false}
 }
@@ -251,17 +253,19 @@ function openTask(id){
         return
       }
       start.textContent='Iniciar com '+(agent.value==='GrokBot'?'Grok':agent.value)
-      hint.textContent=agent.value==='Atlas'?'Atlas usa regras locais. Aprovar o plano encerra o cartão.':'O título e o último ajuste serão enviados ao provedor. '+(agent.value==='OpenBot'||state.transports?.[agent.value]==='MCP'?'A tarefa pode ter custo. Use um agente isolado, sem acesso a arquivos sensíveis.':'A chamada pode ter custo.')
+      hint.textContent='O título e o último ajuste serão enviados ao provedor. '+(agent.value==='OpenBot'||state.transports?.[agent.value]==='MCP'?'A tarefa pode ter custo. Use um agente isolado, sem acesso a arquivos sensíveis.':'A chamada pode ter custo.')
     }
-    agent.onchange()
-    const run=el('div','','bar actions')
-    run.append(agent,start)
-    detail.append(hint,run)
+    if(agent.options.length){
+      agent.onchange()
+      const run=el('div','','bar actions')
+      run.append(agent,start)
+      detail.append(hint,run)
+    }
     row.append(button('Assumir tarefa',()=>act('take')),button('Concluir manualmente',()=>act('complete')))
   }else if(t.status==='working'){
     row.append(button('Voltar à fila',()=>act('return')),button('Concluir tarefa',()=>act('complete'),'primary'))
   }else if(t.status==='running'){
-    detail.append(el('p','Aguardando a resposta de '+(t.agent||'Atlas')+'…'))
+    detail.append(el('p','Aguardando a resposta de '+(t.agent||'um agente')+'…'))
   }else if(t.status==='review'){
     const note=el('textarea')
     note.placeholder='Descreva o ajuste que deseja pedir'
@@ -298,6 +302,96 @@ $('#new').onclick=newTask
 const input=$('#send textarea')
 const picker=$('#suggestions')
 let replying, autoPrefix='', activeOption=0
+let shortcuts=[]
+const panel=$('#commandResult')
+const commandIcons={'/resumo':'columns-3','/pendencias':'list','/agentes':'bot','/ajuda':'layers'}
+function commandButton(name,title,action=()=>runShortcut(name)){
+  const row=button('',action,'shortcutRow')
+  row.append(icon(commandIcons[name]),el('strong',name),el('span',title))
+  return row
+}
+function runShortcut(name){
+  hidePicker()
+  command({action:'message',text:name})
+  input.focus()
+}
+function closeShortcut(){
+  panel.hidden=true
+  panel.replaceChildren()
+}
+function showShortcut({command:name,data}){
+  if(view!=='chat')return
+  const close=button('',()=>{closeShortcut();input.focus()})
+  close.setAttribute('aria-label','Fechar resultado')
+  close.append(icon('x'))
+  const head=el('div','','bar shortcutHead')
+  head.append(icon(commandIcons[name]),el('strong',name),el('small','Só você vê'),el('span','','grow'),close)
+  const body=el('div','','shortcutBody')
+  panel.replaceChildren(head,body)
+  panel.hidden=false
+  if(name==='/resumo'){
+    const total=Object.values(data).reduce((sum,n)=>sum+n,0)
+    const grid=el('div','','summaryGrid')
+    for(const [status,title] of Object.entries(statuses)){
+      const tile=el('div','',status)
+      const legend=el('small')
+      legend.append(el('span','','dot'),title)
+      tile.append(legend,el('strong',data[status]))
+      grid.append(tile)
+    }
+    body.append(grid)
+    const progress=el('progress')
+    progress.setAttribute('aria-label','Conclusão do quadro')
+    progress.max=total||1
+    progress.value=data.done
+    const foot=el('div','','bar summaryFoot')
+    foot.append(el('small',total?Math.round(data.done/total*100)+'% concluído':'Quadro vazio'),progress,button('Abrir quadro',()=>go('board')))
+    body.append(foot)
+  }else if(name==='/pendencias'){
+    const tasks=new Map(state.tasks.map(t=>[t.id,t]))
+    const open=data.map(id=>tasks.get(id)).filter(t=>t&&t.status!=='done')
+    if(!open.length)body.append(el('p','Tudo em dia. Nenhuma tarefa em aberto.'))
+    let offset=0
+    const more=button('Ver mais',appendPage,'more')
+    function appendPage(){
+      more.remove()
+      for(const t of open.slice(offset,offset+20)){
+        const row=button('',()=>openTask(t.id),'shortcutRow '+statusOf(t))
+        row.append(el('span','','dot'),el('code',t.id),el('span',t.title),el('small',statuses[statusOf(t)]))
+        body.append(row)
+      }
+      offset+=20
+      if(offset<open.length)body.append(more)
+    }
+    appendPage()
+  }else if(name==='/agentes'){
+    const bots=state.bots.filter(b=>data.includes(b.handle))
+    body.append(el('p',bots.length?'Bots que já usaram o conector. Selecione para mencionar.':'Nenhum bot fez contato pelo MCP ainda.'))
+    for(const b of bots){
+      const row=button('',()=>{closeShortcut();mention(b.handle)},'shortcutRow')
+      row.append(avatar(b.handle,true),el('span',memberLabel('@'+b.handle)),el('small',b.platform))
+      body.append(row)
+    }
+    body.append(button('Abrir Agentes',()=>go('agents'),'more'))
+  }else{
+    for(const [cmd,title] of data)body.append(commandButton(cmd,title))
+    body.append(el('p','Use // no início para publicar uma mensagem que começa com /.'))
+  }
+  panel.scrollTop=0
+}
+function showOptions(options,label){
+  if(!options.length)return hidePicker()
+  picker.setAttribute('aria-label',label)
+  options.forEach((row,i)=>{
+    row.id='option-'+i
+    row.setAttribute('role','option')
+    row.onmousedown=e=>e.preventDefault()
+  })
+  picker.replaceChildren(...options)
+  picker.hidden=false
+  input.setAttribute('aria-expanded','true')
+  selectOption(0)
+}
 const receiptNames={pending:'Na caixa',ack:'Confirmou',replied:'Respondeu'}
 function channelInfo(){
   const n=state.bots.length
@@ -313,7 +407,7 @@ function chatText(m){
   let offset=0
   for(const match of m.text.matchAll(/(?<![\p{L}\p{N}_@.\-])@([a-z][a-z0-9_-]{1,23})(?![\p{L}\p{N}_-])/giu)){
     const name=match[1].toLowerCase()
-    if(name!=='atlas'&&!state.bots.some(b=>b.handle===name))continue
+    if(!state.bots.some(b=>b.handle===name))continue
     p.append(m.text.slice(offset,match.index),el('mark',match[0]))
     offset=match.index+match[0].length
   }
@@ -384,7 +478,7 @@ function renderMessages(scroll=true){
     const intro=el('div','','chatIntro')
     const art=svg('svg',{viewBox:'0 0 40 40','aria-hidden':'true'})
     svg('use',{href:'#fruit'},art)
-    intro.append(art,el('h2','Comece a conversa'),el('p','Compartilhe uma ideia com a equipe ou envie @atlas resumo para consultar o quadro.'))
+    intro.append(art,el('h2','Comece a conversa'),el('p','Compartilhe uma ideia com a equipe ou digite / para consultar o quadro.'))
     nodes.push(intro)
   }
   let day=''
@@ -437,13 +531,13 @@ $('#send').onsubmit=e=>{
   e.preventDefault()
   const text=input.value
   const parent=replying
-  if(text.trim())command({action:'message',text,replyTo:parent?.id},()=>{
+  if(text.trim())command({action:'message',text,replyTo:parent?.id},(_,shortcut)=>{
     if(input.value===text&&replying===parent){
       input.value=''
-      clearReply()
+      if(!shortcut)clearReply()
       hidePicker()
     }
-    $('#messages').scrollTop=$('#messages').scrollHeight
+    if(!shortcut){closeShortcut();$('#messages').scrollTop=$('#messages').scrollHeight}
     input.focus()
   })
 }
@@ -462,29 +556,34 @@ function selectOption(index){
 }
 function suggest(){
   const end=input.selectionStart
+  if(/^\/[\p{L}\p{M}]*$/u.test(input.value)&&end===input.value.length&&input.selectionStart===end){
+    const query=fold(input.value)
+    const matches=shortcuts.filter(([cmd])=>cmd.startsWith(query))
+    return showOptions(matches.map(([cmd,title])=>{
+      return commandButton(cmd,title,()=>{
+        input.value=cmd
+        hidePicker()
+        $('#send').requestSubmit()
+      })
+    }),'Comandos do canal')
+  }
   const match=input.value.slice(0,end).match(/(?<![\p{L}\p{N}_@.\-])@([\p{L}\p{M}\p{N}_-]*)$/u)
   if(!match||end!==input.selectionEnd||/[\p{L}\p{N}_-]/u.test(input.value[end]||''))return hidePicker()
   const term=fold(match[1])
-  const bots=[...state.bots,{handle:'atlas',platform:'Resumo do quadro'}].filter(b=>
+  const bots=state.bots.filter(b=>
     b.handle.startsWith(term)||fold(b.displayName||'').split(' ').some(word=>word.startsWith(term)))
   if(!bots.length)return hidePicker()
-  picker.replaceChildren(...bots.map((b,i)=>{
+  showOptions(bots.map(b=>{
     const row=button('',()=>{
-      const value=b.handle==='atlas'?'@atlas resumo':'@'+b.handle+' '
+      const value='@'+b.handle+' '
       if(input.value.length+value.length-match[0].length>input.maxLength)return showError('Sem espaço para incluir a menção.')
       input.setRangeText(value,match.index,end,'end')
       hidePicker()
       input.focus()
     })
-    row.id='option-'+i
-    row.setAttribute('role','option')
-    row.onmousedown=e=>e.preventDefault()
     row.append(avatar(b.handle,true),el('strong',b.displayName||'@'+b.handle),el('small',b.displayName?'@'+b.handle:b.platform))
     return row
-  }))
-  picker.hidden=false
-  input.setAttribute('aria-expanded','true')
-  selectOption(0)
+  }),'Mencionar bot')
 }
 input.oninput=input.onclick=suggest
 input.onblur=e=>{if(!picker.contains(e.relatedTarget))hidePicker()}
@@ -492,14 +591,16 @@ input.onkeydown=e=>{
   if(e.isComposing)return
   if(!picker.hidden){
     if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();return selectOption(activeOption+(e.key==='ArrowDown'?1:-1))}
-    if(e.key==='Tab'||(e.key==='Enter'&&!e.shiftKey)){e.preventDefault();return picker.children[activeOption].click()}
+    if((e.key==='Tab'&&!e.shiftKey)||(e.key==='Enter'&&!e.shiftKey)){e.preventDefault();return picker.children[activeOption].click()}
     hidePicker()
     if(e.key==='Escape')return
   }
-  if(e.key==='Escape')clearReply()
+  if(e.key==='Escape'){if(!panel.hidden)closeShortcut();else clearReply()}
   if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('#send').requestSubmit()}
 }
+$('#addCommand').onclick=()=>runShortcut('/ajuda')
 $('#addMention').onclick=()=>{
+  if(!state.bots.length){runShortcut('/agentes');return}
   input.focus()
   const start=input.selectionStart
   const prefix=start&&!/\s/.test(input.value[start-1])?' @':'@'
@@ -666,7 +767,6 @@ function settings(){
     botRoster(root)
     const via=state.transports||{}
     const agents={
-      Atlas:'Planos por regras e resumo do quadro. Funciona offline.',
       OpenBot:via.OpenBot==='Team API'?'Conversa local com a Team API do OpenBot.':'Tarefas delegadas a um agente do openbot.run via MCP.',
       GrokBot:via.GrokBot==='MCP'?'Planejamento com Grok no servidor OpenBot.':'Planejamento com o modelo Grok via API ou OpenBot.',
       LLM:'Modelo local ou remoto compatível com Chat Completions.'
@@ -699,7 +799,7 @@ function settings(){
         check.setAttribute('aria-label','Testar conexão com '+name)
         line.append(check)
       }else{
-        line.append(el('small',name==='Atlas'?'Local':enabled?'Configurado':state.admin?'Não configurado':'Somente admin'))
+        line.append(el('small',enabled?'Configurado':state.admin?'Não configurado':'Somente admin'))
       }
       root.append(line)
     }
@@ -727,6 +827,7 @@ function settings(){
   }
 }
 function go(next){
+  if(next!=='chat')closeShortcut()
   view=next
   $('#shell').classList.remove('expanded')
   for(const b of all('[data-view]'))b.classList.toggle('active',b.dataset.view===view)
@@ -751,6 +852,7 @@ $('#menu').onclick=()=>$('#shell').classList.toggle('expanded')
 $('main').onclick=e=>{if(!e.target.closest('#menu'))$('#shell').classList.remove('expanded')}
 async function boot(){
   const session=await api('session')
+  shortcuts=session.shortcuts||[]
   first=session.first
   setup=session.setup
   if(!session.name)return loginForm()

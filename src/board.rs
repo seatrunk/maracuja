@@ -46,18 +46,10 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
             t["status"] = json!(status);
             if status == "review" {
                 t["attempt"] = json!(1);
-                t["agent"] = json!("Atlas");
-                t["history"] = json!([{"action":"start","actor":"Exemplo","attempt":1},{"action":"submit","actor":"Atlas","attempt":1,"note":"1. Gerar um convite temporário.\n2. Confirmar que o convite funciona uma única vez.\n3. Conferir as permissões da nova conta."}]);
+                t["history"] = json!([{"action":"start","actor":"Exemplo","attempt":1},{"action":"submit","actor":"Exemplo","attempt":1,"note":"1. Gerar um convite temporário.\n2. Confirmar que o convite funciona uma única vez.\n3. Conferir as permissões da nova conta."}]);
             }
             save(&tx, &t)?;
         }
-        post(
-            &tx,
-            "Atlas",
-            "Olá! Envie @atlas resumo para consultar o quadro. Para começar uma tarefa, use o botão abaixo da mensagem.",
-            true,
-            None,
-        )?;
         bump(&tx)?;
     }
     tx.commit()
@@ -254,10 +246,11 @@ pub async fn state(State(app): State<App>, h: HeaderMap) -> Result<Response> {
     let cache = app.snapshot.clone();
     app.sql(move |db| {
         let u = auth::user(db, &h)?;
-        let members: i64 = db.query_row("SELECT count(*) FROM users", [], |r| r.get(0))?;
+        let people = db.prepare_cached("SELECT name FROM users ORDER BY name")?
+            .query_map([],|row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let shared = snapshot(db, &cache)?;
         let private = json!({
-            "bots":bots::roster(db,u.admin)?,"members":members,"agents":providers.available(u.admin),
+            "bots":bots::roster(db,u.admin)?,"members":people.len(),"people":people,"agents":providers.available(u.admin),
             "transports":u.admin.then(||json!({"OpenBot":providers.transport("OpenBot"),"GrokBot":providers.transport("GrokBot")})),
             "github":u.admin && providers.github_ready(),"name":u.name,"admin":u.admin
         })
@@ -305,25 +298,6 @@ fn run(
                 link_reply(tx, mid, parent)?;
             }
             bots::address(tx, mid, content, None, u.admin)?;
-            if content.eq_ignore_ascii_case("@atlas resumo") {
-                let mut lines = vec![];
-                for (status, label) in [
-                    ("queued", "A fazer"),
-                    ("running", "Agentes em execução"),
-                    ("working", "Em andamento"),
-                    ("review", "Em revisão"),
-                    ("done", "Concluídas"),
-                ] {
-                    let count: i64 = tx.query_row(
-                        "SELECT count(*) FROM tasks WHERE json_extract(payload,'$.status')=?",
-                        [status],
-                        |row| row.get(0),
-                    )?;
-                    lines.push(format!("{label} — {count}"));
-                }
-                let reply = post(tx, "Atlas", &lines.join("\n"), true, None)?;
-                link_reply(tx, reply, mid)?;
-            }
             Ok((None, false))
         }
         "create" => {
@@ -368,7 +342,10 @@ fn run(
                     "working"
                 }
                 (Some("queued"), "start") => {
-                    let agent = c.agent.as_deref().unwrap_or("Atlas");
+                    let agent = c
+                        .agent
+                        .as_deref()
+                        .ok_or(Error(400, "Escolha um planejador."))?;
                     if !p.available(u.admin).contains(&agent) {
                         return Err(Error(403, "Agente indisponível para esta conta."));
                     }
@@ -403,11 +380,82 @@ fn run(
         }
     }
 }
+pub(crate) const SHORTCUTS: [(&str, &str); 4] = [
+    ("/ajuda", "Comandos disponíveis"),
+    ("/resumo", "Visão geral do quadro"),
+    ("/pendencias", "Tarefas em aberto"),
+    ("/agentes", "Bots com contato MCP"),
+];
+
+// Private lookups do not post messages, create inbox entries or bump the revision.
+fn shortcut(db: &Connection, text: &str) -> Result<Value> {
+    let cmd = text.trim().to_lowercase();
+    let name = match cmd.as_str() {
+        "/pendências" => "/pendencias",
+        "@atlas resumo" => "/resumo",
+        "/" => "/ajuda",
+        other => other,
+    };
+    let data = match name {
+        "/ajuda" => json!(SHORTCUTS),
+        "/resumo" => {
+            let mut counts = json!({"queued":0,"working":0,"review":0,"done":0});
+            let mut stmt=db.prepare_cached(
+                "SELECT CASE json_extract(payload,'$.status') WHEN 'running' THEN 'working'
+                 ELSE json_extract(payload,'$.status') END AS stage,count(*) FROM tasks GROUP BY stage"
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let status: String = row.get(0)?;
+                counts[status] = json!(row.get::<_, i64>(1)?);
+            }
+            counts
+        }
+        "/pendencias" => {
+            let mut stmt=db.prepare_cached(
+                "SELECT id FROM tasks WHERE json_extract(payload,'$.status')!='done' ORDER BY rowid DESC"
+            )?;
+            json!(
+                stmt.query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            )
+        }
+        "/agentes" => {
+            let mut stmt=db.prepare_cached("SELECT handle FROM bots WHERE token IS NOT NULL AND seen IS NOT NULL ORDER BY handle")?;
+            json!(
+                stmt.query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            )
+        }
+        _ => {
+            return Err(Error(
+                400,
+                "Comando desconhecido. Use /ajuda ou comece com // para publicar o texto.",
+            ));
+        }
+    };
+    Ok(json!({"command":name,"data":data,"revision":revision(db)?}))
+}
+
 pub async fn command(
     State(app): State<App>,
     h: HeaderMap,
-    Json(c): Json<Command>,
+    Json(mut c): Json<Command>,
 ) -> Result<Json<Value>> {
+    if c.action == "message" {
+        let content = checked(c.text.as_deref().unwrap_or(""))?;
+        if content.starts_with("//") {
+            c.text = Some(content[1..].to_owned());
+        } else if content.starts_with('/') || content.eq_ignore_ascii_case("@atlas resumo") {
+            let text = content.to_owned();
+            return app
+                .sql(move |db| {
+                    auth::user(db, &h)?;
+                    shortcut(db, &text).map(Json)
+                })
+                .await;
+        }
+    }
     let providers = app.agents.clone();
     let permit = if c.action == "start" {
         Some(app.slots.clone().try_acquire_owned().map_err(|_| {
@@ -445,8 +493,16 @@ async fn execute(app: &App, id: String, recovering: bool) -> Result<()> {
     let key = id.clone();
     let t = app.sql(move |db| load(db, &key)).await?;
     let attempt = t["attempt"].clone();
-    let agent = t["agent"].as_str().unwrap_or("Atlas").to_owned();
-    let outcome = if recovering && agent != "Atlas" {
+    let legacy = recovering && matches!(t["agent"].as_str(), None | Some("Atlas"));
+    let agent = if legacy {
+        "Sistema"
+    } else {
+        t["agent"].as_str().ok_or(Error(500, "Plano sem agente."))?
+    }
+    .to_owned();
+    let outcome = if legacy {
+        Err("O planejador local foi removido. Assuma a tarefa ou escolha outro agente.")
+    } else if recovering {
         Err("Envio externo interrompido. Confira o provedor antes de tentar de novo.")
     } else {
         app.agents.execute(&agent, &t).await
@@ -462,6 +518,9 @@ async fn execute(app: &App, id: String, recovering: bool) -> Result<()> {
             Err(reason) => ("queued", "failed", reason.to_owned()),
         };
         task["status"] = json!(status);
+        if legacy {
+            task["agent"] = Value::Null;
+        }
         history(&mut task)?.push(
             json!({"actor":agent,"action":action,"attempt":attempt,"note":note,"created":now()}),
         );
@@ -471,7 +530,9 @@ async fn execute(app: &App, id: String, recovering: bool) -> Result<()> {
         } else {
             "Não consegui concluir. Confira os detalhes no cartão."
         };
-        post(&tx, &agent, msg, true, Some(&id))?;
+        if !legacy {
+            post(&tx, &agent, msg, true, Some(&id))?;
+        }
         bump(&tx)?;
         tx.commit()?;
         Ok(())

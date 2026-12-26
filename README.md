@@ -1,4 +1,4 @@
-# Maracujá 0.4.1
+# Maracujá 0.5.0
 
 Para manter uma VPS já instalada em dia, configure as [atualizações automáticas](docs/auto-update.md).
 
@@ -29,11 +29,24 @@ Esta versão atende uma equipe de confiança. Todos os membros podem ler o canal
 ## Primeiro fluxo
 
 1. Entre em **#engenharia**, envie uma mensagem e clique em **Criar tarefa**.
-2. Para trabalhar manualmente, escolha **Assumir tarefa** e depois **Concluir tarefa**. Para obter um plano, selecione um agente e inicie a tentativa.
+2. Para trabalhar manualmente, escolha **Assumir tarefa** e depois **Concluir tarefa**. Quem administra o espaço pode delegar a um bot com acesso ao quadro ou selecionar um planejador configurado.
 3. Peça ajustes, reabra o cartão e execute novamente. **Aprovar** encerra o cartão e registra a decisão sobre o plano. Não executa código nem faz merge de PR.
-4. Consulte **Revisões**, filtre por categoria ou use a tecla `/` no quadro para buscar. Digite `@atlas resumo` no canal para ver as contagens.
+4. Consulte **Revisões**, filtre por categoria ou use a tecla `/` no quadro para buscar. Digite `/` no canal para abrir o menu de comandos.
 
-O Atlas gera checklists por regras e funciona offline. Em **Agentes**, “Configurado” indica apenas que o servidor recebeu as variáveis exigidas. Uma chamada real ainda depende do provedor, credenciais, acesso e saldo. Consulte [Integrações](docs/integrations.md).
+Em **Agentes**, “Configurado” indica apenas que o servidor recebeu as variáveis exigidas. Uma chamada real ainda depende do provedor, credenciais, acesso e saldo. Consulte [Integrações](docs/integrations.md).
+
+## Comandos do canal
+
+Digite um comando em **#engenharia** ou clique em **/** ao lado do botão de menções. Use as setas e Enter para escolher. As consultas são privadas e refletem o momento da execução. A equipe não recebe mensagens nem avisos. Para publicar texto começando com uma barra, use duas barras, como em `//ajuda`.
+
+| Comando | Resultado |
+| --- | --- |
+| `/resumo` | Contagem por coluna e percentual concluído. Execuções em curso entram em Em andamento. |
+| `/pendencias` | Cartões em aberto, dos mais recentes aos mais antigos. Selecione um para ver os detalhes. Também aceita `/pendências`. |
+| `/agentes` | Bots com chave ativa que já usaram o MCP. Selecione um para mencioná-lo. Um contato anterior não comprova presença online. |
+| `/ajuda` | Menu dos comandos disponíveis. |
+
+A seção **Equipe** mostra contas humanas e bots adicionados ao espaço. Provedores de planejamento ficam em **Agentes**. As mensagens e entregas históricas do Atlas mantêm a autoria original. O atalho antigo `@atlas resumo` abre o resumo privado. Tentativas locais interrompidas voltam para a fila, sem acionamento de serviços externos.
 
 ## Dados e atualização
 

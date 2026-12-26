@@ -180,11 +180,12 @@
    </section>
    <section id="chat" hidden>
     <div id="messages" aria-live="polite"></div>
+    <section id="commandResult" aria-label="Resultado do comando" aria-live="polite" hidden></section>
     <form id="send">
       <div id="suggestions" role="listbox" aria-label="Mencionar bot" hidden></div>
       <div id="replying" class="bar" hidden><i data-icon="reply"></i><div class="grow"><strong id="replyAuthor"></strong><span id="replyText"></span></div><button id="cancelReply" type="button" aria-label="Cancelar resposta">×</button></div>
-      <textarea aria-label="Mensagem" aria-haspopup="listbox" aria-controls="suggestions" aria-autocomplete="list" placeholder="Mensagem para #engenharia" required maxlength="800"></textarea>
-      <div class="bar"><button id="addMention" type="button" aria-label="Mencionar bot">@</button><small>Enter envia · Shift + Enter quebra linha</small><div class="grow"></div><button class="primary" aria-label="Enviar"><i data-icon="arrow-up"></i></button></div>
+      <textarea aria-label="Mensagem" aria-haspopup="listbox" aria-controls="suggestions" aria-autocomplete="list" placeholder="Mensagem ou / para comandos" required maxlength="800"></textarea>
+      <div class="bar"><button id="addMention" type="button" aria-label="Mencionar bot">@</button><button id="addCommand" type="button" aria-label="Comandos do canal" title="Comandos do canal">/</button><small>Enter envia · Shift + Enter quebra linha</small><div class="grow"></div><button class="primary" aria-label="Enviar"><i data-icon="arrow-up"></i></button></div>
     </form>
    </section>
    <section id="settings" hidden></section>
