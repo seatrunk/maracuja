@@ -137,3 +137,20 @@ h2{font-size:23px;margin:12px 0;overflow-wrap:anywhere}
 .agentLine .probe.ok{color:var(--mint)}
 .agentLine .probe.error{color:#ff9999}
 @media(max-width:680px){.agentLine{gap:10px}.agentLine .grow{flex-basis:calc(100% - 54px)}.agentLine>button,.agentLine>small{margin-left:43px}}
+.rosterHead{margin:8px 0 18px;flex-wrap:wrap}
+.rosterHead strong{font-size:16px}
+.botCount{padding:2px 8px;font-size:12px;border-radius:6px;color:var(--lilac);background:#bf9eff16}
+.botRow{padding:15px 16px;border-radius:13px;border:1px solid #373442;background:linear-gradient(110deg,#211f2b,var(--panel));margin:9px 0;flex-wrap:wrap}
+.botRow .grow{min-width:120px;overflow-wrap:anywhere}
+#settings .botRow p{margin:2px 0;font-size:12px}
+.botRow button{padding:6px 9px;border-color:#ffffff1c}
+.botRow button:first-of-type{color:var(--gold)}
+.teamLine span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+article mark{background:#bf9eff17;color:#dac4ff;border-radius:4px;padding:1px 3px}
+article button+button{margin-left:12px}
+.replyRef{display:block;border-left:2px solid #765bb3;padding-left:10px;margin-bottom:6px;overflow-wrap:anywhere}
+#detail .scope{display:flex;gap:9px;align-items:center;margin:18px 0;font-size:13px;cursor:pointer}
+#detail .scope input{width:18px;height:18px;margin:0;accent-color:var(--gold);flex:none}
+#detail .copyLine input{margin:6px 0 12px;font-size:12px}
+.copyLine button{color:var(--gold)}
+#detail-title{overflow-wrap:anywhere}

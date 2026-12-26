@@ -23,7 +23,7 @@ svg('use',{href:'#fruit',x:-75,y:-75,width:150,height:150},$('#bloom'))
 
 const dialog=$('dialog')
 const statuses={queued:'A fazer',working:'Em andamento',review:'Em revisão',done:'Concluído'}
-const labels={start:'Iniciou uma tentativa',take:'Assumiu a tarefa',return:'Devolveu à fila',submit:'Enviou uma proposta',complete:'Concluiu a tarefa',approve:'Aprovou o plano',revise:'Pediu ajustes',failed:'Falha na execução'}
+const labels={delegate:'Delegou para',create:'Criou a tarefa',start:'Iniciou uma tentativa',take:'Assumiu a tarefa',return:'Devolveu à fila',submit:'Enviou uma proposta',complete:'Concluiu a tarefa',approve:'Aprovou o plano',revise:'Pediu ajustes',failed:'Falha na execução'}
 const tags=['Design','Engenharia','Produto','Pesquisa']
 const clock=new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit'})
 let state,view='board',selected,events,first,setup=false,joining=false,submitting=false,toastTimer
@@ -120,12 +120,18 @@ async function refresh(){
   $('#invite').hidden=!state.admin
   $('#initial').replaceChildren(avatar(state.name))
   $('#count').textContent=state.tasks.filter(t=>t.status==='review').length
-  $('#team').replaceChildren(...state.agents.map(name=>{
+  $('#team').replaceChildren(...state.bots.map(bot=>{
+    const row=button('',()=>mention(bot.handle),'teamLine')
+    row.append(avatar(bot.handle,true),el('span','@'+bot.handle))
+    row.title='Mencionar @'+bot.handle
+    return row
+  }),...state.agents.map(name=>{
     const row=el('div','','teamLine')
-    row.append(avatar(name,true),el('span',name),el('small',name==='Atlas'?'Local':state.transports?.[name]||'API'))
+    row.append(avatar(name,true),el('span',name==='GrokBot'?'Grok · plano':name),el('small',name==='Atlas'?'Local':state.transports?.[name]||'API'))
     return row
   }))
   renderBoard()
+  if(view==='agents')settings()
   if (view==='chat')renderMessages(prior!==data.messages.at(-1)?.id)
   const next=state.tasks.find(t=>t.id===selected)
   if(dialog.open && old && next && old.history.length!==next.history.length){
@@ -215,11 +221,17 @@ function openTask(id){
   if(t.status==='queued'){
     const agent=el('select')
     agent.setAttribute('aria-label','Agente')
-    for(const a of state.agents)agent.add(new Option(a,a))
+    for(const a of state.agents)agent.add(new Option(a==='GrokBot'?'Grok · plano':a,a))
+    if(state.admin)for(const bot of state.bots.filter(b=>b.board))agent.add(new Option('@'+bot.handle,'@'+bot.handle))
     const hint=el('p')
-    const start=button('',()=>act('start',{agent:agent.value}),'primary')
+    const start=button('',()=>act(agent.value.startsWith('@')?'delegate':'start',{agent:agent.value}),'primary')
     agent.onchange=()=>{
-      start.textContent='Iniciar com '+agent.value
+      if(agent.value.startsWith('@')){
+        start.textContent='Delegar a '+agent.value
+        hint.textContent='O cartão ficará em andamento e o bot receberá uma menção. A entrega passará pela revisão da equipe.'
+        return
+      }
+      start.textContent='Iniciar com '+(agent.value==='GrokBot'?'Grok':agent.value)
       hint.textContent=agent.value==='Atlas'?'Atlas usa regras locais. Aprovar o plano encerra o cartão.':'O título e o último ajuste serão enviados ao provedor. '+(agent.value==='OpenBot'||state.transports?.[agent.value]==='MCP'?'A tarefa pode ter custo. Use um agente isolado, sem acesso a arquivos sensíveis.':'A chamada pode ter custo.')
     }
     agent.onchange()
@@ -273,7 +285,18 @@ function renderMessages(scroll=true){
     const item=el('article')
     const body=el('div')
     const action=m.related?button('Abrir '+m.related,()=>openTask(m.related)):button('Criar tarefa',()=>create({source:m.id}))
-    body.append(el('strong',m.author),el('time',clock.format(m.created)),el('p',m.text))
+    item.id='message-'+m.id
+    if(m.replyTo){
+      const parent=state.messages.find(msg=>msg.id===m.replyTo)
+      body.append(el('small',parent?'↳ '+parent.author+' · '+parent.text.slice(0,65):'↳ Mensagem '+m.replyTo,'replyRef'))
+    }
+    const msg=el('p')
+    for(const part of m.text.split(/(@[a-z0-9_-]+)/gi)){
+      if(part.startsWith('@')&&state.bots.some(b=>b.handle===part.slice(1).toLowerCase()))msg.append(el('mark',part))
+      else msg.append(part)
+    }
+    body.append(el('strong',m.author),el('time',clock.format(m.created)),msg)
+    if(m.bot&&state.bots.some(b=>'@'+b.handle===m.author))body.append(button('Mencionar',()=>mention(m.author.slice(1))))
     if(!m.bot||m.related)body.append(action)
     item.append(avatar(m.author,m.bot),body)
     list.append(item)
@@ -292,22 +315,114 @@ $('#send').onsubmit=e=>{
 input.onkeydown=e=>{
   if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('#send').requestSubmit()}
 }
+function mention(handle){
+  go('chat')
+  input.value+=(input.value&&!input.value.endsWith(' ')?' ':'')+'@'+handle+' '
+  input.focus()
+}
+function copyField(label,text){
+  const wrap=el('label',label)
+  const line=el('div','','bar copyLine')
+  const field=el('input')
+  field.value=text
+  field.readOnly=true
+  field.onclick=()=>field.select()
+  const copy=button('Copiar',async()=>{
+    try{await navigator.clipboard.writeText(text);copy.textContent='Copiado'}
+    catch{field.select()}
+  })
+  line.append(field,copy)
+  wrap.append(line)
+  return wrap
+}
+async function changeBot(body,b){
+  b.disabled=true
+  try{
+    const data=await api('bots',body)
+    if(data.token){
+      modal('CONECTOR MCP','Conectar @'+data.handle)
+      $('#detail').append(el('p','Na plataforma de origem, adicione um servidor MCP por HTTP ao bot existente. Restrinja o conector a esse bot.'),
+        copyField('Endereço do servidor',location.origin+'/mcp'),
+        copyField('Cabeçalho Authorization','Bearer '+data.token),
+        el('p','A chave só aparece agora. Se houver um campo de token, cole apenas a parte depois de Bearer.'),
+        el('p','Peça ao bot para consultar maracuja_members e conferir sua identidade. Para acompanhar menções, configure uma rotina com maracuja_inbox.'),
+        button('Concluir',()=>dialog.close(),'primary'))
+    }else dialog.close()
+    await refresh()
+  }catch(e){showError(e.message)}
+  finally{b.disabled=false}
+}
+function addBot(){
+  modal('EQUIPE','Conectar um bot existente')
+  const handle=el('input')
+  handle.placeholder='ex. arquiteto'
+  handle.maxLength=24
+  handle.autocomplete='off'
+  handle.setAttribute('aria-label','Identificador do bot')
+  const platform=el('select')
+  platform.setAttribute('aria-label','Plataforma')
+  for(const name of ['OpenBot','Grok Bot','MCP'])platform.add(new Option(name,name))
+  const scope=el('label','', 'scope')
+  const board=el('input')
+  board.type='checkbox'
+  scope.append(board,el('span','Permitir leitura, criação, delegação e entrega de tarefas'))
+  const submit=button('Gerar chave',()=>changeBot({action:'add',handle:handle.value,board:board.checked,platform:platform.value},submit),'primary')
+  $('#detail').append(el('p','Escolha o nome para as @menções e a plataforma onde o bot já trabalha.'),handle,platform,
+    el('p','O bot poderá ler o histórico de #engenharia e publicar mensagens para toda a equipe. A memória privada fica na origem.'),scope,submit)
+  handle.focus()
+}
+function editBot(bot){
+  const handle=bot.handle
+  modal(bot.platform,'@'+handle)
+  const buttons=el('div','','bar actions')
+  for(const [action,name] of [['rotate','Trocar chave'],['revoke','Revogar acesso']]){
+    const b=button(name,()=>{
+      const go=button('Confirmar',()=>changeBot({action,handle},go),'primary')
+      buttons.replaceChildren(button('Cancelar',()=>editBot(bot)),go)
+      $('#problem').textContent=action==='rotate'?'A chave atual deixará de funcionar.':'O acesso será encerrado e o identificador ficará reservado.'
+    })
+    buttons.append(b)
+  }
+  $('#detail').append(copyField('Servidor MCP',location.origin+'/mcp'),
+    el('p',bot.seen?'Último contato em '+new Date(bot.seen).toLocaleString('pt-BR'):'Aguardando o primeiro contato da plataforma.'),
+    el('p',({sending:'Enviando aviso à plataforma…',accepted:'Último aviso aceito pela plataforma. A resposta pode demorar.',unknown:'Aviso sem confirmação. Confira a rotina na plataforma.'})[bot.wake]||'Sem avisos automáticos registrados.'),
+    el('p','Para manter a identidade do bot, use uma chave exclusiva na plataforma de origem.'),buttons)
+}
+function botRoster(root){
+  const head=el('div','','bar rosterHead')
+  head.append(el('strong','Bots da equipe'),el('span',String(state.bots.length),'botCount'),el('div','','grow'))
+  if(state.admin)head.append(button('Conectar bot',addBot,'primary'))
+  root.append(head)
+  if(!state.bots.length)root.append(el('p','Conecte um bot do OpenBot ou do Grok Bot para conversar em #engenharia usando @menções.'))
+  for(const bot of state.bots){
+    const row=el('div','','botRow bar')
+    const box=el('div','','grow')
+    box.append(el('strong','@'+bot.handle),el('p',bot.platform+' · '+(bot.board?'Canal e quadro':'Canal')))
+    const chat=button('Mencionar',()=>mention(bot.handle))
+    row.append(avatar(bot.handle,true),box,chat)
+    if(state.admin)row.append(button(bot.seen?'Gerenciar':'Vincular',()=>editBot(bot)))
+    root.append(row)
+  }
+  root.append(el('h3','Assistentes de planejamento'),el('p','Estes adaptadores geram planos para cartões. Funcionam separadamente dos bots da equipe.'))
+}
+
 function settings(){
   const root=$('#settings')
   root.replaceChildren()
   if(view==='agents'){
+    botRoster(root)
     const via=state.transports||{}
     const agents={
       Atlas:'Planos por regras e resumo do quadro. Funciona offline.',
       OpenBot:via.OpenBot==='Team API'?'Conversa local com a Team API do OpenBot.':'Tarefas delegadas a um agente do openbot.run via MCP.',
-      GrokBot:via.GrokBot==='MCP'?'Agente Grok selecionado no servidor OpenBot.':'Grok com sua chave da xAI ou por um agente do OpenBot via MCP.',
+      GrokBot:via.GrokBot==='MCP'?'Planejamento com Grok no servidor OpenBot.':'Planejamento com o modelo Grok via API ou OpenBot.',
       LLM:'Modelo local ou remoto compatível com Chat Completions.'
     }
     for(const [name,desc] of Object.entries(agents)){
       const enabled=state.agents.includes(name)
       const line=el('div','','line agentLine')
       const box=el('div','','grow')
-      const title=el('strong',name)
+      const title=el('strong',name==='GrokBot'?'Grok · plano':name)
       if(enabled&&via[name])title.append(el('small',via[name],'transport'))
       box.append(title,el('p',desc))
       line.append(avatar(name,true),box)

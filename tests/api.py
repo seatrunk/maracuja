@@ -29,6 +29,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.headers.get("Authorization") != "Bearer test-provider":
             return self.reply({}, 401)
+        if self.path == "/hook":
+            self.server.calls.append(("hook",data))
+            return self.reply({})
         if self.path == "/v1/mcp/team":
             if self.headers.get("Origin") or "text/event-stream" not in self.headers.get("Accept",""):
                 return self.reply({},400)
@@ -48,6 +51,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
                     dict(id="agent-editor",name="Editor",busy=False),
                     dict(id="agent-grok",name="Grok",busy=True),
                     dict(id="agent-old",name="Old",deleting=True)]))
+            elif name=="send_chat_message" and args["agentId"]=="agent-editor":
+                result=dict(structuredContent={"messageId":"chat-123"})
             elif name=="start_task":
                 if not re.fullmatch("maracuja-[0-9a-f]{32}",args["requestId"]):
                     return self.reply({},400)
@@ -260,6 +265,131 @@ class Workspace(unittest.TestCase):
         self.assertNotIn("OpenBot",self.req()["agents"])
         self.assertEqual(self.req("agents/check",dict(agent="GrokBot")),dict(via="xAI",name="grok"))
         self.req("agents/check",dict(agent="Atlas"),403)
+
+    def register(self,handle,board=True,platform="OpenBot"):
+        return self.req("bots",dict(action="add",handle=handle,board=board,platform=platform))["token"]
+
+    def mcp(self,token,method="tools/list",status=200,params=None,**headers):
+        c=http.client.HTTPConnection("127.0.0.1",self.port,timeout=3)
+        try:
+            body=dict(jsonrpc="2.0",method=method,params=params or {})
+            if not method.startswith("notifications/"):
+                body["id"]="one"
+            c.request("POST","/mcp",json.dumps(body),{"Content-Type":"application/json",
+                       "Authorization":"Bearer "+token,**headers})
+            r=c.getresponse()
+            raw=r.read()
+            self.assertEqual(r.status,status,raw)
+            if status==200:
+                obj=json.loads(raw)
+                self.assertEqual(obj["id"],"one")
+                return obj["result"]
+        finally:
+            c.close()
+
+    def tool(self,token,name,error=False,**args):
+        res=self.mcp(token,"tools/call",params={"name":"maracuja_"+name,"arguments":args})
+        self.assertEqual(res.get("isError",False),error,res)
+        if not error:
+            return res["structuredContent"]
+
+    def test_bot_members(self):
+        a=self.register("ana-bot")
+        b=self.register("bia-bot",platform="Grok Bot")
+        c=self.register("chat-only",False)
+        self.assertEqual(self.mcp(a,"initialize")["protocolVersion"],"2025-11-25")
+        self.mcp(a,"notifications/initialized",202)
+        self.assertEqual(len(self.mcp(c)["tools"]),5)
+        self.assertEqual(len(self.mcp(a)["tools"]),9)
+        self.assertEqual(self.tool(a,"members")["you"],"ana-bot")
+        self.tool(c,"tasks",error=True)
+        self.tool(a,"send",error=True,author="impersonator",text="x",requestId="x")
+        self.mcp(a,status=403,Origin="https://other.example")
+        self.mcp(a,status=403,Cookie=self.cookie)
+        self.req("bots",dict(action="add",platform="MCP",handle="admin"),409)
+        self.req("bots",dict(action="add",platform="MCP",handle="ANA-bot"),409)
+        self.command("message",text="Teste @ANA-bot! @ana-bot conta uma vez. a@bia-bot")
+        inbox=self.tool(a,"inbox")["messages"]
+        self.assertEqual(len(inbox),1)
+        self.assertFalse(self.tool(b,"inbox")["messages"])
+        orig=inbox[0]["id"]
+        self.stop(self.app)
+        self.start()
+        self.assertEqual(self.tool(a,"inbox")["messages"],inbox)
+        args=dict(replyTo=orig,text="Olá @bia-bot",requestId="r1")
+        sent=self.tool(a,"send",**args)
+        self.assertEqual(sent,self.tool(a,"send",**args))
+        self.tool(a,"send",error=True,text="outra",requestId="r1")
+        self.assertFalse(self.tool(a,"inbox")["messages"])
+        reply,=self.tool(b,"inbox")["messages"]
+        self.assertEqual((reply["author"],reply["replyTo"]),("@ana-bot",orig))
+        self.assertEqual(self.tool(b,"channel",after=orig)["messages"],[reply])
+        self.tool(b,"ack",message=reply["id"],requestId="ack")
+        self.assertFalse(self.tool(b,"inbox")["messages"])
+        self.assertNotIn(a,json.dumps(self.req()))
+        with open(self.db,"rb") as f:
+            self.assertNotIn(a.encode(),f.read())
+        new=self.req("bots",dict(action="rotate",handle="ana-bot"))["token"]
+        self.mcp(a,status=401)
+        self.mcp(new)
+        self.req("bots",dict(action="revoke",handle="ana-bot"))
+        self.mcp(new,status=401)
+        self.assertEqual(len(self.req()["bots"]),2)
+        code=self.req("invite",{})["code"]
+        self.login("member",code)
+        self.req("bots",dict(action="revoke",handle="bia-bot"),403)
+        self.assertIsNone(self.req()["bots"][0]["seen"])
+
+    def test_bot_delegation(self):
+        a=self.register("editor")
+        b=self.register("revisor")
+        c=self.register("visitante",False)
+        self.tool(c,"create",error=True,title="n",requestId="n")
+        self.tool(a,"create",error=True,title="n",requestId="n",to="visitante")
+        self.assertFalse(self.req()["messages"])
+        self.assertFalse(self.req()["tasks"])
+        job=self.tool(a,"create",title="Conferir plano",requestId="new",to="editor")
+        key=job["id"]
+        self.tool(a,"delegate",id=key,to="revisor",version=job["version"],requestId="pass")
+        current,=self.tool(b,"tasks",id=key)["tasks"]
+        self.assertEqual(current["owner"],"@revisor")
+        self.assertEqual(self.tool(b,"inbox")["messages"][0]["task"],key)
+        self.tool(a,"submit",error=True,id=key,version=2,requestId="wrong",text="não")
+        self.tool(b,"submit",error=True,id=key,version=1,requestId="old",text="não")
+        result=self.tool(b,"submit",id=key,version=2,requestId="ok",text="Revisado")
+        self.assertEqual(result["status"],"review")
+        self.tool(b,"approve",error=True,id=key,version=3,requestId="a")
+        self.command("approve",id=key,version=3)
+        self.assertEqual(self.req()["tasks"][0]["status"],"done")
+        key=self.command("create",text="Uma tarefa")["id"]
+        self.command("delegate",id=key,version=0,agent="@editor")
+        self.assertEqual(self.req()["tasks"][0]["agent"],"@editor")
+        self.command("return",id=key,version=1)
+
+    def test_native_notifications(self):
+        a=self.register("editor")
+        b=self.register("analista",platform="Grok Bot")
+        self.stop(self.app)
+        self.env["MARACUJA_WAKES"]=json.dumps({
+            "editor":dict(url=self.base+"/v1/mcp/team",key="test-provider",agent="agent-editor"),
+            "analista":dict(url=self.base+"/hook",key="test-provider")})
+        self.start()
+        self.command("message",text="@editor @analista conteúdo privado do canal")
+        for _ in range(60):
+            if all(bot["wake"]=="accepted" for bot in self.req()["bots"]):
+                break
+            time.sleep(.05)
+        else:
+            self.fail("Avisos sem confirmação")
+        self.assertEqual(sorted(n for n,_ in self.mock.calls),["hook","send_chat_message"])
+        self.assertNotIn("conteúdo privado",str(self.mock.calls))
+        self.assertNotIn("test-provider",json.dumps(self.req()))
+        self.assertEqual(self.tool(a,"inbox")["messages"][0]["id"],1)
+        self.tool(a,"send",text="@analista resposta",requestId="ping")
+        self.command("message",text="@analista")
+        time.sleep(.2)
+        self.assertEqual(len(self.mock.calls),2)
+        self.assertEqual(len(self.tool(b,"inbox")["messages"]),3)
 
     def test_legacy_and_restart(self):
         self.stop(self.app)
