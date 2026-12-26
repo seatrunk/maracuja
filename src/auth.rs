@@ -38,7 +38,7 @@ pub async fn session(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
     app.sql(move|db|{
         let first=empty(db)?;
         let me=user(db,&h).ok();
-        Ok(Json(json!({"version":env!("CARGO_PKG_VERSION"),"first":first,"setup":first && protected,"name":me.as_ref().map(|u|&u.name),"admin":me.is_some_and(|u|u.admin)})))
+        Ok(Json(json!({"version":env!("CARGO_PKG_VERSION"),"first":first,"setup":first && protected,"shortcuts":me.as_ref().map(|_|board::SHORTCUTS),"name":me.as_ref().map(|u|&u.name),"admin":me.is_some_and(|u|u.admin)})))
     }).await
 }
 
@@ -121,11 +121,15 @@ pub async fn enter(State(app): State<App>, Json(data): Json<Login>) -> Result<Re
             if !admin && tx.execute("DELETE FROM invites WHERE token=? AND expires>unixepoch()",
                 [digest(data.invite.as_deref().unwrap_or(""))])?!=1 {return Err(Error(401,"Login, senha ou convite inválido."))}
             tx.execute("INSERT INTO users(name,hash,admin) VALUES(?,?,?)",params![name,hash,admin])?;
+            board::bump(&tx)?;
         }
         tx.execute("INSERT INTO sessions(token,uid,expires) SELECT ?,id,unixepoch()+604800 FROM users WHERE name=?",params![token,name])?;
         tx.commit()?;
         Ok(())
     }).await?;
+    if new {
+        app.notify();
+    }
     Ok(([(header::SET_COOKIE, app.site.cookie(&key, 604800))], "").into_response())
 }
 pub async fn logout(State(app): State<App>, h: HeaderMap) -> Result<Response> {

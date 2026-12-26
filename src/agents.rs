@@ -127,7 +127,7 @@ impl Providers {
         })
     }
     pub fn available(&self, admin: bool) -> Vec<&'static str> {
-        let mut v = vec!["Atlas"];
+        let mut v = Vec::new();
         if admin {
             if !self.llm.url.is_empty() && !self.llm.name.is_empty() {
                 v.push("LLM")
@@ -225,26 +225,6 @@ impl Providers {
             .and_then(|v| v.iter().rev().find(|x| x["action"] == "revise"))
             .and_then(|x| x["note"].as_str())
             .unwrap_or("");
-        if agent == "Atlas" {
-            let lower = title.to_lowercase();
-            let idea = if ["github", "api", "mcp"].iter().any(|s| lower.contains(s)) {
-                "Escrever um exemplo de requisição e resposta.\n2. Testar permissão negada, timeout e repetição."
-            } else if ["teste", "erro", "bug"].iter().any(|s| lower.contains(s)) {
-                "Reproduzir o problema com a menor entrada possível.\n2. Criar um teste de regressão."
-            } else if ["tela", "design", "layout"]
-                .iter()
-                .any(|s| lower.contains(s))
-            {
-                "Conferir a interface em 390 e 1440 px.\n2. Testar foco, teclado e contraste."
-            } else {
-                "Definir critérios de aceite.\n2. Documentar um exemplo e conferir o resultado."
-            };
-            let mut result = format!("1. {idea}");
-            if !revision.is_empty() {
-                result.push_str(&format!("\n3. Validar o ajuste solicitado — {revision}"));
-            }
-            return Ok(result);
-        }
         let prompt = format!(
             "Produza um plano em português com passos e critérios verificáveis. Apenas responda em texto, sem executar ações ou usar ferramentas.\nTarefa: {title}\nAjuste solicitado: {revision}"
         );

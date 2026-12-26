@@ -194,25 +194,61 @@ class Workspace(unittest.TestCase):
         self.command("message", 400, text=" ")
         self.command("message", 422, actor="bot", text="fake")
         self.command("create", 404, source=99)
-        item = self.task("Atlas")
+        item = self.task("LLM")
         key = item["id"]
         self.assertEqual(key, self.command("create", source=1)["id"])
         self.assertEqual(item["status"], "review")
         self.command("revise", id=key, version=2, text="incluir 403")
-        self.command("start", id=key, version=3)
+        self.command("start", 400, id=key, version=3)
+        self.command("start", 403, id=key, version=3, agent="Atlas")
+        self.command("start", id=key, version=3, agent="LLM")
         for _ in range(100):
             if self.req()["tasks"][0]["status"] == "review":
                 break
             time.sleep(.02)
         self.command("approve", 409, id=key, version=2)
         self.command("approve", id=key, version=5)
-        self.command("message", text="@atlas resumo")
+        self.assertEqual(self.command("message", text="/resumo")["data"]["done"],1)
         self.stop(self.app)
         self.start()
         snapshot = self.req()
         self.assertEqual(snapshot["tasks"][0]["status"], "done")
-        self.assertIn("403", snapshot["tasks"][0]["history"][4]["note"])
-        self.assertIn("Concluídas — 1", snapshot["messages"][-1]["text"])
+        self.assertIn("403", snapshot["tasks"][0]["history"][2]["note"])
+        self.assertEqual(snapshot["tasks"][0]["history"][4]["note"],"modelo respondeu")
+
+    def test_private_shortcuts(self):
+        self.assertEqual(self.req()["people"],["admin"])
+        self.assertNotIn("Atlas",self.req()["agents"])
+        self.assertEqual(self.command("message",text="/resumo")["data"],dict(queued=0,working=0,review=0,done=0))
+        self.assertEqual(self.command("message",text="/pendencias")["data"],[])
+        key=self.register("editor")
+        self.register("sem-contato")
+        self.assertEqual(self.command("message",text="/agentes")["data"],[])
+        self.tool(key,"members")
+        queued=self.command("create",text="Revisar")["id"]
+        working=self.command("create",text="Implementar")["id"]
+        self.command("take",id=working,version=0)
+        done=self.command("create",text="Concluída")["id"]
+        self.command("complete",id=done,version=0)
+        review=self.task("LLM")["id"]
+        prev=self.req()
+        self.assertEqual(self.command("message",text="/RESUMO")["data"],dict(queued=1,working=1,review=1,done=1))
+        self.assertEqual(self.command("message",text="/pendências")["data"],[review,working,queued])
+        self.assertEqual(self.command("message",text="/agentes")["data"],["editor"])
+        self.assertEqual({k for k,_ in self.command("message",text="/ajuda")["data"]},{"/resumo","/pendencias","/agentes","/ajuda"})
+        self.command("message",400,text="/desconhecido @editor")
+        self.assertEqual(self.req(),prev)
+        self.assertFalse(self.tool(key,"inbox")["messages"])
+        self.command("message",text="//ajuda")
+        self.assertEqual(self.req()["messages"][-1]["text"],"/ajuda")
+        self.req("bots",dict(action="revoke",handle="editor"))
+        self.assertEqual(self.command("message",text="/agentes")["data"],[])
+        self.login("ana",self.req("invite",{})["code"])
+        self.assertEqual(self.req()["agents"],[])
+        self.assertEqual(self.req()["people"],["admin","ana"])
+        self.assertEqual(self.command("message",text="/pendencias")["data"],[review,working,queued])
+        self.cookie=""
+        self.command("message",401,text="/resumo")
 
     def test_connectors(self):
         self.assertEqual(self.req("github", {})["items"][0]["number"], 13)
@@ -492,7 +528,8 @@ class Workspace(unittest.TestCase):
         self.start()
         self.login("admin")
         snapshot = self.req()
-        self.assertEqual([t["status"] for t in snapshot["tasks"]], ["queued", "review"])
+        self.assertEqual([t["status"] for t in snapshot["tasks"]], ["queued", "queued"])
+        self.assertIsNone(snapshot["tasks"][1]["agent"])
         self.assertEqual(snapshot["messages"][0]["author"], "Local")
 
 
