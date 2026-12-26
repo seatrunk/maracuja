@@ -3,6 +3,9 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import http.server
+import threading
+from api import Provider
 from playwright.sync_api import sync_playwright, expect
 
 
@@ -70,6 +73,10 @@ def run(browser, url, width):
     expect(p.locator('.done .card')).to_have_count(4)
     menu('[data-view=agents]')
     expect(p.locator('#settings')).to_contain_text('OpenBot')
+    for name,label in [("OpenBot","Editor"),("GrokBot","Grok · ocupado")]:
+        p.get_by_role("button",name="Testar conexão com "+name,exact=True).click()
+        expect(p.locator("#settings")).to_contain_text("Agente autorizado · "+label)
+    assert p.evaluate("document.querySelector('#page').scrollWidth <= document.querySelector('#page').clientWidth")
     menu('#exit')
     expect(p.locator('#username')).to_be_visible()
     assert not errors, errors
@@ -78,11 +85,15 @@ def run(browser, url, width):
     print('OK',width)
 
 
-with sync_playwright() as pw:
+with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:
+    mock.calls=[]
+    threading.Thread(target=mock.serve_forever,daemon=True).start()
     browser=pw.chromium.launch(executable_path=os.environ.get("CHROME"),args=['--disable-gpu'])
     for width in [1440,820,390]:
         with tempfile.TemporaryDirectory() as d:
-            env=dict(os.environ, PORT="0", MARACUJA_DATA=d, MARACUJA_EMPTY="0")
+            env=dict(os.environ, PORT="0", MARACUJA_DATA=d, MARACUJA_EMPTY="0",
+                     OPENBOT_MCP_URL=f"http://127.0.0.1:{mock.server_port}/v1/mcp/team",
+                     OPENBOT_MCP_KEY="test-provider",OPENBOT_MCP_AGENT_ID="agent-editor",GROK_OPENBOT_AGENT_ID="agent-grok")
             server=subprocess.Popen([str(Path("target/release/maracuja"))],env=env,text=True,stdout=subprocess.PIPE)
             try:
                 run(browser,server.stdout.readline().strip().split()[-1],width)
@@ -90,3 +101,5 @@ with sync_playwright() as pw:
                 server.terminate()
                 server.wait()
     browser.close()
+    mock.shutdown()
+    assert all(name=="list_agents" for name,_ in mock.calls)

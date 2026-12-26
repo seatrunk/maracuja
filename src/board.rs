@@ -169,6 +169,7 @@ pub async fn state(State(app): State<App>, h: HeaderMap) -> Result<Response> {
         let shared = snapshot(db, &cache)?;
         let private = json!({
             "members":members,"agents":providers.available(u.admin),
+            "transports":u.admin.then(||json!({"OpenBot":providers.transport("OpenBot"),"GrokBot":providers.transport("GrokBot")})),
             "github":u.admin && providers.github_ready(),"name":u.name,"admin":u.admin
         })
         .to_string();

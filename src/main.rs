@@ -93,6 +93,11 @@ async fn events(State(app): State<App>, h: HeaderMap) -> Result<Response> {
 }
 #[tokio::main(worker_threads = 2)]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    if let Some(cmd) = env::args().nth(1) {
+        let result = agents::Providers::load()?.discover(&cmd).await?;
+        println!("{result}");
+        return Ok(());
+    }
     let port = env::var("PORT")
         .unwrap_or_else(|_| "8713".into())
         .parse::<u16>()?;
@@ -160,6 +165,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/api/events", get(events))
         .route("/api/state", get(board::state))
         .route("/api/commands", post(board::command))
+        .route("/api/agents/check", post(agents::test_connection))
         .route("/api/github", post(agents::github))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(site, guard))

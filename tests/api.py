@@ -29,6 +29,39 @@ class Provider(http.server.BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.headers.get("Authorization") != "Bearer test-provider":
             return self.reply({}, 401)
+        if self.path == "/v1/mcp/team":
+            if self.headers.get("Origin") or "text/event-stream" not in self.headers.get("Accept",""):
+                return self.reply({},400)
+            if data["method"]=="initialize":
+                return self.reply(dict(id=1,jsonrpc="2.0",result=dict(protocolVersion="2025-11-25")))
+            if self.headers.get("Mcp-Session-Id")!="session-123" or self.headers.get("Mcp-Protocol-Version")!="2025-11-25":
+                return self.reply({},400)
+            if data["method"]=="notifications/initialized":
+                return self.reply({},202)
+            if data["method"]!="tools/call":
+                return self.reply({},400)
+            name=data["params"]["name"]
+            args=data["params"]["arguments"]
+            self.server.calls.append((name,args))
+            if name=="list_agents":
+                result=dict(structuredContent=dict(agents=[
+                    dict(id="agent-editor",name="Editor",busy=False),
+                    dict(id="agent-grok",name="Grok",busy=True),
+                    dict(id="agent-old",name="Old",deleting=True)]))
+            elif name=="start_task":
+                if not re.fullmatch("maracuja-[0-9a-f]{32}",args["requestId"]):
+                    return self.reply({},400)
+                self.server.awaiting=True
+                result=dict(content=[dict(type="text",text=json.dumps(dict(
+                    receipt="receipt-"+args["agentId"],taskRef="private-ref",state="queued")))])
+            elif name=="wait_for_task":
+                state="running" if self.server.awaiting else self.server.outcome
+                self.server.awaiting=False
+                result=dict(structuredContent=dict(state=state,receipt=args["receipt"] if state!="mismatch" else "other",
+                                answer="plano de "+args["receipt"][8:] if state!="running" else None))
+            else:
+                return self.reply({},400)
+            return self.reply(dict(id=data["id"],jsonrpc="2.0",result=result),event=name=="start_task")
         if self.path == "/mcp":
             method = data["method"]
             if method == "initialize":
@@ -55,6 +88,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
         self.reply({}, 400)
 
     def do_GET(self):
+        if self.path == "/v1/models" and self.headers.get("Authorization")=="Bearer test-provider":
+            return self.reply(dict(data=[dict(id="grok")]))
         if self.path == "/v1/agents/test-bot/conversation":
             return self.reply({"messages": [dict(role="assistant", text=self.server.marker+" plano"),
                                             dict(role="assistant", text="Outra conversa")]})
@@ -71,6 +106,10 @@ class Workspace(unittest.TestCase):
         self.addCleanup(mock.server_close)
         self.addCleanup(mock.shutdown)
         base = "http://127.0.0.1:" + str(mock.server_port)
+        self.mock=mock
+        self.base=base
+        mock.calls=[]
+        mock.outcome="completed"
         self.env = dict(os.environ, PORT="0", MARACUJA_DATA=temp.name, MARACUJA_EMPTY="1",
                         OPENBOT_URL=base, OPENBOT_TOKEN="test-provider", OPENBOT_AGENT_ID="test-bot",
                         LLM_KEY="test-provider", LLM_URL=base+"/chat/completions", LLM_MODEL="modelo",
@@ -132,6 +171,7 @@ class Workspace(unittest.TestCase):
         self.assertFalse(self.req()["admin"])
         self.req("invite", {}, 403)
         self.req("github", {}, 403)
+        self.req("agents/check", {"agent":"GrokBot"}, 403)
         self.command("message", text="oi")
         key = self.command("create", source=1)["id"]
         self.command("start", 403, id=key, agent="LLM", version=0)
@@ -175,6 +215,51 @@ class Workspace(unittest.TestCase):
             self.assertEqual(self.task(provider)["history"][-1]["note"], answer)
         self.assertEqual(self.task("LLM", "rejeitar")["status"], "queued")
         self.assertNotIn("test-provider", json.dumps(self.req()))
+
+    def test_remote_mcp(self):
+        self.stop(self.app)
+        self.env.update(OPENBOT_MCP_URL=self.base+"/v1/mcp/team", OPENBOT_MCP_KEY="test-provider",
+                        OPENBOT_MCP_AGENT_ID="agent-editor", GROK_OPENBOT_AGENT_ID="agent-grok")
+        self.start()
+        self.assertEqual(self.req()["transports"],{"GrokBot":"MCP","OpenBot":"MCP"})
+        self.assertEqual(self.req("agents/check",dict(agent="OpenBot"))["name"],"Editor")
+        self.assertTrue(self.req("agents/check",dict(agent="GrokBot"))["busy"])
+        self.assertEqual([n for n,a in self.mock.calls],["list_agents"]*2)
+        self.assertEqual(self.task("OpenBot")["history"][-1]["note"],"plano de agent-editor")
+        self.assertEqual(self.task("GrokBot")["history"][-1]["note"],"plano de agent-grok")
+        for outcome in ["waiting_for_person","mismatch","failed"]:
+            self.mock.outcome=outcome
+            self.assertEqual(self.task("GrokBot")["status"],"queued")
+        starts=[a["requestId"] for n,a in self.mock.calls if n=="start_task"]
+        self.assertEqual(len(starts),5)
+        self.assertEqual(len(set(starts)),5)
+        snapshot=json.dumps(self.req())
+        for secret in ["test-provider","private-ref","receipt-agent","/v1/mcp/team"]:
+            self.assertNotIn(secret,snapshot)
+        self.stop(self.app)
+        self.env["GROK_OPENBOT_AGENT_ID"]="agent-old"
+        self.start()
+        self.req("agents/check",dict(agent="GrokBot"),502)
+        self.assertEqual(self.task("GrokBot")["status"],"queued")
+        self.assertEqual(self.mock.calls[-1][0],"list_agents")
+        self.stop(self.app)
+        self.env["OPENBOT_MCP_KEY"]="bad-key"
+        self.start()
+        self.req("agents/check",dict(agent="OpenBot"),502)
+        self.req("agents/check",dict(agent="GrokBot"),502)
+
+    def test_discovery(self):
+        self.stop(self.app)
+        self.env.update(OPENBOT_MCP_URL=self.base+"/v1/mcp/team",OPENBOT_MCP_KEY="test-provider",
+                        GROK_URL=self.base+"/v1/chat/completions")
+        def discover(flag):
+            return json.loads(subprocess.check_output(["target/release/maracuja",flag],env=self.env,timeout=5))
+        self.assertEqual([r["id"] for r in discover("--openbot-agents")],["agent-editor","agent-grok"])
+        self.assertEqual(discover("--grok-models"),["grok"])
+        self.start()
+        self.assertNotIn("OpenBot",self.req()["agents"])
+        self.assertEqual(self.req("agents/check",dict(agent="GrokBot")),dict(via="xAI",name="grok"))
+        self.req("agents/check",dict(agent="Atlas"),403)
 
     def test_legacy_and_restart(self):
         self.stop(self.app)
