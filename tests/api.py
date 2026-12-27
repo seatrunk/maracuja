@@ -42,6 +42,11 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 return self.reply({},400)
             if data["method"]=="notifications/initialized":
                 return self.reply({},202)
+            if data["method"]=="tools/list":
+                tools=[dict(name="list_agents")]
+                if not getattr(self.server,"no_chats",False):
+                    tools.append(dict(name="send_chat_message"))
+                return self.reply(dict(id=data["id"],jsonrpc="2.0",result=dict(tools=tools)))
             if data["method"]!="tools/call":
                 return self.reply({},400)
             name=data["params"]["name"]
@@ -609,6 +614,67 @@ class Workspace(unittest.TestCase):
         for action in ("create","rename","remove"):
             self.req("channels",dict(action=action,id=channel,name="outro"),403)
         self.command("message",channelId=channel,text="oi")
+
+    def test_automatic_openbot(self):
+        url=self.base+"/v1/mcp/team"
+        token=self.register("editor")
+        self.stop(self.app)
+        self.env["OPENBOT_MCP_URL"]=url
+        self.start()
+        data=dict(handle="editor",url=url,key="test-provider",agent="agent-editor")
+        def setup(action,status=200,**fields):
+            return self.req("bots/openbot",dict(data,action=action,**fields),status)
+        for invalid in (self.base+"/hook","https://localhost/v1/mcp/abc","https://openbot.run.evil.test/v1/mcp/foo",
+                        "https://hooks.openbot.run/v1/mcp/abc?key=x","https://user@hooks.openbot.run/v1/mcp/abc"):
+            setup("discover",400,url=invalid)
+        setup("discover",400,key="bad")
+        self.mock.no_chats=True
+        setup("discover",400)
+        self.mock.no_chats=False
+        self.assertEqual([a["name"] for a in setup("discover")["agents"]],["Editor","Grok"])
+        setup("enable",400,agent="agent-old")
+        self.command("message",text="@editor antiga")
+        setup("enable")
+        self.assertEqual(self.req()["bots"][0]["automatic"],"Editor")
+        self.assertNotIn("test-provider",json.dumps(self.req()))
+        with closing(sqlite3.connect(self.db)) as db:
+            raw=db.execute("SELECT credential FROM openbot_routes").fetchone()[0]
+            self.assertNotIn(b"test-provider",raw)
+            self.assertNotIn(url.encode(),raw)
+        self.stop(self.app)
+        self.start()
+        self.assertTrue(self.req()["bots"][0]["wakeConfigured"])
+        second=self.register("other")
+        self.tool(second,"send",text="@editor de bot",requestId="bot")
+        channel=self.req("channels",dict(action="create",name="teste"))["id"]
+        owner=self.cookie
+        self.login("lia",self.req("invite",{})["code"])
+        setup("disable",403)
+        setup("discover",403)
+        self.command("message",text="@editor conteúdo privado",channelId=channel)
+        self.cookie=owner
+        for _ in range(80):
+            if self.req()["bots"][0]["wake"]=="accepted":break
+            time.sleep(.05)
+        else:self.fail("O aviso não foi aceito")
+        notice,=[a for n,a in self.mock.calls if n=="send_chat_message"]
+        self.assertEqual(notice["agentId"],"agent-editor")
+        self.assertIn("[3]",notice["text"])
+        self.assertNotIn("conteúdo privado",notice["text"])
+        self.tool(token,"send",text="resposta",replyTo=3,requestId="reply")
+        self.assertEqual(self.req(f"state?channel={channel}")["messages"][0]["receipts"]["editor"],"replied")
+        setup("disable")
+        self.assertFalse(self.req()["bots"][0]["wakeConfigured"])
+        setup("enable",pending=True)
+        for _ in range(80):
+            if self.req()["bots"][0]["wake"]=="accepted":break
+            time.sleep(.05)
+        notices=[a for n,a in self.mock.calls if n=="send_chat_message"]
+        self.assertEqual(len(notices),2)
+        self.assertIn("[1]",notices[1]["text"])
+        self.req("bots",dict(action="revoke",handle="editor"))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM openbot_routes").fetchone()[0],0)
 
     def test_native_notifications(self):
         a=self.register("editor")

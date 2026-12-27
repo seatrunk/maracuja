@@ -239,6 +239,22 @@ def run(browser, url, width):
     bot('ack',message=second['id'],requestId='ack-1')
     expect(p.locator('.receipt.ack')).to_have_count(1)
     menu('[data-view=agents]')
+    menu('[data-view=github]')
+    click('Respostas automáticas')
+    p.get_by_label('URL pública do OpenBot').fill(mock.url)
+    p.get_by_label('Chave do OpenBot').fill('test-provider')
+    click('Verificar conexão')
+    p.get_by_label('Agente do OpenBot').select_option('agent-editor')
+    click('Ativar respostas')
+    expect(p.locator('dialog')).not_to_be_visible()
+    expect(p.locator('.hubGrid')).to_contain_text('1 com respostas ativas')
+    click('Respostas automáticas')
+    expect(p.locator('#detail')).to_contain_text('Ativas · Editor')
+    expect(p.get_by_label('Chave do OpenBot')).to_have_value('')
+    click('Desativar respostas')
+    expect(p.locator('dialog')).not_to_be_visible()
+    expect(p.locator('.hubGrid')).not_to_contain_text('1 com respostas ativas')
+    menu('[data-view=agents]')
     click('Nova equipe')
     p.get_by_label('Nome da equipe').fill('Produto')
     p.get_by_role('checkbox').check()
@@ -382,6 +398,7 @@ def run(browser, url, width):
 
 
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:
+    mock.url=f"http://127.0.0.1:{mock.server_port}/v1/mcp/team"
     mock.calls=[]
     mock.outcome='completed'
     threading.Thread(target=mock.serve_forever,daemon=True).start()
