@@ -10,6 +10,7 @@ pub struct Setup {
     agent: Option<String>,
     #[serde(default)]
     pending: bool,
+    message: Option<i64>,
 }
 
 fn access(db: &Connection, h: &HeaderMap, handle: &str, disable: bool) -> Result<auth::User> {
@@ -44,6 +45,14 @@ fn access(db: &Connection, h: &HeaderMap, handle: &str, disable: bool) -> Result
     Ok(u)
 }
 
+fn credentials(app: &App, pid: i64, handle: &str, secret: Vec<u8>) -> agents::Reply<[String; 3]> {
+    app.vault
+        .open(&format!("openbot/{pid}/{handle}"), secret)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .ok_or("Não foi possível abrir a conexão salva. Reconecte o OpenBot.")
+}
+
 pub async fn configure(
     State(app): State<App>,
     h: HeaderMap,
@@ -57,6 +66,64 @@ pub async fn configure(
         .await?;
     let pid = u.pid;
     let handle = p.handle;
+    if p.action == "check" {
+        let id = handle.clone();
+        let secret = app
+            .sql(move |db| {
+                let current = access(db, &h, &id, false)?;
+                if current.id != u.id || current.pid != pid {
+                    return Err(Error(403, "Sessão alterada."));
+                }
+                db.query_row(
+                    "SELECT credential FROM openbot_routes WHERE handle=?",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or(Error(404, "Ative as respostas automáticas primeiro."))
+            })
+            .await?;
+        let [url, key, agent] =
+            credentials(&app, pid, &handle, secret).map_err(|msg| Error(400, msg))?;
+        let _slot = app
+            .slots
+            .try_acquire()
+            .map_err(|_| Error(429, "Tente novamente em instantes."))?;
+        let agents =
+            agents::discover_chats(&app.agents.client, &url, &key, app.site.public.is_some())
+                .await
+                .map_err(|msg| Error(400, msg))?;
+        let selected = agents.iter().find(|a| a["id"] == agent).ok_or(Error(
+            400,
+            "O agente salvo não está autorizado. Confira a seleção no OpenBot.",
+        ))?;
+        return Ok(Json(
+            json!({"name":selected["name"],"busy":selected["busy"]}),
+        ));
+    }
+    if p.action == "retry" {
+        let mid = p.message.ok_or(Error(400, "Escolha a menção."))?;
+        app.sql(move|db|{
+            let tx=db.transaction()?;
+            let current=access(&tx,&h,&handle,false)?;
+            if current.id!=u.id || current.pid!=pid {return Err(Error(403,"Sessão alterada."))}
+            let changed=tx.execute(
+                "UPDATE bot_inbox SET wake=1 WHERE handle=?1 AND message=?2 AND pending=1 AND wake=0
+                 AND EXISTS(SELECT 1 FROM openbot_routes WHERE handle=?1)
+                 AND EXISTS(SELECT 1 FROM messages m JOIN channels c ON c.id=m.channel_id
+                     WHERE m.id=?2 AND m.pid=?3 AND m.bot=0 AND c.pid=m.pid AND c.archived=0)
+                 AND NOT EXISTS(SELECT 1 FROM bot_notices WHERE handle=?1 AND message=?2
+                     AND (status='sending' OR attempt>=?4))",
+                params![handle,mid,pid,now()-60000])?;
+            if changed==0 {return Err(Error(409,"Confira se a menção continua pendente e aguarde um minuto após o último aviso."))}
+            projects::log(&tx,pid,&u.name,"Solicitou novo aviso para",&format!("@{handle} · #{mid}"))?;
+            bump(&tx,pid)?;
+            tx.commit()?;
+            Ok(())
+        }).await?;
+        app.notify(pid);
+        return Ok(Json(json!({"queued":true})));
+    }
     let route = if disable {
         None
     } else {
@@ -154,7 +221,7 @@ async fn dispatch(app: &App) -> Result<()> {
     let routes = app
         .sql(|db| {
             let mut q = db.prepare_cached(
-                "SELECT b.pid,b.handle,o.credential,o.generation,max(i.message)
+                "SELECT b.pid,b.handle,o.credential,o.generation
             FROM openbot_routes o JOIN bots b USING(handle) JOIN bot_inbox i USING(handle)
             JOIN messages m ON m.id=i.message JOIN channels c ON c.id=m.channel_id
             LEFT JOIN bot_limits l ON l.handle=b.handle
@@ -168,69 +235,35 @@ async fn dispatch(app: &App) -> Result<()> {
                     r.get::<_, String>(1)?,
                     r.get::<_, Vec<u8>>(2)?,
                     r.get::<_, String>(3)?,
-                    r.get::<_, i64>(4)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .await?;
-    for (pid, handle, secret, generation, mid) in routes {
-        let id = handle.clone();
-        let version = generation.clone();
-        let claimed=app.sql(move|db|{
-            let tx=db.transaction()?;
-            if tx.execute("UPDATE bots SET wake_status='sending',last_wake=? WHERE handle=?
-                AND token IS NOT NULL AND EXISTS(SELECT 1 FROM openbot_routes WHERE handle=? AND generation=?)
-                AND EXISTS(SELECT 1 FROM bot_inbox WHERE handle=? AND message=? AND pending=1 AND wake=1)
-                AND NOT EXISTS(SELECT 1 FROM bot_limits WHERE handle=? AND send=0)",
-                params![now(),id,id,version,id,mid,id])?==0{return Ok(Vec::new())}
-            let ids=tx.prepare_cached("SELECT i.message FROM bot_inbox i JOIN messages m ON i.message=m.id
-                WHERE i.handle=? AND i.message<=? AND i.wake=1 AND i.pending=1 AND m.bot=0
-                ORDER BY i.message LIMIT 30")?.query_map(params![id,mid],|r|r.get::<_,i64>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            tx.execute("UPDATE bot_inbox SET wake=0 WHERE handle=? AND message<=? AND wake=1",params![id,ids.last()])?;
-            bump(&tx,pid)?;
-            tx.commit()?;
-            Ok(ids)
-        }).await?;
-        if claimed.is_empty() {
+    for (pid, handle, secret, generation) in routes {
+        if pid == 1 && wake::configured(&handle, "OpenBot") {
             continue;
         }
+        let id = handle.clone();
+        let version = generation.clone();
+        let claimed = app
+            .sql(move |db| wake::claim(db, pid, &id, "OpenBot", Some(&version)))
+            .await?;
+        let Some(batch) = claimed else { continue };
         app.notify(pid);
         let app = app.clone();
         tokio::spawn(async move {
-            let credentials = app
-                .vault
-                .open(&format!("openbot/{pid}/{handle}"), secret)
-                .ok()
-                .and_then(|s| serde_json::from_str::<[String; 3]>(&s).ok());
-            let sent = if let Some([url, key, agent]) = credentials {
-                app.agents
-                    .signal(&url, &key, Some(&agent), &handle, &claimed)
-                    .await
-            } else {
-                false
+            let sent = match credentials(&app, pid, &handle, secret) {
+                Ok([url, key, agent]) => {
+                    app.agents
+                        .signal(&url, &key, Some(&agent), &handle, &batch.ids)
+                        .await
+                }
+                Err(reason) => Err(reason),
             };
-            let result = app
-                .sql(move |db| {
-                    db.execute(
-                        "UPDATE bots SET wake_status=? WHERE handle=? AND EXISTS
-                    (SELECT 1 FROM openbot_routes WHERE handle=? AND generation=?)",
-                        params![
-                            if sent { "accepted" } else { "unknown" },
-                            handle,
-                            handle,
-                            generation
-                        ],
-                    )?;
-                    bump(db, pid)?;
-                    Ok(())
-                })
-                .await;
-            if let Err(e) = result {
+            if let Err(e) = wake::finish(&app, pid, handle, batch, Some(generation), sent).await {
                 eprintln!("{}", e.1)
             }
-            app.notify(pid);
         });
     }
     Ok(())

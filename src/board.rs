@@ -184,8 +184,10 @@ fn snapshot(db: &Connection, cache: &Cache, pid: i64, channel: i64) -> Result<Ar
             "SELECT i.message,i.handle,CASE WHEN i.pending THEN 'pending'
                 WHEN EXISTS(SELECT 1 FROM bot_replies r JOIN messages m ON m.id=r.message
                     WHERE r.parent=i.message AND m.bot=1 AND m.author='@'||i.handle) THEN 'replied'
-                ELSE 'ack' END,i.fetched
+                ELSE 'ack' END,i.fetched,n.status,n.attempt,n.reason,
+                i.wake AND EXISTS(SELECT 1 FROM openbot_routes WHERE handle=i.handle)
              FROM bot_inbox i JOIN bots b USING(handle) JOIN messages src ON src.id=i.message
+             LEFT JOIN bot_notices n ON n.handle=i.handle AND n.message=i.message
              WHERE i.message>=? AND b.pid=? AND src.channel_id=? AND b.token IS NOT NULL
              ORDER BY i.message,i.handle",
         )?;
@@ -200,6 +202,12 @@ fn snapshot(db: &Connection, cache: &Cache, pid: i64, channel: i64) -> Result<Ar
                 let handle = row.get::<_, String>(1)?;
                 if let Some(at) = row.get::<_, Option<i64>>(3)? {
                     m["fetched"][&handle] = json!(at);
+                }
+                if row.get::<_, bool>(7)? {
+                    m["notices"][&handle] = json!({"status":"queued"});
+                } else if let Some(status) = row.get::<_, Option<String>>(4)? {
+                    m["notices"][&handle] = json!({"status":status,"at":row.get::<_,i64>(5)?,
+                        "reason":row.get::<_,Option<String>>(6)?});
                 }
                 m["receipts"][handle] = json!(row.get::<_, String>(2)?);
             }

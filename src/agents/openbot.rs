@@ -167,7 +167,11 @@ impl Session {
         }
         let result = &reply["result"];
         if !reply["error"].is_null() || result["isError"] == true {
-            return Err(DENIED);
+            return Err(if name == "send_chat_message" {
+                "O OpenBot recusou o aviso. Confira Chats, o agente autorizado e a cota da conexão."
+            } else {
+                DENIED
+            });
         }
         if result["structuredContent"].is_object() {
             return Ok(result["structuredContent"].clone());
@@ -274,7 +278,10 @@ pub(super) async fn notify_chat(
             json!({"agentId":agent,"text":text,"requestId":request_id}),
         )
         .await?;
-    if result["messageId"].is_null() && result["alreadyApplied"] != true {
+    if result["alreadyApplied"] == true {
+        return Err("O OpenBot identificou um aviso repetido. Confira o chat do agente.");
+    }
+    if result["messageId"].is_null() {
         return Err(FORMAT);
     }
     Ok(())

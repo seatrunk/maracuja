@@ -67,6 +67,103 @@ pub fn start(app: &App) {
     }
 }
 
+// Reserve exactly the messages in the outgoing notice before doing any I/O.
+// A restart or timeout must never automatically duplicate a paid execution.
+pub(super) struct Batch {
+    pub ids: Vec<i64>,
+    at: u64,
+}
+
+pub(super) fn claim(
+    db: &mut Connection,
+    pid: i64,
+    handle: &str,
+    platform: &str,
+    generation: Option<&str>,
+) -> Result<Option<Batch>> {
+    let tx = db.transaction()?;
+    let at = now();
+    let web = generation.is_some();
+    let grok = platform == "Grok Bot";
+    let changed=tx.execute(
+        "UPDATE bots SET wake_status='sending',last_wake=?1
+         WHERE handle=?2 AND pid=?3 AND platform=?4 AND token IS NOT NULL AND phase='active'
+         AND coalesce(last_wake,0)<?1-60000
+         AND NOT EXISTS(SELECT 1 FROM bot_limits WHERE handle=?2 AND send=0)
+         AND ((?5 IS NOT NULL AND EXISTS(SELECT 1 FROM openbot_routes WHERE handle=?2 AND generation=?5))
+          OR (?5 IS NULL AND pid=1 AND (SELECT admin FROM users WHERE id=bots.owner)=1))",
+        params![at,handle,pid,platform,generation])?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    let ids = tx
+        .prepare_cached(
+            "SELECT i.message FROM bot_inbox i JOIN messages m ON m.id=i.message
+         JOIN channels c ON c.id=m.channel_id AND c.pid=m.pid AND c.archived=0
+         WHERE i.handle=? AND i.pending=1 AND i.wake=1 AND m.bot=0 AND m.pid=?
+         AND m.created>? ORDER BY CASE WHEN ? THEN -i.message ELSE i.message END LIMIT ?",
+        )?
+        .query_map(
+            params![
+                handle,
+                pid,
+                if web { 0 } else { at - 600000 },
+                grok,
+                if grok { 1 } else { 30 }
+            ],
+            |r| r.get(0),
+        )?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    if grok {
+        // The existing Grok webhook is a single inbox notification.
+        tx.execute(
+            "UPDATE bot_inbox SET wake=0 WHERE handle=? AND wake=1",
+            [handle],
+        )?;
+    } else {
+        let mut clear =
+            tx.prepare_cached("UPDATE bot_inbox SET wake=0 WHERE handle=? AND message=?")?;
+        let mut record=tx.prepare_cached("INSERT OR REPLACE INTO bot_notices(handle,message,attempt,status) VALUES(?,?,?,'sending')")?;
+        for mid in &ids {
+            clear.execute(params![handle, mid])?;
+            record.execute(params![handle, mid, at])?;
+        }
+    }
+    bump(&tx, pid)?;
+    tx.commit()?;
+    Ok(Some(Batch { ids, at }))
+}
+
+pub(super) async fn finish(
+    app: &App,
+    pid: i64,
+    handle: String,
+    batch: Batch,
+    generation: Option<String>,
+    sent: agents::Reply<()>,
+) -> Result<()> {
+    app.sql(move|db|{
+        let tx=db.transaction()?;
+        let status=if sent.is_ok() {"accepted"} else {"unknown"};
+        tx.execute("UPDATE bots SET wake_status=?1 WHERE handle=?2 AND token IS NOT NULL AND last_wake=?3
+            AND (?4 IS NULL OR EXISTS(SELECT 1 FROM openbot_routes WHERE handle=?2 AND generation=?4))",
+            params![status,handle,batch.at,generation])?;
+        // Only static local diagnostics, never a remote body, URL, key or chat text.
+        for mid in batch.ids {
+            tx.execute("UPDATE bot_notices SET status=?,reason=? WHERE handle=? AND message=? AND attempt=?",
+                params![status,sent.err(),handle,mid,batch.at])?;
+        }
+        bump(&tx,pid)?;
+        tx.commit()?;
+        Ok(())
+    }).await?;
+    app.notify(pid);
+    Ok(())
+}
+
 async fn dispatch_one(app: &App, handle: &str, route: &Route) -> Result<()> {
     let key = handle.to_owned();
     let platform = if route.agent.is_some() {
@@ -74,20 +171,11 @@ async fn dispatch_one(app: &App, handle: &str, route: &Route) -> Result<()> {
     } else {
         "Grok Bot"
     };
-    let claimed=app.sql(move|db|{
-        let tx=db.transaction()?;
-        let Some((id,))=tx.query_row(
-            "SELECT i.message FROM bot_inbox i JOIN bots b USING(handle) JOIN messages m ON m.id=i.message
-            WHERE b.pid=1 AND m.pid=b.pid AND (SELECT admin FROM users WHERE id=b.owner)=1 AND i.handle=? AND b.platform=? AND b.token IS NOT NULL AND i.pending=1 AND i.wake=1
-            AND m.created>? AND coalesce(b.last_wake,0)<? ORDER BY i.message DESC LIMIT 1",
-            params![key,platform,now()-600000,now()-60000],|r|Ok((r.get::<_,i64>(0)?,))).optional()? else{return Ok(None)};
-        // Claim before the network request. A timeout or restart must not duplicate a paid run.
-        tx.execute("UPDATE bot_inbox SET wake=0 WHERE handle=? AND wake=1",[&key])?;
-        tx.execute("UPDATE bots SET last_wake=?,wake_status='sending' WHERE handle=?",params![now(),key])?;
-        tx.commit()?;
-        Ok(Some(id))
-    }).await?;
-    let Some(mid) = claimed else { return Ok(()) };
+    let claimed = app
+        .sql(move |db| claim(db, 1, &key, platform, None))
+        .await?;
+    let Some(batch) = claimed else { return Ok(()) };
+    app.notify(1);
     let sent = app
         .agents
         .signal(
@@ -95,19 +183,8 @@ async fn dispatch_one(app: &App, handle: &str, route: &Route) -> Result<()> {
             &route.key,
             route.agent.as_deref(),
             handle,
-            &[mid],
+            &batch.ids,
         )
         .await;
-    let key = handle.to_owned();
-    app.sql(move |db| {
-        db.execute(
-            "UPDATE bots SET wake_status=? WHERE handle=? AND token IS NOT NULL",
-            params![if sent { "accepted" } else { "unknown" }, key],
-        )?;
-        bump(db, 1)?;
-        Ok(())
-    })
-    .await?;
-    app.notify(1);
-    Ok(())
+    finish(app, 1, handle.to_owned(), batch, None, sent).await
 }
