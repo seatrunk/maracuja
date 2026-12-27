@@ -23,6 +23,15 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
     ")?;
     bots::init(&tx)?;
     projects::init(&tx)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS email_invites(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        token BLOB NOT NULL UNIQUE REFERENCES invites(token) ON DELETE CASCADE,
+        pid INTEGER NOT NULL REFERENCES projects(id),
+        recipient TEXT NOT NULL COLLATE NOCASE,
+        UNIQUE(pid,recipient));",
+    )?;
+    tx.execute("DELETE FROM invites WHERE expires<=unixepoch()", [])?;
     channels::init(&tx)?;
     github::init(&tx)?;
     let has_author: bool = tx.query_row(

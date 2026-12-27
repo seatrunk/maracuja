@@ -81,6 +81,8 @@ pub fn details(db: &Connection, u: &auth::User) -> rusqlite::Result<Value> {
     let mut data =
         json!({"squads":squads,"id":pid,"role":u.role,"proposals":u.proposals,"requests":requests});
     if u.admin {
+        data["invitations"]=json!(rows(db,"SELECT json_object('id',e.id,'email',e.recipient,'expires',i.expires,'role',i.role,'proposals',i.proposals)
+            FROM email_invites e JOIN invites i USING(token) WHERE e.pid=? AND i.expires>unixepoch() ORDER BY e.id DESC",[pid])?);
         data["directory"]=json!(rows(db,"SELECT json_object('name',u.name,'role',a.role,'proposals',a.proposals)
             FROM users u LEFT JOIN access a ON a.uid=u.id AND a.pid=? WHERE u.admin=0 ORDER BY u.name",[pid])?);
         data["log"] = json!(rows(

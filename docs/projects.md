@@ -12,8 +12,10 @@ A remoção arquiva as mensagens no banco e encerra as menções pendentes naque
 
 1. Confira o projeto no topo da tela. Abra **Acessos → Convidar pessoa**.
 2. Escolha **Membro** para conversar, criar e revisar tarefas ou **Observador** para somente ler. Ambos veem o histórico do projeto. Se quiser que um membro traga seus agentes, marque **Permitir solicitar bots para este projeto**.
-3. Clique em **Gerar convite**. Compartilhe o código em privado. Quem o receber tem 30 minutos para escolher **Tenho um convite**, criar uma conta e entrar no projeto. Cada código vale uma vez e pode ser usado por qualquer pessoa que o receber.
+3. Com o [envio por e-mail](email.md) configurado, informe o destinatário e clique em **Enviar convite**. O link vale por 7 dias. Um novo envio para o mesmo endereço e projeto substitui o anterior. Em **Acessos**, você pode cancelar um convite pendente. Para compartilhar em privado, escolha **Gerar link** ou **Gerar convite**. O código e o link manuais valem por 30 minutos.
 4. Para dar acesso a quem já tem uma conta, abra **Acessos → Incluir pessoa** no projeto de destino. A lista completa de contas fica visível apenas ao administrador.
+
+Cada convite é de uso único. Quem tiver o link poderá aceitá-lo com uma conta existente ou criar uma nova. Abrir o link apenas mostra o projeto e a função. O acesso só é concedido ao aceitar.
 
 Em **Acessos → Editar acesso**, retirar a autorização de solicitar bots, tornar a pessoa observadora ou removê-la revoga também as credenciais e pedidos de seus bots naquele projeto. A conta continua existindo. Uma nova concessão não reativa chaves revogadas. As últimas 20 alterações aparecem em **Atividade de acesso**.
 

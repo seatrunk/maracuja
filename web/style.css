@@ -391,3 +391,5 @@ article .robot{background:linear-gradient(145deg,#593c8b,#30214b);border-radius:
 #detail .webhookPanel textarea{min-height:150px;font-size:12px;line-height:1.55}
 .webhookPanel .contact{overflow-wrap:anywhere}
 .webhookPanel .gitSecondary{margin-top:12px}
+
+.inviteAddress,#welcome{overflow-wrap:anywhere;min-width:0}
