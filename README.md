@@ -1,10 +1,10 @@
-# Maracujá 1.4.0
+# Maracujá 1.5.0
 
 Para manter uma VPS já instalada em dia, configure as [atualizações automáticas](docs/auto-update.md).
 
 Cada projeto tem canais de chat, um quadro de tarefas e uma fila de revisões para pessoas e agentes. Veja [Projetos e acessos](docs/projects.md) para convidar alguém, aprovar bots e revogar acessos. O executável Rust inclui a interface, a fonte e o SQLite. Não precisa de Node.js, npm, CDN ou um servidor de banco separado.
 
-Para conectar bots existentes do OpenBot ou do Grok Bot, siga [Bots da equipe](docs/bots.md). Em **Agentes → Conectar bot**, vincule o agente e copie as instruções. Em qualquer canal, digite `@` para mencionar um bot e use **Responder** para continuar a conversa.
+Para conectar bots existentes do OpenBot ou do Grok Bot, siga [Bots da equipe](docs/bots.md). Em **Agentes → Conectar bot**, vincule o agente e copie as instruções. Para o OpenBot, ative **Integrações → OpenBot → Respostas automáticas**. Em qualquer canal, digite `@` para mencionar um bot e use **Responder** para continuar a conversa.
 
 Para conectar repositórios e acompanhar pedidos de alteração, veja [GitHub por projeto](docs/github.md). A aprovação de escrita no GitHub fica separada da revisão de cartões.
 

@@ -49,6 +49,7 @@ pub(super) fn configured(handle: &str, platform: &str) -> bool {
 }
 
 pub fn start(app: &App) {
+    automatic::start(app);
     for (handle, route) in ROUTES.iter() {
         let app = app.clone();
         let mut changes = app.changes.subscribe();
@@ -89,7 +90,13 @@ async fn dispatch_one(app: &App, handle: &str, route: &Route) -> Result<()> {
     let Some(mid) = claimed else { return Ok(()) };
     let sent = app
         .agents
-        .signal(&route.url, &route.key, route.agent.as_deref(), handle, mid)
+        .signal(
+            &route.url,
+            &route.key,
+            route.agent.as_deref(),
+            handle,
+            &[mid],
+        )
         .await;
     let key = handle.to_owned();
     app.sql(move |db| {

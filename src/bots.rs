@@ -2,7 +2,9 @@
 use super::*;
 use crate::board::{bump, history, now, post, save};
 use rusqlite::{OptionalExtension, params};
+mod automatic;
 mod tools;
+pub use automatic::configure;
 mod wake;
 pub use wake::start;
 
@@ -11,6 +13,11 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     CREATE TABLE IF NOT EXISTS bots(
         handle TEXT PRIMARY KEY, platform TEXT NOT NULL, token BLOB UNIQUE,
         board INTEGER NOT NULL, seen INTEGER, last_wake INTEGER, wake_status TEXT);
+    CREATE TABLE IF NOT EXISTS openbot_routes(
+        handle TEXT PRIMARY KEY REFERENCES bots(handle),agent_name TEXT NOT NULL,
+        credential BLOB NOT NULL, generation TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS remove_openbot_route AFTER UPDATE OF token ON bots WHEN NEW.token IS NULL
+        BEGIN DELETE FROM openbot_routes WHERE handle=NEW.handle; END;
     CREATE TABLE IF NOT EXISTS bot_limits(
         handle TEXT PRIMARY KEY REFERENCES bots(handle),send INTEGER NOT NULL,make INTEGER NOT NULL,
         delegate INTEGER NOT NULL,submit INTEGER NOT NULL);
@@ -49,10 +56,10 @@ pub fn roster(
 ) -> rusqlite::Result<Vec<Value>> {
     let mut query = db.prepare_cached(
         "SELECT b.handle,b.platform,b.board,b.seen,b.wake_status,c.checked,
-            (SELECT count(*) FROM bot_inbox i WHERE i.handle=b.handle AND i.pending=1), n.name,u.name,b.owner,b.since_id,u.admin
+            (SELECT count(*) FROM bot_inbox i WHERE i.handle=b.handle AND i.pending=1), n.name,u.name,b.owner,b.since_id,u.admin,o.agent_name
          FROM bots b LEFT JOIN bot_identity_checks c USING(handle)
          LEFT JOIN bot_display_names n USING(handle)
-         JOIN users u ON u.id=b.owner WHERE b.pid=? AND b.token IS NOT NULL ORDER BY b.handle",
+         JOIN users u ON u.id=b.owner LEFT JOIN openbot_routes o ON o.handle=b.handle WHERE b.pid=? AND b.token IS NOT NULL ORDER BY b.handle",
     )?;
     query
         .query_map([pid], |row| {
@@ -70,8 +77,9 @@ pub fn roster(
                 "handle":row.get::<_,String>(0)?, "platform":row.get::<_,String>(1)?,
                 "board":row.get::<_,bool>(2)?, "pending":row.get::<_,i64>(6)?,
                 "seen":private_time(3)?, "identityChecked":private_time(5)?,
-                "wakeConfigured":if admin {Some(pid==1 && row.get::<_,bool>(11)? && wake::configured(&row.get::<_,String>(0)?,&row.get::<_,String>(1)?))}else{None},
-                "wake":if admin{row.get::<_,Option<String>>(4)?}else{None}
+                "automatic":if admin || own {row.get::<_,Option<String>>(12)?}else{None},
+                "wakeConfigured":if admin || own {Some(row.get::<_,Option<String>>(12)?.is_some() || pid==1 && row.get::<_,bool>(11)? && wake::configured(&row.get::<_,String>(0)?,&row.get::<_,String>(1)?))}else{None},
+                "wake":if admin || own{row.get::<_,Option<String>>(4)?}else{None}
             }))
         })?
         .collect()
@@ -385,7 +393,7 @@ pub fn address(
             .unwrap_or("")
             .to_ascii_lowercase();
         if valid(&handle) && sender != Some(&handle) {
-            db.execute("INSERT OR IGNORE INTO bot_inbox(handle,message,wake) SELECT handle,?,? FROM bots WHERE handle=? AND token IS NOT NULL AND pid=(SELECT pid FROM messages WHERE id=?)",params![mid,wake,handle,mid])?;
+            db.execute("INSERT OR IGNORE INTO bot_inbox(handle,message,wake) SELECT handle,?,(? OR (? AND EXISTS(SELECT 1 FROM openbot_routes WHERE handle=bots.handle))) FROM bots WHERE handle=? AND token IS NOT NULL AND pid=(SELECT pid FROM messages WHERE id=?)",params![mid,wake,sender.is_none(),handle,mid])?;
         }
     }
     Ok(())

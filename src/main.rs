@@ -157,6 +157,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/api/channels", post(channels::manage))
         .route("/api/projects", post(projects::manage))
         .route("/api/bots", post(bots::manage))
+        .route("/api/bots/openbot", post(bots::configure))
         .route(
             "/favicon.svg",
             get(|| async {

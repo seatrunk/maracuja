@@ -198,6 +198,60 @@ impl Session {
     }
 }
 
+// Only contact the OpenBot public relay. The local mock must match the
+// operator's configured endpoint exactly, and is disabled on public sites.
+pub(crate) async fn discover_chats(
+    client: &Client,
+    url: &str,
+    key: &str,
+    public: bool,
+) -> Reply<Vec<Value>> {
+    let invalid = "Copie o endereço HTTPS público do OpenBot, sem parâmetros ou credenciais.";
+    let dest = Url::parse(url).map_err(|_| invalid)?;
+    let relay = dest.scheme() == "https"
+        && dest.domain().is_some_and(|d| d.ends_with(".openbot.run"))
+        && dest.port().is_none()
+        && dest
+            .path()
+            .strip_prefix("/v1/mcp/")
+            .is_some_and(|id| valid_id(id) && id.len() <= 128);
+    let local =
+        !public && dest.host_str() == Some("127.0.0.1") && env_value("OPENBOT_MCP_URL") == url;
+    if !(relay || local)
+        || !dest.username().is_empty()
+        || dest.password().is_some()
+        || dest.query().is_some()
+        || dest.fragment().is_some()
+    {
+        return Err(invalid);
+    }
+    if key.is_empty() || key.len() > 2048 || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("Confira a chave de acesso do OpenBot.");
+    }
+    let ob = OpenBot {
+        url: dest.to_string(),
+        key: key.to_owned(),
+        agent: String::new(),
+        grok: String::new(),
+    };
+    let mut session = ob.connect(client).await?;
+    let req = json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}});
+    let reply = read(session.send(req).await?, Some(2)).await?;
+    session.next = 2;
+    let tools = reply["result"]["tools"].as_array().ok_or(FORMAT)?;
+    if !tools.iter().any(|t| t["name"] == "send_chat_message") {
+        return Err("Ative Chats na conexão do OpenBot para receber menções.");
+    }
+    if !tools.iter().any(|t| t["name"] == "list_agents") {
+        return Err("Ative Tasks na conexão do OpenBot para listar os agentes autorizados.");
+    }
+    let agents = session.agents().await?;
+    if agents.is_empty() {
+        return Err("Nenhum agente disponível nessa conexão.");
+    }
+    Ok(agents)
+}
+
 pub(super) async fn notify_chat(
     client: &Client,
     url: &str,
@@ -220,7 +274,7 @@ pub(super) async fn notify_chat(
             json!({"agentId":agent,"text":text,"requestId":request_id}),
         )
         .await?;
-    if result["messageId"].is_null() {
+    if result["messageId"].is_null() && result["alreadyApplied"] != true {
         return Err(FORMAT);
     }
     Ok(())

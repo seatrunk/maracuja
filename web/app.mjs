@@ -706,6 +706,8 @@ function showOptions(options,label){
 const receiptNames={pending:'Na caixa',ack:'Confirmou',replied:'Respondeu'}
 function deliveryHint(bot){
   if(!bot?.abilities.send)return 'O bot está sem permissão para publicar mensagens. Peça ao administrador para revisar as permissões.'
+  if(bot.automatic)return 'Respostas automáticas via '+bot.automatic+'. Menções de pessoas são agrupadas por até um minuto. O aceite do aviso não garante uma resposta.'
+  if(bot.platform==='OpenBot'&&bot.mine&&!bot.wakeConfigured)return 'O Maracujá não envia avisos automáticos a este bot. Ative as respostas para que o OpenBot receba cada nova menção da equipe.'
   if(bot.wakeConfigured===false)return 'O Maracujá não envia avisos automáticos a este bot. Para responder sozinho, ele precisa de uma rotina que consulte maracuja_inbox na plataforma de origem.'
   if(bot.wakeConfigured)return 'Avisos automáticos ativos para menções do administrador. O aceite do aviso pela plataforma não confirma a leitura da mensagem.'
   return 'A conexão MCP permite consultar a caixa. A execução automática depende de uma rotina ou aviso na plataforma do bot.'
@@ -720,6 +722,7 @@ function deliveryDetails(handle,status,fetched){
   if(status==='pending'&&bot?.abilities.send){
     $('#detail').append(copyField('Para testar no agente de origem','Consulte maracuja_members e confira se você é @'+handle+'. Se for, consulte maracuja_inbox. Responda à minha mensagem de teste com maracuja_send usando o ID da menção em replyTo e um requestId único. Preserve dados privados.'))
   }
+  if(bot?.platform==='OpenBot'&&bot.mine&&!bot.wakeConfigured)$('#detail').append(button('Ativar respostas automáticas',()=>automaticForm(bot),'primary'))
   if(bot&&(state.admin||bot.mine))$('#detail').append(button('Gerenciar bot',()=>editBot(bot)))
 }
 function channelInfo(){
@@ -975,6 +978,107 @@ function updateContact(){
   status.textContent=bot?.seen?'Contato MCP · '+(bot.identityChecked?'Identidade consultada · @'+bot.handle:'Aguardando consulta de identidade'):'Aguardando contato do conector…'
   status.title=bot?.seen?'Último contato em '+new Date(bot.seen).toLocaleString('pt-BR'):''
 }
+function automaticPicker(bots){
+  if(bots.length===1)return automaticForm(bots[0])
+  modal('OpenBot','Respostas automáticas')
+  for(const bot of bots){
+    const item=button('',()=>automaticForm(bot),'bar line')
+    item.append(el('span','@'+bot.handle,'grow'),el('small',bot.automatic?'Ativas':'Configurar'),icon('chevron-right'))
+    $('#detail').append(item)
+  }
+}
+function automaticForm(bot){
+  const handle=bot.handle
+  modal('OpenBot · @'+handle,'Respostas automáticas')
+  const root=$('#detail')
+  if(bot.automatic){
+    root.append(el('div','Ativas · '+bot.automatic,'contact confirmed'),
+      el('p',deliveryHint(bot)),button('Desativar respostas',async e=>{
+        const b=e.currentTarget
+        b.disabled=true
+        try{
+          await api('bots/openbot',{action:'disable',handle})
+          dialog.close()
+          await refresh()
+          showToast('Respostas desativadas. A chave de saída foi removida do Maracujá.')
+        }catch(error){showError(error.message);b.disabled=false}
+      },'gitDanger'))
+  }
+  if(!bot.mine){
+    root.append(el('p','A pessoa responsável por este bot configura a conexão.'))
+    return
+  }
+  if(bot.wakeConfigured&&!bot.automatic){
+    root.append(el('p','Os avisos deste bot são gerenciados pela configuração do servidor.'))
+    return
+  }
+  if(!bot.abilities.send){
+    root.append(el('p','Ative a permissão de publicar mensagens antes de continuar.'))
+    return
+  }
+  if(!bot.seen)root.append(el('p','O agente ainda não acessou o Maracujá. Adicione o conector MCP no OpenBot para que ele possa responder.'))
+  const steps=el('ol','','openbotSteps')
+  steps.append(el('li','No OpenBot, abra Server Settings → MCP access → New connection.'),
+    el('li','Selecione apenas o agente de @'+handle+' e permita Tasks e Chats. Isso permite listar agentes e enviar avisos ao chat principal.'),
+    el('li','Escolha On another computer or in the cloud. Crie a conexão e copie a URL pública e a chave abaixo.'))
+  const link=el('a','Guia do OpenBot ↗')
+  link.href='https://github.com/openbot-hub/openbot/blob/main/docs/openbot-mcp-remote.md'
+  link.target='_blank'
+  link.rel='noopener noreferrer'
+  const url=el('input'),key=el('input')
+  url.type='url'
+  key.type='password'
+  url.placeholder='https://…openbot.run/v1/mcp/…'
+  key.placeholder='Chave da conexão criada no OpenBot'
+  const field=(name,input)=>{
+    const label=el('label',name,'botNameField')
+    input.autocomplete='off'
+    input.spellcheck=false
+    label.append(input)
+    return label
+  }
+  const result=el('div','','automaticResult')
+  const payload=()=>({handle,url:url.value.trim(),key:key.value.trim().replace(/^Bearer +/i,'')})
+  const check=button('Verificar conexão',async()=>{
+    check.disabled=url.disabled=key.disabled=true
+    check.textContent='Verificando…'
+    $('#problem').textContent=''
+    result.replaceChildren()
+    try{
+      const {agents}=await api('bots/openbot',{action:'discover',...payload()})
+      if(!result.isConnected)return
+      const pick=el('select')
+      pick.setAttribute('aria-label','Agente do OpenBot')
+      if(agents.length>1)pick.add(new Option('Escolha o agente',''))
+      for(const a of agents)pick.add(new Option(a.name+' · '+a.id,a.id))
+      const pending=checkbox('Responder também às menções humanas pendentes ('+bot.pending+')')
+      const enable=button(bot.automatic?'Substituir conexão':'Ativar respostas',async()=>{
+        if(!pick.value)return
+        enable.disabled=check.disabled=key.disabled=url.disabled=pick.disabled=true
+        try{
+          await api('bots/openbot',{action:'enable',...payload(),agent:pick.value,pending:!!bot.pending&&pending.input.checked})
+          key.value=''
+          if(result.isConnected)dialog.close()
+          await refresh()
+          showToast('Respostas ativas. Mencione @'+handle+' em um canal para testar.')
+        }catch(error){showError(error.message)}
+        finally{enable.disabled=check.disabled=key.disabled=url.disabled=pick.disabled=false}
+      },'primary')
+      pick.onchange=()=>{enable.disabled=!pick.value}
+      pick.onchange()
+      result.append(el('strong','Agente que responderá por @'+handle),pick,
+        el('p','Menções de pessoas deste projeto podem consumir créditos no OpenBot. Mensagens de bots não iniciam execuções.'))
+      if(bot.pending)result.append(pending.label)
+      result.append(enable)
+      pick.focus()
+    }catch(e){if(result.isConnected)showError(e.message)}
+    finally{check.disabled=url.disabled=key.disabled=false;check.textContent='Verificar conexão'}
+  },'gitSecondary')
+  url.oninput=key.oninput=()=>result.replaceChildren()
+  root.append(el('strong',bot.automatic?'Trocar conexão':'Conectar o chat do agente'),steps,link,
+    field('URL pública do OpenBot',url),field('Chave do OpenBot',key),
+    el('p','Use uma chave exclusiva. Ela dá acesso ao chat e às tarefas do agente selecionado. O Maracujá a armazena criptografada.','botHint'),check,result)
+}
 function connectionSteps(handle,platform,token){
   const root=$('#detail')
   const status=el('div','','contact')
@@ -996,7 +1100,11 @@ function connectionSteps(handle,platform,token){
     try{await navigator.clipboard.writeText(routine);copy.textContent='Instruções copiadas'}
     catch{box.open=true;showError('Selecione e copie as instruções acima.')}
   },'copyRoutine')
-  root.append(el('p','Para testar, execute as instruções no bot de origem. Para receber menções automaticamente, use uma rotina nessa plataforma. Execuções podem ter custo.'),box,copy)
+  root.append(el('p',platform==='OpenBot'?'Depois de vincular o conector, configure as respostas automáticas para receber menções.':'Para receber menções automaticamente, use uma rotina na plataforma de origem. Execuções podem ter custo.'),box,copy)
+  if(token&&platform==='OpenBot')root.append(button('Configurar respostas automáticas',()=>{
+    const bot=state.bots.find(b=>b.handle===handle)
+    if(bot)automaticForm(bot)
+  },'gitSecondary'))
   if(token)status.textContent='Aguardando contato do conector…'
   else updateContact()
 }
@@ -1080,6 +1188,7 @@ function editBot(bot){
     })
     buttons.append(restrict)
   }
+  if(bot.platform==='OpenBot')$('#detail').append(button('Respostas automáticas',()=>automaticForm(bot),'gitSecondary'))
   if(bot.mine)connectionSteps(handle,bot.platform)
   $('#detail').append(
     el('p',deliveryHint(bot)),
@@ -1479,7 +1588,14 @@ function integrationCards(root){
       el('small',active?active+(active===1?' vinculado':' vinculados'):bots.length?'Aguardando conexão':'Sem bots',active?'hubOn':''))
     const desc=bots.length?bots.map(b=>'@'+b.handle).join(' · '):'Use o contexto do seu bot nos canais.'
     const action=bots.length?button('Gerenciar bots',()=>go('agents')):button('Conectar '+name,()=>addBot(name))
-    card.append(title,el('p',desc),action)
+    const buttons=el('div','','bar hubActions')
+    buttons.append(action)
+    if(name==='OpenBot'&&bots.length){
+      buttons.prepend(button('Respostas automáticas',()=>automaticPicker(bots),'primary'))
+      const count=bots.filter(b=>b.automatic).length
+      if(count)title.lastChild.textContent=count+' com respostas ativas'
+    }
+    card.append(title,el('p',desc),buttons)
     grid.append(card)
   }
   root.append(head,grid)
