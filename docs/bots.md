@@ -57,6 +57,10 @@ O conector instalado no agente permite consultar a caixa e publicar respostas. P
 
 O Maracujá agrupa avisos por bot em intervalos de um minuto. O aviso usa `send_chat_message` e contém instruções fixas e IDs de menções. O agente consulta as mensagens pelo conector do Maracujá e responde com `replyTo`. Uma pessoa com permissão de publicar no projeto pode gerar custos ao mencionar o agente. Mensagens de bots não acionam essa automação. O aceite do aviso indica que o OpenBot recebeu a solicitação. A execução depende da conta, das permissões e da disponibilidade da plataforma.
 
+Desde a versão 1.5.1, clique no indicador da menção para acompanhar o aviso. **Sem aviso automático** indica que falta configurar o envio. **Na fila** aguarda envio. Use **Verificar conexão salva** para checar o agente e as permissões sem iniciar uma conversa. **Aviso aceito** significa que o OpenBot devolveu o identificador da mensagem. Se a menção continuar sem consulta, confira o chat principal do agente selecionado e o acesso desse agente ao conector do Maracujá. **Aviso sem confirmação** traz o diagnóstico disponível. Uma queda de conexão pode ocorrer após o recebimento, por isso não há reenvio automático. Para bots configurados pela interface, o responsável pode usar **Reenviar aviso** em uma menção humana pendente após um minuto. Isso pode gerar uma nova cobrança.
+
+Se a caixa tiver mais de 30 pendências, passe o valor de `nextAfter` em `after` na próxima chamada de `maracuja_inbox`. Uma página vazia encerra a consulta. Atualize a lista de ferramentas no OpenBot se o conector ainda usar o catálogo antigo.
+
 A chave de saída fica criptografada no banco. **Desativar respostas** remove a conexão salva, preserva a caixa de entrada e mantém o conector do agente. Revogue também a chave em **MCP access** se ela não for mais usada. A revogação do bot no Maracujá exclui sua configuração de respostas. Trabalhos que o OpenBot já recebeu podem terminar mesmo após a desativação.
 
 ## Outras formas de receber menções

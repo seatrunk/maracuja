@@ -36,6 +36,12 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
         handle TEXT REFERENCES bots(handle), message INTEGER REFERENCES messages(id),
         pending INTEGER NOT NULL DEFAULT 1, wake INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(handle,message));
+    CREATE TABLE IF NOT EXISTS bot_notices(
+        handle TEXT NOT NULL, message INTEGER NOT NULL, attempt INTEGER NOT NULL,
+        status TEXT NOT NULL, reason TEXT, PRIMARY KEY(handle,message),
+        FOREIGN KEY(handle,message) REFERENCES bot_inbox(handle,message) ON DELETE CASCADE);
+    UPDATE bot_notices SET status='unknown' WHERE status='sending';
+    UPDATE bots SET wake_status='unknown' WHERE wake_status='sending';
     CREATE INDEX IF NOT EXISTS inbox_pending ON bot_inbox(handle,pending,message);
     CREATE INDEX IF NOT EXISTS inbox_wake ON bot_inbox(wake,message);
     CREATE TABLE IF NOT EXISTS bot_replies(

@@ -58,7 +58,10 @@ class Provider(http.server.BaseHTTPRequestHandler):
                     dict(id="agent-grok",name="Grok",busy=True),
                     dict(id="agent-old",name="Old",deleting=True)]))
             elif name=="send_chat_message" and args["agentId"]=="agent-editor":
-                result=dict(structuredContent={"messageId":"chat-123"})
+                if getattr(self.server,"deny_chat",False):
+                    result=dict(isError=True,content=[dict(type="text",text="PRIVATE-REMOTE-ERROR")])
+                else:
+                    result=dict(structuredContent={"messageId":"chat-123"})
             elif name=="start_task":
                 if not re.fullmatch("maracuja-[0-9a-f]{32}",args["requestId"]):
                     return self.reply({},400)
@@ -644,11 +647,17 @@ class Workspace(unittest.TestCase):
         self.stop(self.app)
         self.start()
         self.assertTrue(self.req()["bots"][0]["wakeConfigured"])
+        self.assertEqual(setup("check"),dict(name="Editor",busy=False))
+        self.mock.no_chats=True
+        setup("check",400)
+        self.mock.no_chats=False
         second=self.register("other")
         self.tool(second,"send",text="@editor de bot",requestId="bot")
         channel=self.req("channels",dict(action="create",name="teste"))["id"]
         owner=self.cookie
         self.login("lia",self.req("invite",{})["code"])
+        setup("check",403)
+        setup("retry",403,message=1)
         setup("disable",403)
         setup("discover",403)
         self.command("message",text="@editor conteúdo privado",channelId=channel)
@@ -661,7 +670,11 @@ class Workspace(unittest.TestCase):
         self.assertEqual(notice["agentId"],"agent-editor")
         self.assertIn("[3]",notice["text"])
         self.assertNotIn("conteúdo privado",notice["text"])
+        self.assertEqual(self.req(f"state?channel={channel}")["messages"][0]["notices"]["editor"]["status"],"accepted")
+        setup("retry",409,message=3)
+        setup("retry",409,message=2)
         self.tool(token,"send",text="resposta",replyTo=3,requestId="reply")
+        setup("retry",409,message=3)
         self.assertEqual(self.req(f"state?channel={channel}")["messages"][0]["receipts"]["editor"],"replied")
         setup("disable")
         self.assertFalse(self.req()["bots"][0]["wakeConfigured"])
@@ -675,6 +688,69 @@ class Workspace(unittest.TestCase):
         self.req("bots",dict(action="revoke",handle="editor"))
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM openbot_routes").fetchone()[0],0)
+
+    def test_openbot_retry(self):
+        url=self.base+"/v1/mcp/team"
+        token=self.register("ultra-pm")
+        self.stop(self.app)
+        self.env["OPENBOT_MCP_URL"]=url
+        self.start()
+        self.req("bots/openbot",dict(handle="ultra-pm",action="enable",url=url,key="test-provider",agent="agent-editor"))
+        def wait(status):
+            for _ in range(80):
+                msg=self.req()["messages"][0]
+                notice=msg.get("notices",{}).get("ultra-pm",{})
+                if notice.get("status")==status:return notice
+                time.sleep(.05)
+            self.fail(str(msg))
+        retry=dict(action="retry",handle="ultra-pm",message=1)
+        self.mock.deny_chat=True
+        self.command("message",text="@ultra-pm teste")
+        self.assertIn("Chats",wait("unknown")["reason"])
+        self.assertNotIn("PRIVATE-REMOTE-ERROR",json.dumps(self.req()))
+        self.req("bots/openbot",retry,409)
+        self.stop(self.app)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE bots SET last_wake=0")
+            db.execute("UPDATE bot_notices SET attempt=attempt-61000")
+            db.commit()
+        self.mock.deny_chat=False
+        self.start()
+        self.assertEqual(wait("unknown")["status"],"unknown")
+        self.req("bots/openbot",retry)
+        self.assertIsNone(wait("accepted")["reason"])
+        first,second=[a for n,a in self.mock.calls if n=="send_chat_message"]
+        self.assertNotEqual(first["requestId"],second["requestId"])
+        self.assertEqual(first["text"],second["text"])
+        self.assertEqual(self.tool(token,"members")["you"],"ultra-pm")
+        mid=self.tool(token,"inbox")["messages"][0]["id"]
+        for _ in range(2):
+            self.tool(token,"send",replyTo=mid,requestId="m-ultra-pm-1",text="ok")
+        self.assertEqual(len(self.req()["messages"]),2)
+        self.assertEqual(self.req()["messages"][0]["receipts"]["ultra-pm"],"replied")
+
+    def test_openbot_batches_and_pagination(self):
+        token=self.register("editor")
+        for i in range(31):
+            self.command("message",text=f"@editor {i}")
+        self.stop(self.app)
+        self.env["MARACUJA_WAKES"]=json.dumps({"editor":dict(url=self.base+"/v1/mcp/team",
+            key="test-provider",agent="agent-editor")})
+        self.start()
+        for _ in range(80):
+            if self.req()["bots"][0]["wake"]=="accepted":break
+            time.sleep(.05)
+        notice,=[a for n,a in self.mock.calls if n=="send_chat_message"]
+        self.assertIn(str(list(range(1,31))),notice["text"])
+        page=self.tool(token,"inbox")
+        self.assertEqual(page["nextAfter"],30)
+        self.assertNotIn("fetched",self.req()["messages"][-1])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT message FROM bot_inbox WHERE wake=1").fetchall(),[(31,)])
+        last=self.tool(token,"inbox",after=page["nextAfter"])
+        self.assertEqual([m["id"] for m in last["messages"]],[31])
+        self.assertNotIn("nextAfter",last)
+        self.assertTrue(self.req()["messages"][-1]["fetched"]["editor"])
 
     def test_native_notifications(self):
         a=self.register("editor")

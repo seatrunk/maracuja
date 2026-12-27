@@ -712,18 +712,60 @@ function deliveryHint(bot){
   if(bot.wakeConfigured)return 'Avisos automáticos ativos para menções do administrador. O aceite do aviso pela plataforma não confirma a leitura da mensagem.'
   return 'A conexão MCP permite consultar a caixa. A execução automática depende de uma rotina ou aviso na plataforma do bot.'
 }
-function deliveryDetails(handle,status,fetched){
+function checkOpenBot(bot){
+  const check=button('Verificar conexão salva',async()=>{
+    check.disabled=true
+    const result=el('p','Consultando o OpenBot…')
+    check.after(result)
+    try{
+      const {name,busy}=await api('bots/openbot',{action:'check',handle:bot.handle})
+      result.textContent='OpenBot acessível · '+name+(busy?' está ocupado.':' está disponível.')+' O agente está autorizado e Chats está ativo. Nenhum aviso foi enviado.'
+    }catch(error){result.textContent=error.message}
+    check.remove()
+  })
+  return check
+}
+const noticeLabels={queued:'Na fila',sending:'Enviando aviso',accepted:'Aviso aceito',unknown:'Aviso sem confirmação'}
+function deliveryDetails(handle,status,fetched,message){
   const bot=state.bots.find(b=>b.handle===handle)
-  modal('@'+handle, fetched?'Menção consultada':receiptNames[status])
+  const notice=message.notices?.[handle]
+  const root=$('#detail')
+  modal('@'+handle+' · #'+message.id, fetched?'Menção consultada':receiptNames[status])
   const info=status==='ack'?'O conector confirmou a menção sem vincular uma resposta.':
-    fetched?'O servidor incluiu a menção na consulta do conector em '+new Date(fetched).toLocaleString('pt-BR')+'. A resposta continua pendente.':
+    fetched?'O conector recebeu esta menção ao consultar a caixa em '+new Date(fetched).toLocaleString('pt-BR')+'. A resposta continua pendente.':
     'A menção está salva. Ainda não há registro de consulta desta mensagem pelo conector.'
-  $('#detail').append(el('p',info),el('p',deliveryHint(bot)))
-  if(status==='pending'&&bot?.abilities.send){
-    $('#detail').append(copyField('Para testar no agente de origem','Consulte maracuja_members e confira se você é @'+handle+'. Se for, consulte maracuja_inbox. Responda à minha mensagem de teste com maracuja_send usando o ID da menção em replyTo e um requestId único. Preserve dados privados.'))
+  root.append(el('p',info))
+  if(notice&&status==='pending'){
+    root.append(el('strong',noticeLabels[notice.status]+(notice.at?' · '+new Date(notice.at).toLocaleString('pt-BR'):'')))
+    const hint=notice.reason||({
+      queued:'Aguardando o próximo envio. As menções são agrupadas em lotes de até 30.',
+      sending:'Aguardando o retorno do OpenBot.',
+      unknown:'Confira o chat do agente antes de reenviar. O aviso pode ter chegado.',
+      accepted:fetched?'Confira se o agente conseguiu executar maracuja_send com replyTo igual a '+message.id+'.':
+        'Confira no chat principal do agente se chegou o aviso com o ID '+message.id+'. Verifique se o conector maracuja está habilitado para esse mesmo agente.'
+    })[notice.status]
+    if(hint)root.append(el('p',hint))
   }
-  if(bot?.platform==='OpenBot'&&bot.mine&&!bot.wakeConfigured)$('#detail').append(button('Ativar respostas automáticas',()=>automaticForm(bot),'primary'))
-  if(bot&&(state.admin||bot.mine))$('#detail').append(button('Gerenciar bot',()=>editBot(bot)))
+  root.append(el('p',deliveryHint(bot)))
+  if(status==='pending'&&bot?.abilities.send&&!message.bot){
+    if(bot.automatic&&bot.mine)root.append(checkOpenBot(bot))
+    if(bot.automatic&&bot.mine&&!['queued','sending'].includes(notice?.status)){
+      const resend=button('Reenviar aviso',async()=>{
+        if(!confirm('Acionar o OpenBot para a menção #'+message.id+'? Se já houver uma execução em andamento, isso pode gerar outra cobrança.'))return
+        resend.disabled=true
+        try{
+          await api('bots/openbot',{action:'retry',handle,message:message.id})
+          dialog.close()
+          await refresh()
+          showToast('Aviso agendado. Acompanhe o indicador da menção.')
+        }catch(error){showError(error.message);resend.disabled=false}
+      },'primary')
+      root.append(resend)
+    }
+    root.append(copyField('Para testar no agente de origem','Confira se maracuja_members retorna you igual a "'+handle+'". Nesse caso, consulte maracuja_inbox e avance com after igual a nextAfter se necessário. Somente se a menção humana #'+message.id+' estiver pendente, responda usando maracuja_send com replyTo '+message.id+' e requestId "m-'+handle+'-'+message.id+'". Preserve dados privados.'))
+  }
+  if(bot?.platform==='OpenBot'&&bot.mine&&!bot.wakeConfigured)root.append(button('Ativar respostas automáticas',()=>automaticForm(bot),'primary'))
+  if(bot&&(state.admin||bot.mine))root.append(button('Gerenciar bot',()=>editBot(bot)))
 }
 function channelInfo(){
   const n=state.bots.length
@@ -779,9 +821,11 @@ function messageLine(m,compact=false){
     if(m.replyTo)actions.append(button('Ver conversa',()=>showContext(m.id)))
     for(const [handle,status] of Object.entries(m.receipts||{})){
       const fetched=status==='pending'&&m.fetched?.[handle]
-      const label='@'+handle+' · '+(fetched?'Consultada':receiptNames[status])
+      const notice=status==='pending'&&noticeLabels[m.notices?.[handle]?.status]
+      const manual=status==='pending'&&!m.bot&&state.bots.some(b=>b.handle===handle&&b.platform==='OpenBot'&&b.wakeConfigured===false)
+      const label='@'+handle+' · '+(fetched?'Consultada':notice||(manual?'Sem aviso automático':receiptNames[status]))
       const flag=status==='replied'?el('small',label,'receipt replied'):
-        button(label,()=>deliveryDetails(handle,status,fetched),'receipt '+status)
+        button(label,()=>deliveryDetails(handle,status,fetched,m),'receipt '+status)
       if(status!=='replied')flag.title='Ver detalhes da entrega'
       flag.prepend(icon(status==='pending'?'clock-3':'check'))
       actions.append(flag)
@@ -827,7 +871,7 @@ function renderMessages(scroll=true){
     }
     const key='message-'+m.id
     const prior=document.getElementById(key)
-    const stamp=JSON.stringify([m.related,m.receipts,m.fetched,m.replyTo&&m.replyTo>=state.messages[0].id,namesVersion])
+    const stamp=JSON.stringify([m.related,m.receipts,m.fetched,m.notices,m.receipts&&state.bots.map(b=>b.wakeConfigured),m.replyTo&&m.replyTo>=state.messages[0].id,namesVersion])
     const row=prior?.dataset.stamp===stamp?prior:messageLine(m)
     row.id=key
     row.dataset.stamp=stamp
@@ -1008,6 +1052,7 @@ function automaticForm(bot){
     root.append(el('p','A pessoa responsável por este bot configura a conexão.'))
     return
   }
+  if(bot.automatic&&bot.abilities.send)root.append(checkOpenBot(bot))
   if(bot.wakeConfigured&&!bot.automatic){
     root.append(el('p','Os avisos deste bot são gerenciados pela configuração do servidor.'))
     return

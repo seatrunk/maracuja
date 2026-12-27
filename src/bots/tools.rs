@@ -45,8 +45,8 @@ fn schemas(board: bool) -> Vec<Value> {
     );
     add(
         "maracuja_inbox",
-        "Até 30 menções pendentes em ordem de chegada. Responda com replyTo ou confirme com maracuja_ack.",
-        json!({}),
+        "Até 30 menções pendentes após o ID after. Para continuar, passe nextAfter como after. Responda com replyTo ou confirme com maracuja_ack.",
+        json!({"after":mid}),
         &[],
         false,
     );
@@ -160,7 +160,11 @@ fn messages(
     for row in &rows {
         fetched |= mark.execute(params![now(), bot.handle, row["id"].as_i64()])? > 0;
     }
-    Ok((json!({"messages":rows}), fetched))
+    let mut page = json!({"messages": rows});
+    if rows.len() == 30 {
+        page["nextAfter"] = rows[29]["id"].clone();
+    }
+    Ok((page, fetched))
 }
 fn tasks(db: &Connection, bot: &Bot, id: Option<&str>) -> Result<Value> {
     let mut q = db.prepare(
