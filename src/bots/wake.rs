@@ -88,7 +88,7 @@ pub(super) fn claim(
     let changed=tx.execute(
         "UPDATE bots SET wake_status='sending',last_wake=?1
          WHERE handle=?2 AND pid=?3 AND platform=?4 AND token IS NOT NULL AND phase='active'
-         AND coalesce(last_wake,0)<?1-60000
+         AND coalesce(last_wake,0)<?1-CASE WHEN ?5 LIKE 'hook-%' THEN 5000 ELSE 60000 END
          AND NOT EXISTS(SELECT 1 FROM bot_limits WHERE handle=?2 AND send=0)
          AND ((?5 IS NOT NULL AND EXISTS(SELECT 1 FROM openbot_routes WHERE handle=?2 AND generation=?5))
           OR (?5 IS NULL AND pid=1 AND (SELECT admin FROM users WHERE id=bots.owner)=1))",

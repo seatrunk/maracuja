@@ -6,7 +6,9 @@ mod automatic;
 mod tools;
 pub use automatic::configure;
 mod wake;
+mod webhook;
 pub use wake::start;
+pub use webhook::pair;
 
 pub fn init(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch("
@@ -18,6 +20,11 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
         credential BLOB NOT NULL, generation TEXT NOT NULL);
     CREATE TRIGGER IF NOT EXISTS remove_openbot_route AFTER UPDATE OF token ON bots WHEN NEW.token IS NULL
         BEGIN DELETE FROM openbot_routes WHERE handle=NEW.handle; END;
+    CREATE TABLE IF NOT EXISTS openbot_pairing(
+        handle TEXT PRIMARY KEY REFERENCES bots(handle),ticket TEXT UNIQUE,
+        expires INTEGER NOT NULL,mention INTEGER,challenge BLOB,credential BLOB,failure TEXT);
+    CREATE TRIGGER IF NOT EXISTS invalidate_openbot_pairing AFTER UPDATE OF token ON bots
+        BEGIN DELETE FROM openbot_pairing WHERE handle=OLD.handle; END;
     CREATE TABLE IF NOT EXISTS bot_limits(
         handle TEXT PRIMARY KEY REFERENCES bots(handle),send INTEGER NOT NULL,make INTEGER NOT NULL,
         delegate INTEGER NOT NULL,submit INTEGER NOT NULL);
@@ -62,10 +69,12 @@ pub fn roster(
 ) -> rusqlite::Result<Vec<Value>> {
     let mut query = db.prepare_cached(
         "SELECT b.handle,b.platform,b.board,b.seen,b.wake_status,c.checked,
-            (SELECT count(*) FROM bot_inbox i WHERE i.handle=b.handle AND i.pending=1), n.name,u.name,b.owner,b.since_id,u.admin,o.agent_name
+            (SELECT count(*) FROM bot_inbox i WHERE i.handle=b.handle AND i.pending=1), n.name,u.name,b.owner,b.since_id,u.admin,o.agent_name,
+            o.generation LIKE 'hook-%',p.expires,p.ticket IS NULL,p.failure
          FROM bots b LEFT JOIN bot_identity_checks c USING(handle)
          LEFT JOIN bot_display_names n USING(handle)
-         JOIN users u ON u.id=b.owner LEFT JOIN openbot_routes o ON o.handle=b.handle WHERE b.pid=? AND b.token IS NOT NULL ORDER BY b.handle",
+         JOIN users u ON u.id=b.owner LEFT JOIN openbot_routes o ON o.handle=b.handle
+         LEFT JOIN openbot_pairing p ON p.handle=b.handle WHERE b.pid=? AND b.token IS NOT NULL ORDER BY b.handle",
     )?;
     query
         .query_map([pid], |row| {
@@ -83,6 +92,10 @@ pub fn roster(
                 "handle":row.get::<_,String>(0)?, "platform":row.get::<_,String>(1)?,
                 "board":row.get::<_,bool>(2)?, "pending":row.get::<_,i64>(6)?,
                 "seen":private_time(3)?, "identityChecked":private_time(5)?,
+                "webhook":(admin || own) && row.get::<_,Option<bool>>(13)?.unwrap_or(false),
+                "pairing":if own && row.get::<_,Option<u64>>(14)?.is_some_and(|at|at>now()) {
+                    json!({"expires":row.get::<_,u64>(14)?,"sent":row.get::<_,bool>(15)?,"failure":row.get::<_,Option<String>>(16)?})
+                }else{Value::Null},
                 "automatic":if admin || own {row.get::<_,Option<String>>(12)?}else{None},
                 "wakeConfigured":if admin || own {Some(row.get::<_,Option<String>>(12)?.is_some() || pid==1 && row.get::<_,bool>(11)? && wake::configured(&row.get::<_,String>(0)?,&row.get::<_,String>(1)?))}else{None},
                 "wake":if admin || own{row.get::<_,Option<String>>(4)?}else{None}

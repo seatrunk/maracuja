@@ -381,3 +381,13 @@ article .robot{background:linear-gradient(145deg,#593c8b,#30214b);border-radius:
 .gitFooter{padding:14px 0 0;border-top:1px solid var(--line)}
 .gitFooter button:disabled{cursor:default}
 @media(max-width:600px){.hubGrid{grid-template-columns:1fr;gap:11px}.hubCard{padding:17px}.hubHead h2{font-size:20px}.hubHead button{font-size:12px;padding:7px}.gitFooter .primary{width:100%}.gitChoices{max-height:35vh}}
+
+.webhookPanel{margin:16px 0;padding:16px;border:1px solid #494356;border-radius:14px;background:linear-gradient(135deg,#2a2635,#201f27)}
+.webhookPanel strong{font-size:15px;overflow-wrap:anywhere}
+#detail .webhookPanel p{margin:10px 0 15px;line-height:1.55;color:#cdcbd7;font-size:13px}
+#detail .webhookPanel .botHint{font-size:12px;color:#b7b4c5;margin:12px 0 0}
+.webhookPanel .primary{width:100%;white-space:normal;line-height:1.4;overflow-wrap:anywhere}
+.webhookPanel details,.openbotLegacy{margin-top:16px;border-top:1px solid #ffffff1a;padding-top:14px}
+#detail .webhookPanel textarea{min-height:150px;font-size:12px;line-height:1.55}
+.webhookPanel .contact{overflow-wrap:anywhere}
+.webhookPanel .gitSecondary{margin-top:12px}

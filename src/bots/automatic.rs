@@ -13,7 +13,12 @@ pub struct Setup {
     message: Option<i64>,
 }
 
-fn access(db: &Connection, h: &HeaderMap, handle: &str, disable: bool) -> Result<auth::User> {
+pub(super) fn access(
+    db: &Connection,
+    h: &HeaderMap,
+    handle: &str,
+    disable: bool,
+) -> Result<auth::User> {
     let u = auth::user(db, h)?;
     let owner = db
         .query_row(
@@ -45,7 +50,14 @@ fn access(db: &Connection, h: &HeaderMap, handle: &str, disable: bool) -> Result
     Ok(u)
 }
 
-fn credentials(app: &App, pid: i64, handle: &str, secret: Vec<u8>) -> agents::Reply<[String; 3]> {
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Credentials {
+    Chat([String; 3]),
+    Webhook(webhook::Hook),
+}
+
+fn credentials(app: &App, pid: i64, handle: &str, secret: Vec<u8>) -> agents::Reply<Credentials> {
     app.vault
         .open(&format!("openbot/{pid}/{handle}"), secret)
         .ok()
@@ -66,6 +78,19 @@ pub async fn configure(
         .await?;
     let pid = u.pid;
     let handle = p.handle;
+    if matches!(p.action.as_str(), "pair" | "cancel" | "webhook") {
+        let ticket = webhook::begin(&app, h, u, handle, &p.action, p.pending).await?;
+        if p.action == "webhook" {
+            return webhook::manual(
+                &app,
+                ticket.ok_or(Error(400, "Pareamento cancelado."))?,
+                p.url.unwrap_or_default(),
+                p.key.unwrap_or_default(),
+            )
+            .await;
+        }
+        return Ok(Json(json!({"pending":ticket.is_some()})));
+    }
     if p.action == "check" {
         let id = handle.clone();
         let secret = app
@@ -83,8 +108,14 @@ pub async fn configure(
                 .ok_or(Error(404, "Ative as respostas automáticas primeiro."))
             })
             .await?;
-        let [url, key, agent] =
-            credentials(&app, pid, &handle, secret).map_err(|msg| Error(400, msg))?;
+        let Credentials::Chat([url, key, agent]) =
+            credentials(&app, pid, &handle, secret).map_err(|msg| Error(400, msg))?
+        else {
+            return Err(Error(
+                400,
+                "O webhook já foi confirmado pelo agente. Envie uma menção para testar.",
+            ));
+        };
         let _slot = app
             .slots
             .try_acquire()
@@ -162,6 +193,7 @@ pub async fn configure(
         if current.id != u.id || current.pid != pid {
             return Err(Error(403, "Sessão alterada."));
         }
+        tx.execute("DELETE FROM openbot_pairing WHERE handle=?", [&handle])?;
         if let Some((name, secret)) = route {
             tx.execute(
                 "INSERT OR REPLACE INTO openbot_routes VALUES(?,?,?,?)",
@@ -211,7 +243,7 @@ pub(super) fn start(app: &App) {
             }
             tokio::select! {
                 _=changes.recv()=>(),
-                _=tokio::time::sleep(Duration::from_secs(15))=>(),
+                _=tokio::time::sleep(Duration::from_secs(5))=>(),
             }
         }
     });
@@ -220,6 +252,7 @@ pub(super) fn start(app: &App) {
 async fn dispatch(app: &App) -> Result<()> {
     let routes = app
         .sql(|db| {
+            db.execute("DELETE FROM openbot_pairing WHERE expires<=?",[now()])?;
             let mut q = db.prepare_cached(
                 "SELECT b.pid,b.handle,o.credential,o.generation
             FROM openbot_routes o JOIN bots b USING(handle) JOIN bot_inbox i USING(handle)
@@ -227,9 +260,10 @@ async fn dispatch(app: &App) -> Result<()> {
             LEFT JOIN bot_limits l ON l.handle=b.handle
             WHERE b.token IS NOT NULL AND b.phase='active' AND b.platform='OpenBot'
             AND i.pending=1 AND i.wake=1 AND m.bot=0 AND c.archived=0 AND b.pid=m.pid
-            AND coalesce(l.send,1)=1 AND coalesce(b.last_wake,0)<? GROUP BY b.handle",
+            AND coalesce(l.send,1)=1 AND coalesce(b.wake_status,'')!='sending'
+            AND coalesce(b.last_wake,0)<?-CASE WHEN o.generation LIKE 'hook-%' THEN 5000 ELSE 60000 END GROUP BY b.handle",
             )?;
-            Ok(q.query_map([now() - 60000], |r| {
+            Ok(q.query_map([now()], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
@@ -254,7 +288,10 @@ async fn dispatch(app: &App) -> Result<()> {
         let app = app.clone();
         tokio::spawn(async move {
             let sent = match credentials(&app, pid, &handle, secret) {
-                Ok([url, key, agent]) => {
+                Ok(Credentials::Webhook(hook)) => {
+                    hook.deliver(&app, &handle, &batch.ids, None).await
+                }
+                Ok(Credentials::Chat([url, key, agent])) => {
                     app.agents
                         .signal(&url, &key, Some(&agent), &handle, &batch.ids)
                         .await

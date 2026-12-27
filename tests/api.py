@@ -1,6 +1,8 @@
 """Integration tests of the release binary with isolated SQLite and local protocol fixtures."""
 from contextlib import closing
 import http.client
+import hashlib
+import hmac
 import http.server
 import json
 import os
@@ -27,7 +29,22 @@ class Provider(http.server.BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(obj).encode() + b"\n\n")
 
     def do_POST(self):
-        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body=self.rfile.read(int(self.headers["Content-Length"]))
+        data=json.loads(body)
+        if self.path=="/v1/webhooks/agent":
+            timestamp=self.headers["X-OpenBot-Timestamp"]
+            event=self.headers["X-OpenBot-Delivery-Id"]
+            signature=self.headers["X-OpenBot-Signature"]
+            key=b"whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+            expected=hmac.new(key,f"{timestamp}.{event}.".encode()+body,hashlib.sha256).hexdigest()
+            if not hmac.compare_digest("sha256="+expected,signature or ""):
+                return self.reply({"error":"PRIVATE-WEBHOOK-ERROR"},401)
+            if abs(int(timestamp)-time.time())>300 or not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,255}",event):
+                return self.reply({},400)
+            self.server.calls.append(("webhook",dict(event=event,body=data)))
+            if hasattr(self.server,"on_event"):
+                self.server.on_event(data)
+            return self.reply({},202)
         if self.headers.get("Authorization") != "Bearer test-provider":
             return self.reply({}, 401)
         if self.path == "/hook":
@@ -688,6 +705,106 @@ class Workspace(unittest.TestCase):
         self.req("bots",dict(action="revoke",handle="editor"))
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM openbot_routes").fetchone()[0],0)
+
+    def test_openbot_webhook(self):
+        token=self.register("ultra-pm")
+        other=self.register("outro")
+        hook=self.base+"/v1/webhooks/agent"
+        secret="whsec_"+"A"*43+"="
+        self.stop(self.app)
+        self.env["OPENBOT_TEST_WEBHOOK"]=hook
+        self.start()
+        def setup(action,status=200,**kw):
+            return self.req("bots/openbot",dict(handle="ultra-pm",action=action,**kw),status)
+        def pair(ticket,status=200,url=hook,**headers):
+            conn=http.client.HTTPConnection("127.0.0.1",self.port,timeout=5)
+            try:
+                conn.request("POST","/hooks/openbot/pair",json.dumps(dict(url=url,key=secret)),
+                    {"Content-Type":"application/json","Authorization":"Bearer "+ticket,**headers})
+                res=conn.getresponse()
+                self.assertEqual(res.status,status,res.read())
+            finally:conn.close()
+        def current():
+            return next(b for b in self.req()["bots"] if b["handle"]=="ultra-pm")
+        self.command("message",text="@ultra-pm antiga")
+        self.command("message",text="@ultra-pm teste")
+        owner=self.cookie
+        self.login("lia",self.req("invite",{})["code"])
+        setup("pair",403)
+        self.cookie=owner
+        setup("pair",pending=True)
+        ticket=self.tool(token,"members")["webhookTicket"]
+        self.assertNotIn(ticket,json.dumps(self.req()))
+        self.assertNotIn("webhookTicket",self.tool(other,"members"))
+        for url in ("http://hooks.openbot.run/v1/webhooks/foo","https://hooks.openbot.run.evil.test/v1/webhooks/foo",
+            "https://hooks.openbot.run/v1/webhooks/foo?x=1","https://hooks.openbot.run/v1/webhooks/../mcp",
+            "https://hooks.openbot.run/v1/webhooks/foo/secret","http://127.0.0.1/hook"):
+            pair(ticket,400,url=url)
+        pair(ticket,403,Origin="https://example.org")
+        pair(ticket,403,Cookie="x=1")
+        pair(ticket)
+        pair(ticket,409)
+        first,=self.mock.calls
+        proof=first[1]["body"]["data"]["challenge"]
+        self.assertFalse(current()["wakeConfigured"])
+        self.assertTrue(current()["pairing"]["sent"])
+        self.assertNotIn(proof,json.dumps(self.req()))
+        self.tool(other,"members",error=True,confirmWebhook=proof)
+        self.tool(token,"members",error=True,confirmWebhook="wrong")
+        self.assertFalse(current()["wakeConfigured"])
+        def respond(event):
+            if event["type"]!="mention.created" or event["data"]["handle"]!="ultra-pm":return
+            messages=self.tool(token,"inbox")["messages"]
+            for msg in messages:
+                if not msg["bot"] and msg["id"] in event["data"]["ids"]:
+                    self.tool(token,"send",text="Recebido",replyTo=msg["id"],requestId="m-ultra-pm-"+str(msg["id"]))
+        self.mock.on_event=respond
+        self.assertTrue(self.tool(token,"members",confirmWebhook=proof)["webhookConfirmed"])
+        self.tool(token,"members",error=True,confirmWebhook=proof)
+        for _ in range(100):
+            if current()["wake"]=="accepted":break
+            time.sleep(.05)
+        else:self.fail("aviso do webhook ausente")
+        self.assertTrue(current()["webhook"])
+        self.assertIsNone(current()["pairing"])
+        self.assertEqual(self.req()["messages"][1]["receipts"]["ultra-pm"],"replied")
+        self.assertEqual(self.req()["messages"][0]["receipts"]["ultra-pm"],"pending")
+        self.assertEqual(self.mock.calls[1][1]["body"]["data"],dict(handle="ultra-pm",ids=[2]))
+        self.assertNotEqual(first[1]["event"],self.mock.calls[1][1]["event"])
+        with closing(sqlite3.connect(self.db)) as db:
+            raw=db.execute("SELECT credential FROM openbot_routes").fetchone()[0]
+            self.assertNotIn(secret.encode(),raw)
+            self.assertNotIn(hook.encode(),raw)
+            db.execute("UPDATE bots SET last_wake=0")
+            db.commit()
+        self.stop(self.app)
+        self.start()
+        self.tool(other,"send",requestId="other",text="@ultra-pm bot")
+        self.command("message",text="@ultra-pm privada")
+        for _ in range(100):
+            if self.req()["messages"][-1]["text"]=="Recebido":break
+            time.sleep(.05)
+        self.assertEqual(len(self.mock.calls),3)
+        self.assertEqual(self.mock.calls[2][1]["body"]["data"]["ids"],[5])
+        self.assertEqual(self.req()["messages"][-2]["receipts"]["ultra-pm"],"replied")
+        self.assertNotIn(secret,json.dumps(self.req()))
+        setup("webhook",502,url=hook,key="Z"*44)
+        self.assertIn("Assinatura",current()["pairing"]["failure"])
+        self.assertTrue(current()["webhook"])
+        self.assertNotIn("PRIVATE-WEBHOOK-ERROR",json.dumps(self.req()))
+        setup("cancel")
+        setup("disable")
+        self.assertFalse(current()["webhook"])
+        setup("pair")
+        ticket=self.tool(token,"members")["webhookTicket"]
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE openbot_pairing SET expires=0")
+            db.commit()
+        pair(ticket,409)
+        setup("pair")
+        ticket=self.tool(token,"members")["webhookTicket"]
+        self.req("bots",dict(handle="ultra-pm",action="rotate"))
+        pair(ticket,409)
 
     def test_openbot_retry(self):
         url=self.base+"/v1/mcp/team"

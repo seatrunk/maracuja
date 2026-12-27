@@ -242,6 +242,33 @@ def run(browser, url, width):
     menu('[data-view=agents]')
     menu('[data-view=github]')
     click('Respostas automáticas')
+    click('Iniciar pareamento')
+    expect(p.locator('#hookPair')).to_contain_text('Aguardando o agente')
+    p.get_by_text('Ler instrução',exact=True).click()
+    instructions=p.locator('#hookPair textarea').input_value()
+    assert '/hooks/openbot/pair' in instructions and key not in instructions
+    ticket=bot('members')['webhookTicket']
+    assert ticket not in instructions
+    assert p.evaluate("document.querySelector('dialog').scrollWidth <= document.querySelector('dialog').clientWidth")
+    click('Cancelar pareamento')
+    expect(p.locator('#hookPair')).to_contain_text('Parear pelo chat')
+    click('Iniciar pareamento')
+    expect(p.locator('#hookPair')).to_contain_text('Aguardando o agente')
+    ticket=bot('members')['webhookTicket']
+    payload=json.dumps(dict(url=mock.hook,key="whsec_"+"A"*43+"=")).encode()
+    req=urllib.request.Request(url+"/hooks/openbot/pair",payload,
+        {"Authorization":"Bearer "+ticket,"Content-Type":"application/json"})
+    with urllib.request.urlopen(req,timeout=4) as response:
+        assert json.load(response)["waitingForMcp"]
+    expect(p.locator('#hookPair')).to_contain_text("aguardando confirmação pelo MCP")
+    name,packet=mock.calls[-1]
+    assert name=="webhook"
+    assert bot('members',confirmWebhook=packet["body"]["data"]["challenge"])["webhookConfirmed"]
+    expect(p.locator('#hookPair')).to_contain_text("Webhook confirmado por @especialista")
+    click('Desativar respostas')
+    expect(p.locator('dialog')).not_to_be_visible()
+    click('Respostas automáticas')
+    p.get_by_text('Usar conexão MCP de saída',exact=True).click()
     p.get_by_label('URL pública do OpenBot').fill(mock.url)
     p.get_by_label('Chave do OpenBot').fill('test-provider')
     click('Verificar conexão')
@@ -416,6 +443,7 @@ def run(browser, url, width):
 
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:
     mock.url=f"http://127.0.0.1:{mock.server_port}/v1/mcp/team"
+    mock.hook=f"http://127.0.0.1:{mock.server_port}/v1/webhooks/agent"
     mock.calls=[]
     mock.outcome='completed'
     threading.Thread(target=mock.serve_forever,daemon=True).start()
@@ -424,7 +452,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_pla
         with tempfile.TemporaryDirectory() as d:
             env=dict(os.environ, PORT="0", MARACUJA_DATA=d, MARACUJA_EMPTY="0",
                      GITHUB_MCP_URL=f"http://127.0.0.1:{mock.server_port}/mcp",
-                     OPENBOT_MCP_URL=f"http://127.0.0.1:{mock.server_port}/v1/mcp/team",
+                     OPENBOT_TEST_WEBHOOK=mock.hook,OPENBOT_MCP_URL=f"http://127.0.0.1:{mock.server_port}/v1/mcp/team",
                      OPENBOT_MCP_KEY="test-provider",OPENBOT_MCP_AGENT_ID="agent-editor",GROK_OPENBOT_AGENT_ID="agent-grok")
             server=subprocess.Popen([str(Path("target/release/maracuja"))],env=env,text=True,stdout=subprocess.PIPE)
             try:
@@ -435,6 +463,6 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_pla
     browser.close()
     mock.shutdown()
     assert len([1 for name,_ in mock.calls if name=="send_chat_message"])==3
-    assert all(name in {"list_agents","start_task","wait_for_task","send_chat_message"} for name,_ in mock.calls)
+    assert all(name in {"list_agents","start_task","wait_for_task","send_chat_message","webhook"} for name,_ in mock.calls)
     starts=[args for name,args in mock.calls if name=="start_task"]
     assert len(starts)==6 and all("Rever caso 403" in args["text"] for args in starts[1::2])

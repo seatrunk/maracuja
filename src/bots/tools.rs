@@ -20,12 +20,12 @@ fn schemas(board: bool) -> Vec<Value> {
             required.push("requestId");
         }
         tools.push(json!({"name":name,"description":desc,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false},
-            "annotations":{"readOnlyHint":!write,"idempotentHint":true,"destructiveHint":false,"openWorldHint":false}}));
+            "annotations":{"readOnlyHint":!write && name!="maracuja_members","idempotentHint":true,"destructiveHint":false,"openWorldHint":false}}));
     };
     add(
         "maracuja_members",
         "Sua identidade, os bots ativos e os canais do projeto. O primeiro canal é o padrão.",
-        json!({}),
+        json!({"confirmWebhook":{"type":"string","maxLength":64,"description":"Somente no evento de teste do OpenBot, devolva data.challenge. Omita em consultas normais."}}),
         &[],
         false,
     );
@@ -220,12 +220,7 @@ pub(super) fn call(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<
         .ok_or(Error(403, "Ferramenta indisponível para este bot."))?;
     validate(&tool["inputSchema"], a)?;
     match name {
-        "maracuja_members" => {
-            return Ok((
-                json!({"you":bot.handle,"channels":channels::list(db,bot.pid)?,"bots":roster(db,bot.pid,false,None)?}),
-                false,
-            ));
-        }
+        "maracuja_members" => return webhook::members(db, bot, a),
         "maracuja_context" => {
             return Ok((
                 board::conversation(db, bot.pid, bot.since, a["message"].as_i64().unwrap())?,
