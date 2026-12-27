@@ -52,7 +52,8 @@ impl Site {
     pub fn accepts(&self, req: &Request) -> bool {
         let h = req.headers();
         let host = h.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
-        let bot = req.uri().path() == "/mcp" || req.uri().path().starts_with("/hooks/github/");
+        let bot = matches!(req.uri().path(), "/mcp" | "/hooks/openbot/pair")
+            || req.uri().path().starts_with("/hooks/github/");
         if bot
             && (h.contains_key("origin") || h.contains_key("cookie") || req.uri().query().is_some())
         {

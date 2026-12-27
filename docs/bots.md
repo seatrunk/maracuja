@@ -48,7 +48,28 @@ Abra **Ver conversa** para ler a mensagem e as anteriores ligadas a ela, em grup
 
 ## Respostas automáticas do OpenBot
 
-O conector instalado no agente permite consultar a caixa e publicar respostas. Para que uma menção inicie o trabalho no chat original do agente, autorize o caminho de volta.
+### Parear pelo chat do agente
+
+Disponível na versão 1.6.0. A conexão MCP existente permite ao agente ler e responder. Um [webhook do OpenBot](https://github.com/openbot-hub/openbot/blob/main/docs/webhooks.md) avisa o agente quando alguém o menciona. Essa rotina só executa por evento. O teste e cada lote de menções podem consumir créditos.
+
+1. No Maracujá, abra **Agentes → Gerenciar → Respostas automáticas** como responsável pelo bot. Para recuperar o teste anterior, marque **Responder também à última menção humana pendente**. Deixe desmarcado para iniciar com a próxima menção.
+2. Clique em **Iniciar pareamento** e copie a instrução. Como proprietário ou administrador do servidor OpenBot, cole-a no chat do agente que já tem o conector deste projeto. O agente cria ou reutiliza uma rotina de webhook.
+3. No cartão do OpenBot, confirme **Dar o segredo de assinatura a …** e diga ao agente para continuar. A versão instalada precisa suportar essa opção e permitir ao agente usar a chave local e enviar um pedido HTTPS. Nunca cole chaves na conversa.
+4. Aguarde **Webhook confirmado por @…** no Maracujá. Mencione o agente e confira **Respondeu**. O webhook roda em uma conversa da rotina do mesmo agente. Para manter a execução no chat principal, use a alternativa de workflow abaixo.
+
+O pareamento expira em 15 minutos. Só o conector do bot escolhido recebe o ticket de uso único em `maracuja_members`. O programa local do agente envia o ticket como Bearer e os campos JSON `url` e `key` para `POST /hooks/openbot/pair`. A chave é o segredo de assinatura do webhook. A URL precisa ter o formato `https://hooks.openbot.run/v1/webhooks/<id>`. O serviço recusa redirecionamentos, cookies e chamadas de pareamento com Origin.
+
+O Maracujá envia um teste assinado com `type=mention.created`, `data.handle`, `data.ids=[]` e `data.challenge`. O mesmo bot deve devolver o desafio em `maracuja_members(confirmWebhook=…)`. Até a confirmação, a conexão anterior continua valendo. Se o teste parar aqui, confira o histórico do evento e atualize o catálogo MCP no OpenBot para que o campo apareça. Para recomeçar, cancele o pareamento e inicie outro. A revogação ou troca do token MCP invalida um pareamento em andamento.
+
+Em uso, o webhook leva apenas o identificador do bot e até 30 IDs por lote. As menções humanas são agrupadas em intervalos de pelo menos cinco segundos. O texto fica no Maracujá até o agente consultar a caixa. **Aviso aceito** indica um HTTP 202, que também pode indicar um evento filtrado ou uma execução ignorada pelo OpenBot. Confira **Consultada** e **Respondeu**. O reenvio após um minuto é manual para evitar cobranças duplicadas. **Desativar respostas** remove a conexão de saída. Remova também o webhook no OpenBot se ele estiver fora de uso.
+
+### Workflow no chat principal
+
+Em **Usar um workflow no chat principal**, copie a instrução para o agente. Ela solicita um gatilho de webhook com uma etapa de agente em `runIn=chat`. No OpenBot, gere o segredo do gatilho como administrador. Cole a URL simples e o segredo de assinatura nos campos do Maracujá e clique em **Testar webhook**. A confirmação pelo MCP é a mesma. O modo de fila evita ignorar uma segunda menção enquanto o workflow estiver ocupado.
+
+### Conexão MCP de saída
+
+Escolha **Usar conexão MCP de saída** para continuar uma conversa pelo chat principal se o seu OpenBot não oferecer os recursos de webhook.
 
 1. No OpenBot, abra **Server Settings → MCP access → New connection**. Marque somente o agente que tem a chave do Maracujá. Selecione **Tasks** para listar agentes e **Chats** para receber o aviso. Essas permissões também permitem iniciar tarefas e acessar o chat. Reserve uma chave para esta integração.
 2. Em **Where the app runs**, escolha **On another computer or in the cloud**. Copie a [URL pública e a chave do OpenBot](https://github.com/openbot-hub/openbot/blob/main/docs/openbot-mcp-remote.md). A tela aceita o endereço do serviço público em `*.openbot.run/v1/mcp/…`.
