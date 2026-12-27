@@ -47,6 +47,11 @@ class Provider(http.server.BaseHTTPRequestHandler):
             return self.reply({},202)
         if self.headers.get("Authorization") != "Bearer test-provider":
             return self.reply({}, 401)
+        if self.path == "/emails":
+            self.server.mail=data
+            if getattr(self.server,"fail_mail",False):
+                return self.reply({"error":"sensitive-remote-error"},422)
+            return self.reply({"id":"local-email"})
         if self.path == "/hook":
             self.server.calls.append(("hook",data))
             return self.reply({},202)
@@ -224,6 +229,68 @@ class Workspace(unittest.TestCase):
                 return item
             time.sleep(.05)
         self.fail("Sem resultado de "+provider)
+
+    def test_invite_email(self):
+        address="a+ultra@example.org"
+        self.assertFalse(self.req("session")["emailInvites"])
+        self.req("invite",dict(email=address),503)
+        self.stop(self.app)
+        directory=os.path.dirname(self.db)
+        with open(os.path.join(directory,"resend.key"),"w") as f:f.write("test-provider\n")
+        self.env.update(CREDENTIALS_DIRECTORY=directory,MARACUJA_MAIL_FROM="team@example.org",
+                        MARACUJA_TEST_MAIL_URL=self.base+"/emails")
+        self.start()
+        self.assertTrue(self.req("session")["emailInvites"])
+        for bad in ("a@example.org,b@example.org","a@example.org\r\nBcc: me@example.org",""):
+            self.req("invite",dict(email=bad),400)
+        self.assertFalse(hasattr(self.mock,"mail"))
+        self.req("projects",dict(action="rename",name="Ultra <alpha>"))
+        self.assertEqual(self.req("invite",dict(email=address,role="viewer")),{"sent":True})
+        message=self.mock.mail
+        self.assertEqual(message["to"],[address])
+        self.assertEqual(message["from"],"Maracujá <team@example.org>")
+        self.assertIn("Ultra &lt;alpha&gt;",message["html"])
+        self.assertNotIn("test-provider",str(message))
+        link=re.search(r"http://127.0.0.1:[0-9]+/#invite=([0-9a-f]{64})",message["text"])
+        self.assertIn(link[0],message["html"])
+        code=link[1]
+        self.assertNotIn(code,json.dumps(self.req()))
+        self.assertNotIn("test-provider",json.dumps(self.req("session")))
+        self.mock.fail_mail=True
+        self.req("invite",dict(email=address),502)
+        self.mock.fail_mail=False
+        self.req("invite/preview",dict(code=re.search(r"#invite=([0-9a-f]{64})",self.mock.mail["text"])[1]),404)
+        self.assertEqual(self.req("invite/preview",dict(code=code))["role"],"viewer")
+        admin=self.cookie
+        self.cookie=""
+        self.login("lia",code)
+        self.assertEqual(self.req()["project"]["role"],"viewer")
+        self.assertNotIn("invitations",self.req()["project"])
+        self.assertFalse(self.req("session")["emailInvites"])
+        self.req("invite",dict(email=address),403)
+        self.req("invite/preview",dict(code=code),404)
+        member=self.cookie
+        self.cookie=admin
+        self.assertEqual(self.req()["project"]["invitations"],[])
+        self.req("projects",dict(action="create",name="Outro"))
+        select={"X-Maracuja-Project":"2"}
+        self.req("invite",dict(email=address),**select)
+        first=re.search(r"#invite=([0-9a-f]{64})",self.mock.mail["text"])[1]
+        self.req("invite",dict(email=address,proposals=True),**select)
+        self.req("invite/preview",dict(code=first),404)
+        pending,=self.req(**select)["project"]["invitations"]
+        self.req("invite/cancel",dict(id=pending["id"]),404)
+        self.req("invite/cancel",dict(id=pending["id"]),**select)
+        self.assertEqual(self.req(**select)["project"]["invitations"],[])
+        fresh=self.req("invite",dict(proposals=True),**select)["code"]
+        self.cookie=member
+        self.assertEqual(self.req("invite/accept",dict(code=fresh))["project"],2)
+        self.assertTrue(self.req(**select)["project"]["proposals"])
+        self.req("invite/preview",dict(code=fresh),404)
+        self.cookie=admin
+        other=self.req("invite",{})["code"]
+        self.login("lia",other,409)
+        self.assertEqual(self.req("invite/preview",dict(code=other))["role"],"member")
 
     def test_invite_permissions_session(self):
         owner = self.cookie

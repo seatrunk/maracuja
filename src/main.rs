@@ -4,6 +4,7 @@ mod board;
 mod bots;
 mod channels;
 mod github;
+mod mail;
 mod projects;
 mod site;
 
@@ -37,6 +38,7 @@ struct App {
     hashes: Arc<Semaphore>,
     slots: Arc<Semaphore>,
     agents: Arc<agents::Providers>,
+    mail: Option<Arc<mail::Mail>>,
     vault: Arc<github::Vault>,
 }
 type Result<T> = std::result::Result<T, Error>;
@@ -142,6 +144,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     board::init(&mut db)?;
     let app = App {
         site: site.clone(),
+        mail: mail::Mail::load(&site).map(Arc::new),
         db: Arc::new(Mutex::new(db)),
         snapshot: Default::default(),
         changes: broadcast::channel(32).0,
@@ -212,7 +215,10 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             "/api/session",
             get(auth::session).post(auth::enter).delete(auth::logout),
         )
-        .route("/api/invite", post(auth::invite))
+        .route("/api/invite", post(mail::invite))
+        .route("/api/invite/cancel", post(mail::cancel))
+        .route("/api/invite/preview", post(auth::preview))
+        .route("/api/invite/accept", post(auth::accept))
         .route("/api/events", get(events))
         .route("/api/state", get(board::state))
         .route("/api/messages/{id}/context", get(board::context))

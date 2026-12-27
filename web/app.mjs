@@ -65,6 +65,44 @@ async function api(route,body,method=body?'POST':'GET'){
   if(!res.ok)throw Error((await res.json().catch(()=>null))?.error || 'Não foi possível concluir a ação.')
   return res.headers.get('Content-Type')?.includes('application/json')?res.json():null
 }
+let emailInvites=false
+const inviteToken=location.hash.match(/^#invite=([a-f0-9]{64})$/)?.[1]
+if(inviteToken)history.replaceState(null,'',location.pathname+location.search)
+async function openInvitation(session){
+  $('#landing').hidden=false
+  const signed=!!session.name
+  for(const field of [$('#username'),$('#password')]){
+    field.disabled=signed
+    field.parentElement.hidden=signed
+  }
+  $('#invitation').hidden=true
+  $('#join').textContent='Voltar'
+  $('#join').onclick=()=>location.replace('/')
+  const submit=$('#enter')
+  submit.disabled=true
+  $('#welcome').textContent='Convite para o projeto'
+  submit.textContent='Aceitar convite'
+  try{
+    const details=await api('invite/preview',{code:inviteToken})
+    $('#welcome').textContent=details.name
+    const access=details.role==='viewer'?'observador':'membro'
+    $('#hint').textContent=(signed?'Você entrou como '+session.name+'.':'Entre com sua conta ou escolha usuário e senha para criar uma.')+' Seu acesso será de '+access+'.'
+    $('#login').onsubmit=async e=>{
+      e.preventDefault()
+      submit.disabled=true
+      try{
+        const result=signed?await api('invite/accept',{code:inviteToken}):
+          await api('session',{name:$('#username').value,password:$('#password').value,invite:inviteToken})
+        location.replace('/?project='+result.project)
+      }catch(err){$('#login-error').textContent=err.message;submit.disabled=false}
+    }
+    submit.disabled=false
+  }catch(err){
+    $('#hint').textContent=err.message
+    for(const field of [$('#username'),$('#password')])field.parentElement.hidden=true
+    submit.hidden=true
+  }
+}
 function loginForm(){
   $('#landing').hidden=false
   $('#welcome').textContent=first?'Crie seu espaço':joining?'Entre na equipe':'Que bom te ver'
@@ -135,6 +173,17 @@ function accessForm(person){
   $('#shell').classList.remove('expanded')
   modal(projectName(),person?person.name:'Convidar pessoa')
   const root=$('#detail')
+  const byEmail=!person&&emailInvites
+  const email=el('input')
+  if(byEmail){
+    const to=el('label','E-mail','botNameField')
+    email.type='email'
+    email.placeholder='nome@empresa.com'
+    email.maxLength=254
+    email.required=true
+    to.append(email)
+    root.append(to)
+  }
   const role=el('select')
   role.setAttribute('aria-label','Função no projeto')
   role.add(new Option('Membro · chat e tarefas','member'))
@@ -144,28 +193,44 @@ function accessForm(person){
   role.onchange=()=>{bots.label.hidden=role.value==='viewer'}
   role.onchange()
   root.append(el('p','A pessoa verá o histórico dos canais e o quadro deste projeto. Cada bot precisa de aprovação individual.'),role,bots.label)
-  const submit=button(person?'Salvar acesso':'Gerar convite',async()=>{
+  const submit=button(person?'Salvar acesso':byEmail?'Enviar convite':'Gerar convite',()=>createInvite(byEmail),'primary')
+  const alt=button('Gerar link',()=>createInvite(false),'gitSecondary')
+  async function createInvite(send){
     const grant={role:role.value,proposals:role.value==='member'&&bots.input.checked}
     if(person){
       if(person.proposals&&!grant.proposals&&!confirm('Revogar também todas as chaves e solicitações de bots desta pessoa no projeto?'))return
       return saveAccess({action:'grant',name:person.name,grant},submit)
     }
-    submit.disabled=true
+    if(send){
+      if(!email.reportValidity())return
+      grant.email=email.value.trim()
+    }
+    const controls=[submit,alt,role,bots.input,email]
+    controls.forEach(b=>b.disabled=true)
+    $('#problem').textContent=''
+    if(send)submit.textContent='Enviando…'
     try{
-      const {code}=await api('invite',grant)
+      const result=await api('invite',grant)
+      if(!submit.isConnected)return
+      if(send){
+        modal(projectName(),'Convite enviado')
+        root.append(el('div',grant.email,'contact confirmed inviteAddress'),el('p','O link vale por 7 dias e só pode ser usado uma vez. Você pode cancelar o convite em Acessos.'),button('Concluir',()=>dialog.close(),'primary'))
+        await refresh()
+        return
+      }
+      const {code}=result
       modal(projectName(),'Convite de uso único')
-      const value=el('input')
-      value.readOnly=true
-      value.value=code
-      value.onclick=()=>value.select()
-      root.append(el('p','Compartilhe em privado. O código vale por 30 minutos para uma nova conta. Quem já tem conta pode ser incluído em Acessos.'),value,
-        button('Copiar código',async e=>{
-          try{await navigator.clipboard.writeText(code);e.target.textContent='Copiado'}catch{value.select()}
-        },'primary'))
-    }catch(e){showError(e.message)}
-    finally{submit.disabled=false}
-  },'primary')
-  root.append(submit)
+      root.append(el('p','Compartilhe em privado. O convite vale por 30 minutos. Quem tiver o link ou o código poderá entrar no projeto.'),
+        copyField('Código',code),copyField('Link do convite',location.origin+'/#invite='+code))
+    }catch(e){if(submit.isConnected)showError(e.message)}
+    finally{controls.forEach(b=>b.disabled=false);if(send)submit.textContent='Enviar convite'}
+  }
+  if(byEmail){
+    const actions=el('div','','bar actions')
+    actions.append(alt,submit)
+    root.append(actions)
+    email.focus()
+  }else root.append(submit)
   if(person?.role){
     const remove=button('Remover acesso',()=>{
       if(confirm('Remover '+person.name+' deste projeto e revogar as chaves dos bots desta pessoa aqui?'))saveAccess({action:'remove',name:person.name},remove)
@@ -291,6 +356,24 @@ function accessPage(root){
   head.append(title,button('Renomear',()=>projectForm(true)),button('Convidar pessoa',()=>accessForm(),'primary'))
   root.append(head)
   requests(root)
+  const pendingInvites=state.project.invitations||[]
+  if(pendingInvites.length){
+    root.append(el('h3','Convites pendentes'))
+    for(const row of pendingInvites){
+      const line=el('div','','bar person')
+      const info=el('div','','grow inviteAddress')
+      const expiry=new Date(row.expires*1000).toLocaleDateString('pt-BR')
+      info.append(el('strong',row.email),el('small',(row.role==='viewer'?'Observador':row.proposals?'Membro com bots':'Membro')+' · até '+expiry))
+      const cancel=button('Cancelar convite',async()=>{
+        if(!confirm('Cancelar o convite de '+row.email+'?'))return
+        cancel.disabled=true
+        try{await api('invite/cancel',{id:row.id});await refresh()}
+        catch(e){showError(e.message);cancel.disabled=false}
+      },'remove')
+      line.append(info,cancel)
+      root.append(line)
+    }
+  }
   const directory=state.project.directory
   const people=el('div','','bar rosterHead')
   people.append(el('h3','Pessoas com acesso'),el('div','','grow'))
@@ -1900,6 +1983,8 @@ async function boot(){
   shortcuts=session.shortcuts||[]
   first=session.first
   setup=session.setup
+  emailInvites=session.emailInvites
+  if(inviteToken&&!first)return openInvitation(session)
   if(!session.name)return loginForm()
   if(!session.projects.length){
     $('#noProject').hidden=false

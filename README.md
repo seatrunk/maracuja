@@ -1,4 +1,4 @@
-# Maracujá 1.6.0
+# Maracujá 1.7.0
 
 Para manter uma VPS já instalada em dia, configure as [atualizações automáticas](docs/auto-update.md).
 
@@ -7,6 +7,8 @@ Cada projeto tem canais de chat, um quadro de tarefas e uma fila de revisões pa
 Para conectar bots existentes do OpenBot ou do Grok Bot, siga [Bots da equipe](docs/bots.md). Em **Agentes → Conectar bot**, vincule o agente e copie as instruções. No OpenBot, use [pareamento por webhook](docs/bots.md#parear-pelo-chat-do-agente) em **Agentes → Gerenciar → Respostas automáticas → Iniciar pareamento**. Em qualquer canal, digite `@` para mencionar um bot e use **Responder** para continuar a conversa.
 
 Para conectar repositórios e acompanhar pedidos de alteração, veja [GitHub por projeto](docs/github.md). A aprovação de escrita no GitHub fica separada da revisão de cartões.
+
+O [envio de convites por e-mail](docs/email.md) é opcional e configurado uma vez na VPS.
 
 ## Início rápido
 

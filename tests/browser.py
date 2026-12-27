@@ -40,17 +40,31 @@ def run(browser, url, width):
         p.click(selector)
 
     menu('#invite')
-    p.get_by_role('button',name='Gerar convite').click()
-    invite=p.locator('#detail input[readonly]').input_value()
-    p.click('#close')
+    if width==820:
+        p.get_by_role('button',name='Gerar convite').click()
+        invite=p.locator('#detail input[readonly]').first.input_value()
+        p.click('#close')
+    else:
+        p.get_by_label("E-mail",exact=True).fill("lia@example.org")
+        p.get_by_role('button',name='Enviar convite').click()
+        expect(p.locator('#detail-title')).to_have_text("Convite enviado")
+        assert "test-provider" not in p.locator('#detail').inner_text()
+        p.click('#close')
+        invite=re.search(r"#invite=([0-9a-f]{64})",mock.mail["text"])[1]
     member=browser.new_context()
     q=member.new_page()
     q.set_default_timeout(5000)
-    q.goto(url)
-    q.click('#join')
+    if width==820:
+        q.goto(url)
+        q.click('#join')
+        q.fill('#code',invite)
+    else:
+        q.goto(url+"/#invite="+invite)
+        expect(q.locator('#welcome')).to_have_text("Maracujá Core")
+        assert invite not in q.url
+        expect(q.locator('#code')).not_to_be_visible()
     q.fill('#username','Lia')
     q.fill('#password','test-member-only')
-    q.fill('#code',invite)
     q.click('#enter')
     expect(q.locator('#role')).to_have_text('Membro')
     assert not q.locator('#invite').is_visible()
@@ -454,6 +468,10 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_pla
                      GITHUB_MCP_URL=f"http://127.0.0.1:{mock.server_port}/mcp",
                      OPENBOT_TEST_WEBHOOK=mock.hook,OPENBOT_MCP_URL=f"http://127.0.0.1:{mock.server_port}/v1/mcp/team",
                      OPENBOT_MCP_KEY="test-provider",OPENBOT_MCP_AGENT_ID="agent-editor",GROK_OPENBOT_AGENT_ID="agent-grok")
+            if width!=820:
+                Path(d,"resend.key").write_text("test-provider")
+                env.update(CREDENTIALS_DIRECTORY=d,MARACUJA_MAIL_FROM="team@example.org",
+                    MARACUJA_TEST_MAIL_URL=f"http://127.0.0.1:{mock.server_port}/emails")
             server=subprocess.Popen([str(Path("target/release/maracuja"))],env=env,text=True,stdout=subprocess.PIPE)
             try:
                 run(browser,server.stdout.readline().strip().split()[-1],width)
