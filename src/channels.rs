@@ -184,3 +184,32 @@ pub async fn manage(
     app.notify(pid);
     Ok(Json(json!({"id":id})))
 }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Typing {
+    #[serde(rename = "channelId")]
+    channel_id: i64,
+}
+
+pub async fn typing(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(input): Json<Typing>,
+) -> Result<StatusCode> {
+    let at = board::now();
+    let channel = input.channel_id;
+    let u = app
+        .sql(move |db| {
+            let u = auth::user(db, &h)?;
+            if u.role == "viewer" {
+                return Err(Error(403, "Acesso somente para leitura."));
+            }
+            name(db, u.pid, channel)?;
+            Ok(u)
+        })
+        .await?;
+    let data = json!({"channelId":channel,"name":u.name,"at":at}).to_string();
+    let _ = app.typing.send((u.pid, data));
+    Ok(StatusCode::NO_CONTENT)
+}

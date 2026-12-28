@@ -1,8 +1,8 @@
-# Maracujá 1.8.0
+# Maracujá 1.9.0
 
 Para manter uma VPS já instalada em dia, configure as [atualizações automáticas](docs/auto-update.md).
 
-Cada projeto tem canais de chat, um quadro de tarefas e uma faixa de revisão para pessoas e agentes. Veja [Projetos e acessos](docs/projects.md) para convidar alguém, aprovar bots e revogar acessos. O executável Rust inclui a interface, a fonte e o SQLite. Não precisa de Node.js, npm, CDN ou um servidor de banco separado.
+Cada projeto tem canais de chat, um quadro de tarefas em cards e uma coluna de revisão para pessoas e agentes. Veja [Projetos e acessos](docs/projects.md) para convidar alguém, aprovar bots e revogar acessos. O executável Rust inclui a interface, a fonte e o SQLite. Não precisa de Node.js, npm, CDN ou um servidor de banco separado.
 
 Para conectar bots existentes do OpenBot ou do Grok Bot, siga [Bots da equipe](docs/bots.md). Em **Agentes → Conectar bot**, vincule o agente e copie as instruções. No OpenBot, use [pareamento por webhook](docs/bots.md#parear-pelo-chat-do-agente) em **Agentes → Gerenciar → Respostas automáticas → Iniciar pareamento**. Em qualquer canal, digite `@` para mencionar um bot e use **Responder** para continuar a conversa.
 
@@ -32,9 +32,9 @@ Cada instalação atende um workspace. O administrador define quem vê cada proj
 
 ## Primeiro fluxo
 
-1. Entre em **#engenharia**, envie uma mensagem e clique em **Criar tarefa**.
-2. Para trabalhar manualmente, abra a tarefa, escolha **Pegar** e depois **Concluir**. **Devolver** coloca a tarefa de volta em A fazer. Quem administra o espaço pode usar **Passar** para entregar a um bot com acesso ao quadro ou **Pedir plano** a um planejador configurado.
-3. A proposta aparece em **Em revisão**, a faixa amarela. Use **Pedir ajuste** para devolver com um comentário. **Aprovar e concluir** encerra a tarefa e registra a decisão. Não executa código nem faz merge de PR.
+1. Entre em **#engenharia**, envie uma mensagem e clique em **Criar tarefa**. O fundo da conversa troca de tom quando muda quem fala, e a linha acima do campo mostra quem está escrevendo.
+2. No quadro, cada tarefa é um card com a pessoa ou o bot responsável. Clique nele para abrir a tarefa. Para trabalhar manualmente, escolha **Pegar** e depois **Concluir**. **Devolver** coloca a tarefa de volta em A fazer. Quem administra o espaço pode usar **Passar** para entregar a um bot com acesso ao quadro ou **Pedir plano** a um planejador configurado.
+3. A proposta aparece em **Em revisão**, a coluna amarela. Abra o card para decidir. Use **Pedir ajuste** para devolver com um comentário. **Aprovar e concluir** encerra a tarefa e registra a decisão. Não executa código nem faz merge de PR.
 4. Use **Buscar** ou a tecla `/` no quadro para encontrar tarefas por texto. Digite `/` no canal para abrir o menu de comandos.
 
 Em **Agentes**, “configurado” ou “via” indica apenas que o servidor recebeu as variáveis exigidas. Uma chamada real ainda depende do provedor, credenciais, acesso e saldo. Consulte [Integrações](docs/integrations.md).
@@ -70,4 +70,4 @@ python3 tests/api.py
 
 Os testes de API usam Python 3, credenciais fictícias e servidores locais efêmeros. Para validar a interface, instale Playwright em um ambiente virtual, rode `python -m playwright install chromium` e execute `python tests/browser.py`. A variável opcional `CHROME` aceita um caminho absoluto para o executável do Chromium.
 
-Consulte o [plano técnico](docs/plan.md). A interface usa a fonte Gabarito e não tem ícones. Licenças em [licenses](licenses).
+Consulte o [plano técnico](docs/plan.md). A interface usa a fonte Gabarito e desenhos de maracujá, sem outros ícones. A fruta girando quer dizer que alguém está trabalhando ou que algo está carregando. A da marca gira sempre. Quem pede menos movimento no sistema vê tudo parado. Licenças em [licenses](licenses).
