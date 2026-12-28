@@ -16,7 +16,7 @@ from playwright.sync_api import sync_playwright, expect
 
 
 ITEMS='.card, .review article'
-OVERFLOW="""() => [document.documentElement,...document.querySelectorAll('main,.column,#messages,#settings,dialog,dialog .body,aside,.door,.gate')]
+OVERFLOW="""() => [document.documentElement,...document.querySelectorAll('main,.column,#messages,#settings,dialog,dialog .body,aside,.door,.gate,.pop,#commandResult')]
  .filter(e=>getComputedStyle(e).display!=='none'&&e.clientWidth>20&&e.scrollWidth>e.clientWidth+1)
  .map(e=>(e.id||e.className||e.tagName)+' '+e.scrollWidth+'>'+e.clientWidth)"""
 
@@ -409,7 +409,6 @@ def run(browser, url, width):
         p.screenshot(path='/tmp/access-'+str(width)+'.png')
     assert not p.evaluate(OVERFLOW)
     click('Analisar')
-    p.get_by_label('Mexer nas tarefas').uncheck()
     click('Aprovar acesso')
     q.get_by_role('button',name='Gerar chave').click()
     expect(q.locator('.copy input').last).to_have_value(re.compile('^Bearer mar_.*'))
@@ -496,6 +495,7 @@ def run(browser, url, width):
     assert not p.evaluate(OVERFLOW)
     click('Revisar')
     expect(p.locator('pre')).to_contain_text("a"*40)
+    expect(p.locator('#detail .note').first).to_have_text(re.compile(r'^Ricardo pediu (hoje|ontem) às \d\d:\d\d\. PR #12\.$'))
     click('Recusar')
     expect(p.locator('#toast')).to_have_text('Pedido 1 recusado.')
     expect(p.locator('#approvals')).to_have_count(0)
@@ -517,7 +517,7 @@ def run(browser, url, width):
 
 class Person:
     def __init__(self,url,name,invite=None):
-        self.url,self.cookie=url,""
+        self.url,self.name,self.cookie=url,name,""
         self.post("session",name=name,password="test-account-only",invite=invite)
 
     def post(self,route,**data):
@@ -547,6 +547,15 @@ class Person:
         return p
 
 
+def call(url,token,name,**arguments):
+    body=dict(jsonrpc="2.0",id=1,method="tools/call",params=dict(name="maracuja_"+name,arguments=arguments))
+    req=urllib.request.Request(url+"/mcp",json.dumps(body).encode(),{"Authorization":"Bearer "+token,"Content-Type":"application/json"})
+    with urllib.request.urlopen(req,timeout=5) as resp:
+        result=json.load(resp)["result"]
+    assert not result.get("isError"),result
+    return result["structuredContent"]
+
+
 class Crew:
     def __init__(self,url):
         self.url=url
@@ -562,11 +571,7 @@ class Crew:
         return key
 
     def submit(self,key,version,text):
-        body=dict(jsonrpc="2.0",id=1,method="tools/call",params=dict(name="maracuja_submit",
-            arguments=dict(id=key,version=version,text=text,requestId=f"{key}-{version}")))
-        req=urllib.request.Request(self.url+"/mcp",json.dumps(body).encode(),{"Authorization":"Bearer "+self.token,"Content-Type":"application/json"})
-        with urllib.request.urlopen(req,timeout=5) as resp:
-            assert not json.load(resp)["result"].get("isError")
+        call(self.url,self.token,"submit",id=key,version=version,text=text,requestId=f"{key}-{version}")
 
     def again(self,key,version,text):
         self.admin.act("delegate",id=key,version=version,agent="@editor")
@@ -1182,6 +1187,155 @@ def sheet(browser,url,width):
     print('OK folha',width)
 
 
+def decision(browser,url,width):
+    errors=[]
+    crew=Crew(url)
+    admin,member=crew.admin,crew.member
+    phone=width<=860
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    panel,bar=p.locator('dialog'),p.locator('#decide')
+    body,text=panel.locator('.body'),panel.locator('.text').last
+    approve=bar.get_by_role('button',name='Aprovar e concluir')
+    rest=bar.get_by_role('button',name='Ver restante')
+
+    def tab(status):
+        if phone:
+            p.click(f'[role=tab][data-tab={status}]')
+
+    def show(key,status='review'):
+        if panel.is_visible():
+            p.click('#close')
+        tab(status)
+        p.locator(f'#board [data-open="{key}"]').first.click()
+        expect(p.locator('#ref')).to_have_text(key)
+
+    def place():
+        return body.evaluate("node=>node.scrollTop")
+
+    def settle():
+        p.evaluate("()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))")
+        p.wait_for_timeout(100)
+
+    def finish():
+        body.evaluate("node=>{node.scrollTop=node.scrollHeight}")
+        settle()
+        assert place()>0
+
+    def end_in_view():
+        return p.evaluate("""()=>{
+          const end=document.querySelector('#proposalEnd').getBoundingClientRect().top
+          const body=document.querySelector('dialog .body').getBoundingClientRect()
+          return end>body.top&&end<=body.bottom+8
+        }""")
+
+    key=crew.deliver('Exportação em CSV','Primeira versão.')
+    member.act("revise",id=key,version=2,text="Falta a marca")
+    version=3
+    for _ in range(20):
+        member.act("take",id=key,version=version)
+        member.act("return",id=key,version=version+1)
+        version+=2
+    crew.again(key,version,'Segunda versão.')
+    version+=2
+    expect(p.locator('.review article')).to_contain_text('Segunda versão.')
+    show(key)
+    expect(approve).to_be_visible()
+    finish()
+    top=place()
+    after_update(p,lambda:member.act("message",text="Conversa em paralelo"))
+    settle()
+    assert place()==top
+    for number,proposal in ((3,'Terceira versão.'),(4,'Quarta versão.\n'*50)):
+        finish()
+        member.act("revise",id=key,version=version,text="Ainda falta")
+        crew.again(key,version+1,proposal)
+        version+=3
+        expect(panel.get_by_role('button',name=f'{number}ª tentativa')).to_have_attribute('aria-pressed','true')
+        expect(text).to_contain_text(proposal[:14])
+        settle()
+        assert place()==0
+        assert text.bounding_box()["y"]<body.bounding_box()["y"]+body.bounding_box()["height"]
+    expect(rest).to_be_visible()
+    expect(approve).to_have_count(0)
+    if phone:
+        finish()
+        assert not end_in_view()
+        expect(rest).to_be_visible()
+        expect(approve).to_have_count(0)
+        rest.click()
+        expect(approve).to_be_visible()
+        assert end_in_view()
+    panel.get_by_role('button',name='1ª tentativa').click()
+    finish()
+    body.evaluate("node=>{node.scrollTop-=60}")
+    settle()
+    member.act("revise",id=key,version=version,text="Mais um ajuste")
+    crew.again(key,version+1,'Quinta versão.')
+    expect(bar).to_contain_text('Ver a 5ª proposta')
+    settle()
+    expect(text).to_have_text('Primeira versão.')
+    assert place()>0
+
+    editor=lambda name,**data:call(url,crew.token,name,requestId=f"{name}-{len(data['title'])}",**data)["id"]
+    admin.post("bots",action="add",handle="revisor",board=True,platform="MCP")
+    member.act("message",text="Pedido por mensagem")
+    source=member.send("state")["messages"][-1]["id"]
+    for made,status in ((admin.act("create",text="Pedido pelo quadro"),'queued'),(member.act("create",source=source),'queued'),
+            (editor("create",title="Pedido de bot"),'queued'),(editor("create",title="Pedido de bot para bot",to="@revisor"),'working')):
+        expect(p.locator(f'#board [data-open="{made}"]')).to_have_count(1)
+        show(made,status)
+        expect(panel.locator('.history li').filter(has_text='pediu em #engenharia')).to_have_count(1)
+        expect(panel.locator('.history li')).to_have_count(2 if status=='working' else 1)
+    p.click('#close')
+
+    if phone:
+        single=crew.deliver('Convite por e-mail','O convite vale sete dias.')
+        expect(p.locator('.review article')).to_have_count(2)
+        tab('queued')
+        p.wait_for_timeout(700)
+        p.evaluate("""key=>{
+          document.querySelector('[role=tab][data-tab=review]').click()
+          document.querySelector(`.review [data-key="${key}"] .main`).click()
+        }""",single)
+        p.wait_for_timeout(300)
+        assert admin.task(single)["status"]=="review"
+        p.wait_for_timeout(400)
+        p.locator(f'.review [data-key="{single}"] .main').click()
+        expect(p.locator('.review .gone')).to_be_visible()
+        assert admin.task(single)["status"]=="done"
+
+    plan=admin.act("create",text="Planejar a migração",tag="Engenharia")
+    for version,opening in ((0,'Primeiro plano. '),(3,'Segundo plano. ')):
+        mock.plan=opening*70
+        admin.act("start",id=plan,version=version,agent="GrokBot")
+        for _ in range(100):
+            if admin.task(plan)["status"]=="review":
+                break
+            p.wait_for_timeout(50)
+        if not version:
+            admin.act("revise",id=plan,version=2,text="Falta o prazo")
+    del mock.plan
+    p.click('.dock [data-view=chat]' if phone else 'aside [data-channel]')
+    rows=p.locator('#messages article')
+    old,new=rows.filter(has_text='Primeiro plano.'),rows.filter(has_text='Segundo plano.')
+    old.get_by_role('button',name='Ler tudo').click()
+    expect(text).to_contain_text('Primeiro plano.')
+    expect(bar).to_contain_text('Tentativa anterior')
+    expect(bar).not_to_have_class(re.compile(r"\bwait\b"))
+    expect(bar.get_by_role('button')).to_have_text(['Ver a 2ª proposta'])
+    p.click('#close')
+    for opener in (old.get_by_role('button',name=plan),new.get_by_role('button',name='Ler tudo')):
+        opener.click()
+        expect(text).to_contain_text('Segundo plano.')
+        expect(bar).to_contain_text('Aguardando decisão')
+        expect(bar).to_have_class(re.compile(r"\bwait\b"))
+        p.click('#close')
+    p.context.close()
+    assert not errors,errors
+    print('OK decisão',width)
+
+
 def talk(browser,url,width):
     errors=[]
     crew=Crew(url)
@@ -1417,6 +1571,8 @@ def pages(browser,url,width):
     expect(waiting).to_have_count(1)
     expect(waiting).to_contain_text('@notas')
     click('Analisar')
+    expect(p.get_by_label('Mexer nas tarefas')).not_to_be_checked()
+    expect(p.get_by_label('Ver o que veio antes')).not_to_be_checked()
     p.get_by_label('Mexer nas tarefas').uncheck()
     expect(p.get_by_label('Delegar tarefas')).to_be_hidden()
     p.get_by_label('Mexer nas tarefas').check()
@@ -1425,6 +1581,7 @@ def pages(browser,url,width):
     expect(p.locator('#requests')).to_have_count(0)
     ready=p.locator('#agents .row').filter(has_text='@notas')
     expect(ready).to_contain_text('aprovado, falta Davi gerar a chave')
+    expect(ready).to_contain_text('Acesso ao canal e ao quadro')
     expect(ready.get_by_role('button')).to_have_text(['Cancelar'])
     mine=q.locator('#agents .row')
     expect(mine.filter(has_text='@notas').get_by_role('button')).to_have_text(['Gerar chave','Cancelar'])
@@ -1583,9 +1740,60 @@ def details(browser,url,width):
         expect(panel).to_be_visible()
         p.get_by_role('button',name='Concluir').click()
         expect(panel).not_to_be_visible()
+    if width==1440:
+        crowded(p,url,admin,'@'+long['handle'])
     p.context.close()
     assert not errors,errors
     print('OK acertos',width)
+
+
+def crowded(p,url,admin,handle):
+    wide=Person(url,"W"*32,admin.post("invite")["code"])
+    token=admin.post("bots",action="rotate",handle=handle[1:])["token"]
+    taken=admin.act("create",text="Tarefa em andamento")
+    wide.act("take",id=taken,version=0)
+    asked=admin.act("create",text="Tarefa com ajuste")
+    admin.act("delegate",id=asked,version=0,agent=handle)
+    call(url,token,"submit",id=asked,version=1,text="Pronto.",requestId="pronto")
+    wide.act("revise",id=asked,version=2,text="Falta uma parte")
+    panel,box=p.locator('dialog'),p.locator('#send textarea')
+    for size in SIZES:
+        phone=size<=860
+        p.set_viewport_size(dict(width=size,height=850))
+        p.goto(url)
+        def clean(place):
+            found=p.evaluate(OVERFLOW)
+            assert not found,(size,place,found)
+        def tab(status):
+            if phone:
+                p.click(f'[role=tab][data-tab={status}]')
+        tab('working')
+        clean('quadro')
+        p.click(f'#board [data-open="{taken}"]')
+        expect(p.locator('#decide')).to_contain_text('Com '+wide.name)
+        clean('andamento')
+        p.click('#close')
+        tab('queued')
+        p.click(f'#board [data-open="{asked}"]')
+        expect(panel).to_contain_text('Ajuste pedido por '+wide.name)
+        clean('ajuste')
+        p.click('#close')
+        if phone:
+            p.click('#menu')
+            expect(p.locator('#team')).to_contain_text(wide.name)
+            clean('menu')
+        p.click('.dock [data-view=chat]' if phone else 'aside [data-channel]')
+        p.locator(f'#messages [data-open="{taken}"]').first.click()
+        expect(p.locator('#decide')).to_contain_text('Com '+wide.name)
+        clean('andamento na conversa')
+        p.click('#close')
+        box.fill('@')
+        expect(p.locator('#suggestions')).to_contain_text('N'*64)
+        clean('menção')
+        box.fill('/agentes')
+        box.press('Enter')
+        expect(p.locator('#commandResult .shortcutRow')).to_contain_text('N'*64)
+        clean('agentes')
 
 
 def github(browser,url,width):
@@ -1619,6 +1827,7 @@ def github(browser,url,width):
     expect(p.locator('#decide')).to_contain_text('Aguardando decisão')
     expect(p.locator('#decide')).to_have_class(re.compile('wait'))
     expect(p.locator('pre')).to_contain_text('Primeira')
+    expect(p.locator('#detail .note').first).not_to_contain_text('PR #')
     fits(p)
     click('Recusar')
     expect(toast).to_have_text(f'Pedido {first} recusado.')
@@ -1670,6 +1879,10 @@ def github(browser,url,width):
     expect(comment).to_have_value('Comentário pela metade')
     click('Mudar acesso de @editor')
     fits(p)
+    if width>860:
+        outside(p)
+        expect(p.locator('#detail-title')).to_have_text('@editor')
+        expect(panel).to_be_visible()
     p.get_by_label('Permitir propostas para').check()
     click('Salvar permissões')
     expect(panel.locator('.side .row')).to_contain_text('leitura, código e propostas')
@@ -1691,6 +1904,28 @@ def github(browser,url,width):
     p.wait_for_timeout(100)
     expect(result).to_contain_text('main')
     expect(result).not_to_contain_text('Teste')
+    p.unroute('**/api/repos')
+
+    click('Pull requests')
+    click('Fazer merge')
+    copy=result.get_by_role('button',name='Copiar')
+    assert copy.evaluate("""node=>{
+      const range=document.createRange()
+      range.selectNodeContents(node)
+      return range.getClientRects().length
+    }""")==1
+    def pushed(route):
+        response=route.fetch()
+        data=response.json()
+        for item in data.get('items',[]):
+            item['sha']='c'*40
+        route.fulfill(response=response,json=data)
+    p.route('**/api/repos',pushed)
+    click('Issues')
+    expect(result).to_contain_text('Ajustar a busca')
+    click('Pull requests')
+    expect(comment).to_have_value('Comentário pela metade')
+    expect(copy).to_have_count(0)
     p.unroute('**/api/repos')
 
     click('Arquivo')
@@ -1750,6 +1985,26 @@ def github(browser,url,width):
     fits(p)
     click('Concluir')
     expect(panel).not_to_be_visible()
+
+    def leave(action,name):
+        held=[]
+        p.route('**/api/repos',lambda route:held.append(route) if route.request.post_data_json['action']==action else route.continue_())
+        with p.expect_request(lambda r:'/api/repos' in r.url and r.post_data_json['action']==action):
+            click(name)
+        p.click('#close')
+        expect(panel).not_to_be_visible()
+        after_update(p,held[0].continue_)
+        p.unroute('**/api/repos')
+        p.wait_for_timeout(200)
+
+    card.click()
+    click('Mudar acesso de @editor')
+    leave('grant','Salvar permissões')
+    expect(panel).not_to_be_visible()
+    card.click()
+    leave('hook','Trocar segredo')
+    expect(p.locator('#detail-title')).to_have_text('Webhook do GitHub')
+    click('Concluir')
 
     def altered(route):
         response=route.fetch()
@@ -1851,7 +2106,7 @@ def entrance(browser,url,width):
     p.goto('about:blank')
     p.goto(url+'/#invite='+'0'*64)
     expect(title).to_have_text('Este convite não vale mais')
-    expect(p.locator('#hint')).to_have_text('Este convite expirou, foi cancelado ou já foi usado.')
+    expect(p.locator('#hint')).to_have_text('Este convite expirou, foi cancelado ou já foi usado. Peça outro a quem convidou você.')
     expect(p.locator('#login input:visible')).to_have_count(0)
     expect(p.locator('#enter')).to_be_hidden()
     fits(p)
@@ -1919,7 +2174,7 @@ def server(width,empty):
             process.wait()
 
 
-scenes={scene.__name__:scene for scene in (strips,sheet,talk,pages,details,github,entrance,run)}
+scenes={scene.__name__:scene for scene in (strips,sheet,decision,talk,pages,details,github,entrance,run)}
 widths=[int(arg) for arg in sys.argv[1:] if arg.isdigit()] or [1440,820,390]
 chosen=[scenes[arg] for arg in sys.argv[1:] if not arg.isdigit()] or list(scenes.values())
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:
