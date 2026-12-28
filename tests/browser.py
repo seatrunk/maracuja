@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 import http.server
 import threading
@@ -1813,7 +1814,7 @@ def talk(browser,url,width):
     panel=p.locator('dialog')
     result=p.locator('#commandResult')
     expect(p.locator('#messages')).to_have_text('Ninguém escreveu aqui ainda. O que for escrito pode virar tarefa.')
-    expect(box).to_have_attribute('placeholder','Mensagem em #engenharia')
+    expect(box).to_have_attribute('placeholder','Mensagem' if phone else 'Mensagem em #engenharia')
     field,submit=box.bounding_box(),p.locator('#send .send').bounding_box()
     assert abs(field['y']+field['height']/2-submit['y']-submit['height']/2)<8 and submit['x']>=field['x']+field['width'],(field,submit)
 
@@ -2219,6 +2220,8 @@ def crowded(p,url,admin,handle):
     admin.act("delegate",id=asked,version=0,agent=handle)
     call(url,token,"submit",id=asked,version=1,text="Pronto.",requestId="pronto")
     wide.act("revise",id=asked,version=2,text="Falta uma parte")
+    broad=Person(url,"M"*32,admin.post("invite")["code"])
+    channel=admin.send("state")["channelId"]
     panel,box=p.locator('dialog'),p.locator('#send textarea')
     for size in SIZES:
         phone=size<=860
@@ -2250,6 +2253,11 @@ def crowded(p,url,admin,handle):
         expect(p.locator('#decide')).to_contain_text('Com '+wide.name)
         clean('andamento na conversa')
         p.click('#close')
+        for person in (wide,broad):
+            person.post("typing",channelId=channel)
+        expect(p.locator('#typing')).to_contain_text('estão escrevendo')
+        assert p.locator('#typing [data-key=verb]').evaluate("node=>node.getBoundingClientRect().right<=node.parentNode.getBoundingClientRect().right")
+        clean('escrevendo')
         box.fill('@')
         expect(p.locator('#suggestions')).to_contain_text('N'*64)
         clean('menção')
@@ -2257,6 +2265,9 @@ def crowded(p,url,admin,handle):
         box.press('Enter')
         expect(p.locator('#commandResult .shortcutRow')).to_contain_text('N'*64)
         clean('agentes')
+        for view in ('agents','access','github'):
+            visit(p,view)
+            clean(view)
 
 
 def github(browser,url,width):
@@ -2613,15 +2624,509 @@ def entrance(browser,url,width):
     fits(p)
     if width<=860:
         p.click('.dock [data-view=board]')
-    center=p.evaluate("""async bytes=>{
-      const image=await createImageBitmap(new Blob([new Uint8Array(bytes)])),canvas=new OffscreenCanvas(image.width,image.height).getContext('2d')
-      canvas.drawImage(image,0,0)
-      return [...canvas.getImageData(image.width/2,image.height/2,1,1).data]
-    }""",list(p.locator('#projectPicker .fruit').screenshot()))
-    assert max(center[:3])<80,center
+    expect(p.locator('#projectPicker .fruit' if width>860 else '.top>.fruit')).to_be_visible()
     p.context.close()
     assert not errors,errors
     print('OK entrada',width)
+
+
+STIR="""async ms=>{
+  const seen=new Set(),watch=new MutationObserver(list=>{for(const item of list){const drawing=item.target.closest('svg');if(drawing)seen.add(drawing)}})
+  watch.observe(document.body,{subtree:true,attributes:true,attributeFilter:['d','transform']})
+  const frames=window.frames_,start=performance.now()
+  await new Promise(done=>setTimeout(done,ms))
+  watch.disconnect()
+  const places=['dialog','.receipt','#typing','#channels','#team','.byline','#send','#connection','.splash','.brand','.projectPicker','.top','#chat .head','#settings h2','#settings .row','.none','#board h2','.card','#messages']
+  return {rate:(window.frames_-frames)/(performance.now()-start)*1000,frames:window.frames_-frames,where:[...new Set([...seen].map(node=>places.find(place=>node.closest(place))||'outro'))].sort()}
+}"""
+COUNT="window.frames_=0;const next=requestAnimationFrame.bind(window);window.requestAnimationFrame=run=>next(time=>{window.frames_++;run(time)})"
+
+
+def stir(p,ms=700):
+    return p.evaluate(STIR,ms)
+
+
+def to_chat(p):
+    p.click('.dock [data-view=chat]' if p.viewport_size["width"]<=860 else 'aside [data-channel]')
+
+
+CONTRAST="""()=>{
+  const light=text=>{const part=text.match(/[\\d.]+/g).slice(0,3).map(n=>n/255).map(n=>n<=.03928?n/12.92:((n+.055)/1.055)**2.4);return .2126*part[0]+.7152*part[1]+.0722*part[2]}
+  const back=node=>{for(;node;node=node.parentElement){const color=getComputedStyle(node).backgroundColor;if(color!=='rgba(0, 0, 0, 0)')return color}}
+  return [...document.querySelectorAll('.msg :is(p,mark,strong,small,time,.quote,.tie span,.tie button,.tools button)')].map(node=>{
+    const a=light(getComputedStyle(node).color),b=light(back(node))
+    return [node.className||node.tagName,(Math.max(a,b)+.05)/(Math.min(a,b)+.05)]
+  }).filter(([,ratio])=>ratio<4.5)
+}"""
+
+
+def tones(browser,url,width):
+    errors=[]
+    crew=Crew(url)
+    admin,member=crew.admin,crew.member
+    home=admin.send("state")["channelId"]
+    other=admin.post("channels",action="create",name="clientes")["id"]
+    for person,text in ((admin,'Um'),(member,'Dois')):
+        person.act("message",channelId=other,text=text)
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    to_chat(p)
+    rows=p.locator('#messages article')
+
+    def drawn():
+        return p.evaluate("()=>[...document.querySelectorAll('#messages article')].map(node=>[Number(node.id.split('-')[1]),getComputedStyle(node).backgroundColor==='rgb(44, 43, 35)'])")
+
+    def say(person,text,**data):
+        person.act("message",text=text,**data)
+        expect(rows.last).to_contain_text(text)
+
+    say(admin,'Primeira')
+    first=drawn()[0][0]
+    for person,text,data in ((admin,'Segunda',{}),(admin,'Terceira',dict(replyTo=first)),(member,'Quarta',{}),(member,'Quinta',{}),(admin,'Sexta',{})):
+        say(person,text,**data)
+    assert [tone for _,tone in drawn()]==[True,True,True,False,False,True],drawn()
+    expect(rows.nth(2).locator('.byline strong')).to_have_text('Ana')
+    edges=p.evaluate("()=>[document.querySelector('#messages'),...document.querySelectorAll('#messages article')].map(node=>{const box=node.getBoundingClientRect();return [box.left,box.right]})")
+    assert all(edge==edges[0] for edge in edges),edges
+    joints=p.evaluate("()=>[...document.querySelectorAll('#messages article+article')].map(node=>node.getBoundingClientRect().top-node.previousElementSibling.getBoundingClientRect().bottom)")
+    assert all(abs(gap)<.1 for gap in joints),joints
+    expect(rows.first.locator('.byline .fruit')).to_have_class('fruit v0')
+    expect(rows.nth(3).locator('.byline .fruit')).to_have_class('fruit v1')
+    expect(rows.nth(1).locator('.byline .fruit')).to_have_count(0)
+    assert rows.first.locator('.byline .fruit').bounding_box()["width"]==22
+
+    crew.deliver('Convite por e-mail','O convite vale sete dias.')
+    say(admin,'@editor confere?')
+    say(member,'@editor e agora?',replyTo=first)
+    assert {tone for _,tone in drawn()}=={True,False} and not p.evaluate(CONTRAST),p.evaluate(CONTRAST)
+
+    before=dict(drawn())
+    for n in range(100-len(before)):
+        (member if n%2 else admin).act("message",text=f"Fala {n}")
+    expect(rows).to_have_count(100)
+    held=dict(drawn())
+    assert all(held[key]==tone for key,tone in before.items())
+    for n,person in enumerate((admin,member,member,admin)):
+        say(person,f"Depois {n}")
+        now=dict(drawn())
+        assert len(now)==100 and all(tone==held[key] for key,tone in now.items() if key in held),n
+        held.update(now)
+    authors=admin.send("state")["messages"]
+    now=dict(drawn())
+    for old,new in zip(authors,authors[1:]):
+        assert (now[old["id"]]!=now[new["id"]])==(old["author"]!=new["author"]),(old,new)
+
+    for n in range(6):
+        if not drawn()[0][1]:
+            break
+        say(admin,f"Mais {n}")
+    assert not drawn()[0][1]
+    for channel,count in ((other,2),(home,100)):
+        if width<=860:
+            p.click('#menu')
+        p.click(f'aside [data-channel="{channel}"]')
+        expect(rows).to_have_count(count)
+        assert [tone for _,tone in drawn()][:1]==[True],channel
+
+    def yesterday(route):
+        answer=route.fetch()
+        data=answer.json()
+        for message in data["messages"][:-1]:
+            message["created"]-=864e5
+        data["messages"][-1]["author"]=data["messages"][-2]["author"]
+        route.fulfill(response=answer,json=data)
+    p.route('**/api/state**',yesterday)
+    p.reload()
+    to_chat(p)
+    expect(p.locator('#messages .day')).to_have_count(2)
+    day=p.locator('#messages .day').last
+    expect(day).to_have_css('background-color','rgba(0, 0, 0, 0)')
+    assert day.evaluate("node=>node.nextElementSibling===document.querySelector('#messages').lastElementChild")
+    assert drawn()[-1][1]==drawn()[-2][1]
+    p.unroute('**/api/state**')
+
+    p.context.close()
+    assert not errors,errors
+    print('OK tons',width)
+
+
+def typing(browser,url,width):
+    errors=[]
+    crew=Crew(url)
+    admin,member,viewer=crew.admin,crew.member,crew.viewer
+    crowd=[Person(url,name,admin.post("invite")["code"]) for name in ('Davi','Eva','Gil')]
+    phone=width<=860
+    here=admin.send("state")["channelId"]
+    there=admin.post("channels",action="create",name="clientes")["id"]
+    for n in range(40):
+        member.act("message",text=f"Conversa {n}")
+    p,q=(person.open(browser,width,errors) for person in (admin,member))
+    for page in (p,q):
+        page.goto(url)
+        to_chat(page)
+        expect(page.locator('#messages article')).to_have_count(40)
+    line,box=p.locator('#typing'),q.locator('#send textarea')
+    sent=[]
+    q.on('request',lambda r:sent.append((time.monotonic(),r.post_data_json)) if r.url.endswith('/api/typing') else None)
+    expect(line).to_be_empty()
+    assert line.bounding_box()["height"]==34
+    assert line.evaluate("node=>!node.closest('[aria-live],[role=status],[role=alert]')")
+
+    draft=p.locator('#send textarea')
+    draft.fill('Meu rascunho')
+    draft.evaluate("node=>node.setSelectionRange(2,5)")
+    p.locator('#messages').evaluate("node=>node.scrollTop=100")
+    where="()=>{const list=document.querySelector('#messages'),field=document.querySelector('#send textarea'),box=list.getBoundingClientRect();return [list.scrollTop,box.top,box.height,field.getBoundingClientRect().top,document.activeElement===field,field.selectionStart,field.selectionEnd,field.value]}"
+    place=p.evaluate(where)
+    assert place[0]==100 and place[4:]==[True,2,5,'Meu rascunho'],place
+    box.press_sequentially('Falta reenviar o de Santos',delay=170,timeout=15000)
+    expect(line).to_have_text('Bia está escrevendo')
+    expect(line.locator('.fruit')).to_have_class('fruit v1')
+    assert line.locator('.fruit').bounding_box()["width"]==24
+    assert p.evaluate(where)==place
+    assert 'Bia' not in q.locator('#typing').inner_text()
+    assert len(sent)>1 and all(b[0]-a[0]>=2.9 for a,b in zip(sent,sent[1:])),sent
+    assert sent[0][1]==dict(channelId=here)
+    found=stir(p)["where"]
+    assert '#typing' in found and not {'#chat .head','#team','.byline','#channels','#send'}&set(found),found
+    expect(line).to_be_empty(timeout=7000)
+    gone=time.monotonic()-sent[-1][0]
+    assert 5.8<gone<7.5,gone
+    assert p.evaluate(where)==place
+
+    member.post("typing",channelId=here)
+    expect(line).to_have_text('Bia está escrevendo')
+    box.press('Enter')
+    expect(p.locator('#messages article').last).to_contain_text('Falta reenviar o de Santos')
+    expect(line).to_be_empty(timeout=1000)
+
+    member.post("typing",channelId=here)
+    expect(line).to_have_text('Bia está escrevendo')
+    admin.post("typing",channelId=here)
+    crowd[0].post("typing",channelId=here)
+    expect(line).to_have_text('Bia e Davi estão escrevendo')
+    for person in crowd[1:]:
+        person.post("typing",channelId=here)
+    expect(line).to_have_text('Bia, Davi e mais 2 estão escrevendo')
+    crowd[0].act("message",text="Já foi")
+    expect(line).to_have_text('Bia, Eva e mais 1 estão escrevendo')
+    fits(p)
+    expect(line).to_be_empty(timeout=8000)
+
+    q.reload()
+    to_chat(q)
+    sent.clear()
+    for text in ('   ','/','/resumo'):
+        box.fill(text)
+    q.wait_for_timeout(200)
+    assert not sent,sent
+    q.route('**/api/typing',lambda route:route.abort())
+    box.fill('//resumo')
+    q.wait_for_timeout(200)
+    assert len(sent)==1
+    expect(q.locator('#toast')).to_be_hidden()
+    box.press('Enter')
+    expect(p.locator('#messages article').last).to_contain_text('/resumo')
+    expect(line).to_be_empty()
+
+    menu=lambda channel:p.locator(f'#channels [data-channel="{channel}"] .fruit')
+    crowd[1].post("typing",channelId=there)
+    expect(menu(there)).to_have_class('fruit v4')
+    expect(menu(here)).to_have_count(0)
+    expect(line).to_be_empty()
+    if phone:
+        p.click('#menu')
+    assert '#channels' in stir(p)["where"]
+    crowd[1].act("message",channelId=there,text="Pronto")
+    expect(menu(there)).to_have_count(0,timeout=1000)
+    p.click('.dock [data-view=board]' if phone else 'aside [data-view=board]')
+    crowd[1].post("typing",channelId=here)
+    expect(menu(here)).to_have_count(1)
+    to_chat(p)
+    expect(menu(here)).to_have_count(0)
+    expect(line).to_have_text('Eva está escrevendo')
+
+    v=viewer.open(browser,width,errors)
+    v.goto(url)
+    to_chat(v)
+    asked=[]
+    v.on('request',lambda r:asked.append(r.url) if r.url.endswith('/api/typing') else None)
+    v.locator('#send textarea').evaluate("node=>{node.value='oi';node.dispatchEvent(new Event('input'))}")
+    crowd[2].post("typing",channelId=here)
+    expect(v.locator('#typing')).to_contain_text('Gil')
+    assert not asked
+    for page in (p,q,v):
+        page.context.close()
+    assert not errors,errors
+    print('OK escrevendo',width)
+
+
+def working(browser,url,width):
+    errors=[]
+    crew=Crew(url)
+    admin=crew.admin
+    p=admin.open(browser,width,errors)
+    p.clock.install()
+    p.goto(url)
+    to_chat(p)
+    rows=p.locator('#messages article')
+    phone=width<=860
+
+    def signals(on):
+        expect(p.locator('.receipt .fruit')).to_have_count(on)
+        if phone:
+            found=stir(p)["where"]
+            p.click('#menu')
+            team=stir(p)["where"]
+            p.click('#menu')
+        else:
+            found=team=stir(p)["where"]
+        assert ('.receipt' in found)==bool(on) and ('#team' in team)==bool(on),(on,found,team)
+
+    task=admin.act("create",text="Só com a tarefa")
+    admin.act("delegate",id=task,version=0,agent="@editor")
+    expect(p.locator('.receipt')).to_have_text('@editor: na caixa')
+    signals(0)
+    consult=lambda:call(url,crew.token,"inbox")
+    consult()
+    expect(p.locator('.receipt')).to_have_text('@editor consultou')
+    signals(1)
+    expect(p.locator('.receipt .fruit')).to_have_class('fruit v3')
+    assert p.locator('.receipt .fruit').bounding_box()["width"]==16
+    crew.submit(task,1,'Pronto.')
+    expect(rows.last).to_contain_text('Pronto.')
+    expect(p.locator('.receipt')).to_have_text('@editor consultou')
+    signals(0)
+
+    admin.act("message",text="@editor confere?")
+    asked=admin.send("state")["messages"][-1]["id"]
+    consult()
+    receipt=p.locator(f'#message-{asked} .receipt')
+    expect(receipt).to_have_text('@editor consultou')
+    signals(1)
+    call(url,crew.token,"send",text="Confere.",replyTo=asked,requestId="confere")
+    expect(receipt).to_have_text('@editor respondeu')
+    signals(0)
+
+    admin.act("message",text="@editor e o prazo?")
+    late=p.locator('.receipt').last
+    consult()
+    expect(late).to_have_text('@editor consultou')
+    signals(1)
+    p.clock.fast_forward("09:00")
+    signals(1)
+    p.clock.fast_forward("02:00")
+    expect(late).to_have_text('@editor consultou')
+    signals(0)
+    p.context.close()
+
+    p=admin.open(browser,width,errors)
+    def sending(route):
+        answer=route.fetch()
+        data=answer.json()
+        last=data["messages"][-1]
+        last.pop("fetched",None)
+        last["notices"]=dict(editor=dict(status="sending",at=int(time.time()*1000)-1000))
+        route.fulfill(response=answer,json=data)
+    p.route('**/api/state**',sending)
+    p.goto(url)
+    to_chat(p)
+    expect(p.locator('.receipt').last).to_have_text('@editor: enviando aviso')
+    signals(1)
+    p.context.close()
+    assert not errors,errors
+    print('OK trabalhando',width)
+
+
+def motion(browser,url,width):
+    errors=[]
+    crew=Crew(url)
+    admin=crew.admin
+    key=admin.act("create",text="Tarefa na fila")
+    crew.deliver('Exportação em CSV','Incluí a marca.')
+    p=admin.open(browser,width,errors)
+    p.add_init_script(COUNT)
+    p.goto(url)
+    if width<=860:
+        p.click('[role=tab][data-tab=queued]')
+    found=stir(p,2500)
+    assert 8<found["rate"]<=26 and '.card' not in found["where"],found
+    p.click(f'#board [data-open="{key}"]')
+    p.wait_for_timeout(200)
+    assert stir(p,900)["frames"]==0
+    p.click('#close')
+    assert stir(p)["frames"]>0
+    if width==1440:
+        seen,both=p.evaluate("""async()=>{
+          const scenes=[...document.querySelectorAll('#board h2 svg')],seen=new Set(),both=[]
+          const watch=new MutationObserver(list=>{
+            const now=new Set(list.map(item=>scenes.indexOf(item.target.closest('svg'))))
+            for(const n of now)seen.add(n)
+            if(now.size>1)both.push([...now])
+          })
+          for(const scene of scenes)watch.observe(scene,{subtree:true,attributes:true,attributeFilter:['d','transform']})
+          await new Promise(done=>setTimeout(done,11000))
+          return [seen.size,both]
+        }""")
+        assert seen==4 and len(both)<=4 and all(len(pair)==2 for pair in both),(seen,both)
+    p.emulate_media(reduced_motion='reduce')
+    p.reload()
+    expect(p.locator('#shell')).to_be_visible()
+    p.wait_for_timeout(200)
+    assert stir(p,900)==dict(rate=0,frames=0,where=[])
+    to_chat(p)
+    p.locator('#send textarea').focus()
+    p.evaluate("()=>{window.watching=0;new MutationObserver(list=>window.watching+=list.length).observe(document.querySelector('#send .fruit'),{subtree:true,attributes:true});window.frames_=0}")
+    p.keyboard.type('oi, tudo bem?',delay=30)
+    crew.member.post("typing",channelId=admin.send("state")["channelId"])
+    expect(p.locator('#typing')).to_have_text('Bia está escrevendo')
+    p.wait_for_timeout(300)
+    assert p.evaluate("()=>[window.frames_,window.watching]")==[0,0]
+    p.context.close()
+
+    ctx=browser.new_context(viewport=dict(width=width,height=850))
+    p=ctx.new_page()
+    p.set_default_timeout(5000)
+    p.add_init_script(COUNT)
+    p.goto(url)
+    expect(p.locator('.door .juice')).to_be_visible()
+    found=stir(p)
+    assert found["frames"]>0 and '.brand' in found["where"] and 'outro' in found["where"],found
+    p.evaluate("()=>{document.querySelector('#landing').hidden=true}")
+    p.wait_for_timeout(200)
+    assert stir(p)["frames"]==0
+    p.reload()
+    p.fill('#username','Ana')
+    p.fill('#password','test-account-only')
+    p.click('#enter')
+    expect(p.locator('#shell')).to_be_visible()
+    expect(p.locator('.juice,.splash,.brand .fruit')).to_have_count(0)
+    if width<=860:
+        p.click('[role=tab][data-tab=queued]')
+    p.click(f'#board [data-open="{key}"]')
+    p.wait_for_timeout(200)
+    assert stir(p)["frames"]==0
+    ctx.close()
+    assert not errors,errors
+    print('OK quadros',width)
+
+
+def fruits(browser,url,width):
+    errors=[]
+    crew=Crew(url)
+    admin=crew.admin
+    phone=width<=860
+    p=admin.open(browser,width,errors)
+    held=[]
+    p.route('**/api/session',lambda route:held.append(route))
+    p.goto(url)
+    splash=p.locator('.splash .fruit')
+    box=splash.bounding_box()
+    assert abs(box["x"]+box["width"]/2-width/2)<1 and abs(box["y"]+box["height"]/2-425)<1 and box["width"]==96,box
+    assert '.splash' in p.evaluate(STIR,500)["where"]
+    held[0].continue_()
+    expect(p.locator('#shell')).to_be_visible()
+    expect(splash).to_have_count(0)
+    p.unroute('**/api/session')
+
+    brand='.top' if phone else '.projectPicker'
+    look="node=>['.ink','.pulp','.seed'].map(name=>getComputedStyle(node.querySelector(name)).fill)"
+    dark,paper,yellow='rgb(23, 21, 14)','rgb(255, 254, 249)','rgb(255, 209, 46)'
+    if phone:
+        mark=p.locator('.top>.fruit')
+        p.click('[role=tab][data-tab=review]')
+        assert mark.evaluate(look)==[dark,paper,dark]
+        p.click('#menu')
+        assert mark.evaluate(look)==[paper,yellow,dark]
+        p.click('#menu')
+        p.click('[role=tab][data-tab=queued]')
+        assert mark.evaluate(look)==[paper,yellow,dark]
+        assert mark.bounding_box()["width"]==26
+    else:
+        assert p.locator('#projectPicker .fruit').bounding_box()["width"]==36
+    assert brand in stir(p)["where"]
+    team=p.locator('#team .teamLine .fruit')
+    assert [node.get_attribute('class') for node in team.all()]==['fruit v0','fruit v1','fruit v2','fruit v3']
+    if phone:
+        p.click('#menu')
+    assert team.first.bounding_box()["width"]==18
+    if phone:
+        p.click('#menu')
+
+    to_chat(p)
+    field=p.locator('#send textarea')
+    expect(field).to_have_attribute('placeholder','Mensagem' if phone else 'Mensagem em #engenharia')
+    expect(field).to_have_attribute('aria-label','Mensagem em #engenharia')
+    expect(p.locator('#messages .vazia .juice')).to_be_visible()
+    assert p.locator('#send .fruit').bounding_box()["width"]==26
+    expect(p.locator('#chat .head .fruit')).to_have_count(1)
+    found=stir(p)["where"]
+    assert {'#messages',brand}==set(found),found
+    pose="()=>document.querySelector('#send .fruit').innerHTML"
+    poses=[p.evaluate(pose)]
+    for key in 'abc':
+        p.keyboard.press(key)
+        poses.append(p.evaluate(pose))
+    assert len(set(poses))==4 and '#send' not in stir(p,400)["where"]
+    if phone:
+        p.set_viewport_size(dict(width=1440,height=850))
+        expect(field).to_have_attribute('placeholder','Mensagem em #engenharia')
+        p.set_viewport_size(dict(width=width,height=850))
+
+    visit(p,'access')
+    for name in ('Nenhum convite pendente.',):
+        empty=p.locator('#settings .none').filter(has_text=name)
+        assert empty.locator('.fruit').bounding_box()["width"]==40
+    for view in ('github','agents','access'):
+        visit(p,view)
+        heads=p.locator('#settings .column>h2:not(.sub)')
+        expect(p.locator('#settings .column>h2:not(.sub) .fruit')).to_have_count(heads.count())
+        expect(p.locator('#settings .sub .fruit')).to_have_count(0)
+        assert heads.first.locator('.fruit').bounding_box()["width"]==26
+        p.mouse.move(2,2)
+        assert set(stir(p,400)["where"])=={brand}
+    column=p.locator('#people')
+    column.hover()
+    assert '#settings h2' in stir(p)["where"]
+    crew.admin.post("invite",role="viewer")
+    after_update(p,lambda:Person(url,"Davi",admin.post("invite")["code"]))
+    expect(p.locator('#people .row')).to_have_count(4)
+    assert '#settings h2' in stir(p)["where"]
+    p.mouse.move(2,2)
+    assert '#settings h2' not in stir(p)["where"]
+    column.dispatch_event('pointerenter',dict(pointerType='touch'))
+    assert '#settings h2' not in stir(p)["where"]
+
+    visit(p,'agents')
+    held.clear()
+    p.route('**/api/agents/check',lambda route:held.append(route))
+    p.get_by_role('button',name='Testar conexão com OpenBot').click()
+    wait=p.locator('#squads .loading')
+    expect(wait).to_have_count(1)
+    assert wait.bounding_box()["width"]==24 and '#settings .row' in stir(p)["where"]
+    held[0].continue_()
+    expect(wait).to_have_count(0)
+    p.get_by_role('button',name='Vincular').click()
+    expect(p.locator('#botContact .loading')).to_have_count(1)
+    assert stir(p)["where"]==['dialog']
+    call(url,crew.token,"members")
+    expect(p.locator('#botContact')).to_contain_text('Identidade consultada')
+    expect(p.locator('#botContact .loading')).to_have_count(0)
+    p.click('#close')
+
+    p.click('.dock [data-view=board]' if phone else 'aside [data-view=board]')
+    if phone:
+        p.click('#openSearch')
+    p.fill('#search','inexistente')
+    expect(p.locator('#board .none').first).to_have_text('Nada com “inexistente”.')
+    expect(p.locator('#board .none .fruit')).to_have_count(0)
+    p.route('**/api/events**',lambda route:route.abort())
+    p.reload()
+    expect(p.locator('#connection')).to_have_text('Sem conexão. Tentando de novo.')
+    assert '#connection' in stir(p)["where"]
+    p.context.close()
+    assert not errors,errors
+    print('OK maracujás',width)
 
 
 @contextmanager
@@ -2643,7 +3148,7 @@ def server(width,empty):
             process.wait()
 
 
-scenes={scene.__name__:scene for scene in (strips,lanes,holders,window,sheet,decision,talk,pages,details,github,entrance,run)}
+scenes={scene.__name__:scene for scene in (strips,lanes,holders,window,sheet,decision,talk,tones,typing,working,motion,fruits,pages,details,github,entrance,run)}
 widths=[int(arg) for arg in sys.argv[1:] if arg.isdigit()] or [1440,820,390]
 chosen=[scenes[arg] for arg in sys.argv[1:] if not arg.isdigit()] or list(scenes.values())
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:

@@ -866,6 +866,10 @@ class Workspace(unittest.TestCase):
         with open("web/maracujas.mjs","rb") as source:
             self.assertEqual(response.read(),source.read())
 
+    def test_interface_weight(self):
+        files=("index.html","style.css","app.mjs","maracujas.mjs","gabarito.woff2")
+        self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),225_000)
+
     def test_automatic_openbot(self):
         url=self.base+"/v1/mcp/team"
         token=self.register("editor")
