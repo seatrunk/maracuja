@@ -561,7 +561,7 @@ const spoke=w=>w.channel===state.channelId&&state.messages.some(m=>m.author===w.
 function heard({channelId:channel,name,at}){
   if(name===state.name)return
   const until=Date.now()+6000,known=writers.find(w=>w.channel===channel&&w.name===name)
-  if(known)known.until=until
+  if(known)Object.assign(known,{until,at:Math.max(known.at,at)})
   else writers.push({channel,name,until,at})
   drawTyping()
 }

@@ -2472,6 +2472,29 @@ def github(browser,url,width):
     assert not prompts,prompts
     fits(p)
 
+    held=[]
+    p.route('**/api/repos',lambda route:held.append(route) if route.request.post_data_json.get('kind')=='file' else route.continue_())
+    wait=result.locator('.loading')
+    def spins():
+        wait.scroll_into_view_if_needed()
+        p.wait_for_function("([node,before])=>node.innerHTML!==before",arg=[wait.element_handle(),wait.evaluate("node=>node.innerHTML")])
+    for still in (False,True):
+        click('Abrir arquivo')
+        spins()
+        if still:
+            p.emulate_media(reduced_motion='reduce')
+        click('Branches')
+        expect(result).to_contain_text('main')
+        click('Arquivo')
+        expect(wait).to_be_visible()
+        if still:
+            p.emulate_media(reduced_motion='no-preference')
+        spins()
+        held.pop().continue_()
+        expect(result.locator('pre')).to_have_text('texto do arquivo')
+        expect(wait).to_have_count(0)
+    p.unroute('**/api/repos')
+
     sent=[]
     def lose(route):
         data=route.request.post_data_json
@@ -2991,6 +3014,29 @@ def elsewhere(browser,url,width):
         expect(p.locator('#typing')).to_have_text('Eva está escrevendo',timeout=1000)
         expect(p.locator('#typing')).to_be_empty(timeout=8000)
         p.context.close()
+
+    there=channels[1]
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    to_chat(p)
+    p.wait_for_timeout(300)
+    inside=p.locator(f'#channels [data-channel="{there}"]')
+    eva.post("typing",channelId=there)
+    expect(inside.locator('.fruit')).to_have_class('fruit v4')
+    p.wait_for_timeout(20)
+    after_update(p,lambda:eva.act("message",channelId=there,text="Primeira parte"))
+    p.wait_for_timeout(20)
+    eva.post("typing",channelId=there)
+    p.wait_for_timeout(200)
+    if width<=860:
+        p.click('#menu')
+    inside.click()
+    expect(p.locator('#messages article').last).to_contain_text('Primeira parte')
+    expect(p.locator('#typing')).to_have_text('Eva está escrevendo',timeout=1000)
+    eva.act("message",channelId=there,text="Segunda parte")
+    expect(p.locator('#messages article').last).to_contain_text('Segunda parte')
+    expect(p.locator('#typing')).to_be_empty(timeout=1000)
+    p.context.close()
     assert not errors,errors
     print('OK outros canais',width)
 
@@ -3168,6 +3214,7 @@ def motion(browser,url,width):
     assert 8<found["rate"]<=26 and len(gaps)>20 and min(gaps)>=1000/26,(found,min(gaps))
     p.context.close()
 
+    there=admin.post("channels",action="create",name="clientes")["id"]
     p=admin.open(browser,width,errors)
     p.add_init_script(WATCHED)
     p.goto(url)
@@ -3186,7 +3233,14 @@ def motion(browser,url,width):
         crew.member.act("message",text=f"Recado {n}")
         expect(p.locator('#typing')).to_be_empty()
     p.wait_for_timeout(300)
-    assert p.evaluate("[watched.size>0,[...watched].filter(node=>!node.isConnected).length]")==[True,0]
+    forgotten="[watched.size>0,[...watched].filter(node=>!node.isConnected).length]"
+    assert p.evaluate(forgotten)==[True,0]
+    turning=p.locator(f'#channels [data-channel="{there}"] .fruit')
+    crew.member.post("typing",channelId=there)
+    expect(turning).to_have_count(1)
+    p.wait_for_timeout(300)
+    expect(turning).to_have_count(0,timeout=8000)
+    assert p.evaluate(forgotten)==[True,0]
     p.emulate_media(reduced_motion='no-preference')
     p.wait_for_function("([place,rest])=>document.querySelector(place).innerHTML!==rest",arg=[brand,rest])
     p.context.close()

@@ -380,14 +380,17 @@ const PAUSE = 0.4
 const lasting = acts => acts.reduce((sum, [, , time]) => sum + time, 0)
 const ROUND = lasting(ACTS.flat())
 const calm = matchMedia('(prefers-reduced-motion:reduce)')
-const live = new Map()
+const wanted = new WeakMap(), live = new Map()
 const PACE = 1000 / 24
 let clock = 0, last = 0, pending = false, still = calm.matches
 const watcher = new IntersectionObserver(entries => {
   for (const {target, isIntersecting} of entries) if (live.has(target)) live.get(target).seen = isIntersecting
-  tidy()
   wake()
 })
+new MutationObserver(records => {
+  for (const svg of live.keys()) if (!svg.isConnected) leave(svg)
+  for (const {addedNodes} of records) for (const node of addedNodes) if (node.localName) for (const svg of [node, ...node.querySelectorAll('svg')]) enter(svg)
+}).observe(document, {childList: true, subtree: true})
 function quiet() {
   if (still !== calm.matches) {
     still = !still
@@ -404,7 +407,6 @@ function tick(now) {
   if (quiet()) return
   clock += Math.min(0.1, (now - last) / 1000)
   last = now
-  tidy()
   for (const [, item] of moving()) item.draw(clock)
   wake()
 }
@@ -421,16 +423,24 @@ function canvas(name, box) {
   return svg
 }
 function animate(svg, draw, rest) {
-  live.set(svg, {draw, rest, seen: false})
+  wanted.set(svg, {draw, rest})
+  enter(svg)
+}
+function enter(svg) {
+  const item = wanted.get(svg)
+  if (!item || live.has(svg) || !svg.isConnected) return
+  if (quiet()) item.rest()
+  item.seen = false
+  live.set(svg, item)
   watcher.observe(svg)
-  queueMicrotask(tidy)
 }
-function tidy() {
-  for (const svg of live.keys()) if (!svg.isConnected) forget(svg)
-}
-function forget(svg) {
+function leave(svg) {
   live.delete(svg)
   watcher.unobserve(svg)
+}
+function forget(svg) {
+  wanted.delete(svg)
+  leave(svg)
 }
 export function fruit(spinning = false) {
   const svg = canvas('fruit', '334 338 584 584'), parts = fruitParts()
@@ -439,7 +449,7 @@ export function fruit(spinning = false) {
   svg.turn = t => drawFruit(parts, t)
   svg.nudge = () => { if (!quiet()) svg.turn(nudged += 0.09) }
   svg.spin = on => {
-    if (on === live.has(svg)) return
+    if (on === wanted.has(svg)) return
     if (on) animate(svg, svg.turn, () => svg.turn(0))
     else {
       forget(svg)
