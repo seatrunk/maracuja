@@ -16,7 +16,7 @@ from playwright.sync_api import sync_playwright, expect
 
 
 ITEMS='.card, .review article'
-OVERFLOW="""() => [document.documentElement,...document.querySelectorAll('main,.column,#messages,#settings,dialog,dialog .body,aside')]
+OVERFLOW="""() => [document.documentElement,...document.querySelectorAll('main,.column,#messages,#settings,dialog,dialog .body,aside,.door,.gate')]
  .filter(e=>getComputedStyle(e).display!=='none'&&e.clientWidth>20&&e.scrollWidth>e.clientWidth+1)
  .map(e=>(e.id||e.className||e.tagName)+' '+e.scrollWidth+'>'+e.clientWidth)"""
 
@@ -63,7 +63,7 @@ def run(browser, url, width):
     menu('#invite')
     if width==820:
         p.get_by_role('button',name='Gerar link').click()
-        invite=p.get_by_label('Código').input_value()
+        invite=p.locator('#detail').get_by_label('Código').input_value()
         p.click('#close')
     else:
         p.get_by_label("E-mail",exact=True).fill("lia@example.org")
@@ -333,7 +333,7 @@ def run(browser, url, width):
     p.get_by_label('Agente do OpenBot').select_option('agent-editor')
     click('Ativar respostas')
     expect(p.locator('dialog')).not_to_be_visible()
-    expect(p.locator('.hubGrid')).to_contain_text('1 com respostas ativas')
+    expect(p.locator('#services')).to_contain_text('responde sozinho')
     click('Respostas automáticas')
     expect(p.locator('#detail')).to_contain_text('Ativas com o agente Editor')
     expect(p.get_by_label('Chave do OpenBot')).to_have_value('')
@@ -355,7 +355,7 @@ def run(browser, url, width):
     click('Respostas automáticas')
     click('Desativar respostas')
     expect(p.locator('dialog')).not_to_be_visible()
-    expect(p.locator('.hubGrid')).not_to_contain_text('1 com respostas ativas')
+    expect(p.locator('#services')).not_to_contain_text('responde sozinho')
     menu('[data-view=agents]')
     click('Nova equipe')
     p.get_by_label('Nome da equipe').fill('Produto')
@@ -425,7 +425,7 @@ def run(browser, url, width):
     menu('[data-view=github]')
     expect(p).to_have_title('Integrações, CaixaKM')
     expect(p.locator('aside [data-view=github]')).to_have_attribute('aria-current','page')
-    expect(p.locator('.hubCard')).to_have_count(3)
+    expect(p.locator('#services .row')).to_have_count(3)
     click('Preparar GitHub')
     expect(p.locator('#detail-title')).to_have_text('Cadastrar app compartilhado')
     p.click('#close')
@@ -469,37 +469,44 @@ def run(browser, url, width):
         click('Opções do servidor')
         click('Conectar repositório')
         p.get_by_label('Organização/repositório').fill("seatrunk/piloto")
-    p.locator('.gitManual summary').click()
+    p.get_by_text('Usar token manualmente',exact=True).click()
     p.get_by_label('Organização/repositório').fill('seatrunk/ausente')
     p.get_by_label('Token do GitHub').fill('test-provider')
     click('Testar e conectar')
     expect(p.locator('#problem')).to_contain_text('não encontrado ou sem acesso')
-    expect(p.locator('.repoCard')).to_have_count(0)
+    expect(p.locator('#repos .card')).to_have_count(0)
     p.get_by_label('Organização/repositório').fill('seatrunk/piloto')
     click('Testar e conectar')
-    expect(p.locator('.repoCard')).to_have_count(1)
+    expect(p.locator('#repos .card')).to_have_count(1)
+    repo=p.locator('#repos .card')
+    repo.click()
     click('Issues')
-    click('Vincular cartão')
+    click('Vincular tarefa')
     expect(p.locator('#detail-title')).to_contain_text('Ajustar a busca')
     p.click('#close')
-    click('Pull requests')
-    click('Merge')
+    repo.click()
+    expect(p.get_by_role('button',name='Pull requests')).to_have_attribute('aria-pressed','true')
+    click('Fazer merge')
     click('Enviar para aprovação')
-    expect(p.locator('.gitRequest')).to_have_count(1)
+    expect(p.locator('dialog [role=status]')).to_have_text('Pedido 1 enviado para aprovação.')
+    p.click('#close')
+    expect(p.locator('#approvals article')).to_have_count(1)
     if os.environ.get('CHAT_SCREENSHOTS'):
         p.screenshot(path='/tmp/github-'+str(width)+'.png')
     assert not p.evaluate(OVERFLOW)
-    p.click('.gitRequest')
+    click('Revisar')
     expect(p.locator('pre')).to_contain_text("a"*40)
     click('Recusar')
-    expect(p.locator('.gitRequest')).to_have_count(0)
-    click('Configurar')
+    expect(p.locator('#toast')).to_have_text('Pedido 1 recusado.')
+    expect(p.locator('#approvals')).to_have_count(0)
+    repo.click()
     click('Configurar webhook')
     expect(p.locator('.copy input').first).to_have_value(re.compile(r'.+/hooks/github/1'))
     p.click('#close')
-    click('Configurar')
-    click('Desconectar')
-    expect(p.locator('.repoCard')).to_have_count(0)
+    repo.click()
+    expect(p.locator('dialog')).to_contain_text('Webhook ativo.')
+    click('Desconectar repositório')
+    expect(p.locator('#repos .card')).to_have_count(0)
     menu('#exit')
     expect(p.locator('#username')).to_be_visible()
     assert not errors, errors
@@ -1190,6 +1197,8 @@ def talk(browser,url,width):
     result=p.locator('#commandResult')
     expect(p.locator('#messages')).to_have_text('Ninguém escreveu aqui ainda. O que for escrito pode virar tarefa.')
     expect(box).to_have_attribute('placeholder','Mensagem em #engenharia')
+    field,submit=box.bounding_box(),p.locator('#send .send').bounding_box()
+    assert abs(field['y']+field['height']/2-submit['y']-submit['height']/2)<8 and submit['x']>=field['x']+field['width'],(field,submit)
 
     def say(person,text,**data):
         person.act("message",text=text,**data)
@@ -1531,7 +1540,7 @@ def details(browser,url,width):
     visit(p,'agents')
     expect(p.locator('#requests article')).to_have_count(1)
     beside(p,'#agents','#requests')
-    fits(p,1440,360)
+    fits(p)
     p.get_by_role('button',name='Analisar').click()
     assert p.locator('.inner').evaluate("node=>getComputedStyle(node).paddingLeft")=='28px'
     p.click('#close')
@@ -1556,7 +1565,7 @@ def details(browser,url,width):
     expect(p.locator('#project .log').filter(has_text='@contas').first).to_be_visible()
     expect(p.locator('#project')).to_contain_text('ermitiu @contas, ')
     expect(p.locator('#project')).not_to_contain_text('·')
-    fits(p,1440,360)
+    fits(p)
     if width>860:
         p.locator('#settings').get_by_role('button',name='Convidar',exact=True).click()
         p.get_by_role('button',name='Gerar link').click()
@@ -1574,42 +1583,321 @@ def details(browser,url,width):
         expect(panel).to_be_visible()
         p.get_by_role('button',name='Concluir').click()
         expect(panel).not_to_be_visible()
-        admin.post("repos",action="connect",repo="seatrunk/piloto",token="test-provider")
-        visit(p,'github')
-        p.get_by_role('button',name='Configurar',exact=True).click()
-        p.get_by_role('button',name='Configurar webhook').click()
-        expect(p.locator('#detail-title')).to_have_text('Webhook do GitHub')
-        outside(p)
-        expect(panel).to_be_visible()
-        p.click('#close')
-        def altered(route):
-            response=route.fetch()
-            data=response.json()
-            data['integrations'].update(account=dict(id=1,login='seatrunk',links=1,projects=1),shared=dict(account='seatrunk',slug='exemplo'))
-            route.fulfill(response=response,json=data)
-        def browse(route):
-            data=route.request.post_data_json
-            if data['action']=='pick':
-                return route.fulfill(json=dict(ticket='exemplo'))
-            if not data.get('installation'):
-                return route.fulfill(json=dict(installations=[dict(id=1,name='seatrunk')],more=False))
-            page=data['page']
-            route.fulfill(json=dict(more=page==1,repositories=[dict(id=page,name=f'seatrunk/r{page}',private=True)]))
-        p.route('**/api/state**',altered)
-        p.route('**/api/repos',browse)
-        p.reload()
-        visit(p,'github')
-        p.get_by_role('button',name='Escolher repositórios').click()
-        p.get_by_label('seatrunk/r1').check()
-        p.get_by_role('button',name=re.compile('Próxima')).click()
-        expect(p.get_by_label('seatrunk/r2')).to_be_visible()
-        outside(p)
-        expect(panel).to_be_visible()
-        p.get_by_label('seatrunk/r2').check()
-        p.click('#close')
     p.context.close()
     assert not errors,errors
     print('OK acertos',width)
+
+
+def github(browser,url,width):
+    errors=[]
+    crew=Crew(url)
+    admin=crew.admin
+    repo=admin.post("repos",action="connect",repo="seatrunk/piloto",token="test-provider")["id"]
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    visit(p,'github')
+    panel,toast,problem=p.locator('dialog'),p.locator('#toast'),p.locator('#problem')
+    waiting=p.locator('#approvals article')
+    card=p.locator('#repos .card')
+
+    def click(name):
+        p.get_by_role('button',name=name,exact=True).click()
+
+    def live():
+        after_update(p,lambda:admin.act("message",text="Conversa em paralelo"))
+
+    expect(p.locator('#approvals')).to_have_count(0)
+    expect(card).to_contain_text('nenhum bot com acesso')
+    first,second=[admin.post("repos",action="request",id=repo,kind="issue",title=title,body="linha um\nsha  falso",requestId=title)["id"] for title in ("Primeira","Segunda")]
+    expect(waiting).to_have_count(2)
+    beside(p,'#services','#approvals')
+    fits(p)
+    item=waiting.filter(has_text=f'Pedido {first} de Ana')
+    expect(item).to_contain_text('há instantes')
+    item.get_by_role('button',name='Revisar').click()
+    expect(p.locator('#ref')).to_have_text(f'seatrunk/piloto, pedido {first}')
+    expect(p.locator('#decide')).to_contain_text('Aguardando decisão')
+    expect(p.locator('#decide')).to_have_class(re.compile('wait'))
+    expect(p.locator('pre')).to_contain_text('Primeira')
+    fits(p)
+    click('Recusar')
+    expect(toast).to_have_text(f'Pedido {first} recusado.')
+    expect(waiting).to_have_count(1)
+    expect(waiting).to_contain_text(f'Pedido {second} de Ana')
+
+    prompts=[]
+    def answer(dialog):
+        prompts.append(dialog.type)
+        dialog.accept()
+    p.on('dialog',answer)
+    card.click()
+    expect(p.locator('#detail-title')).to_have_text('seatrunk/piloto')
+    result=p.locator('.results')
+    expect(result).to_contain_text('Revisar fila')
+    if width>860:
+        assert panel.bounding_box()['width']==804
+        outside(p)
+        expect(panel).not_to_be_visible()
+        card.click()
+        expect(result).to_contain_text('Revisar fila')
+    fits(p)
+    result.locator('.row').evaluate("node=>{node.kept=true}")
+    click('Comentar')
+    comment=p.get_by_label('Texto')
+    comment.fill('Comentário pela metade')
+    comment.evaluate("node=>node.setSelectionRange(3,7)")
+    p.locator('.body').evaluate("node=>{node.scrollTop=40}")
+    top=p.locator('.body').evaluate("node=>node.scrollTop")
+    live()
+    admin.post("repos",action="hook",id=repo,enabled=True)
+    admin.post("repos",action="grant",id=repo,handle="editor",enabled=True,code=True,propose=False)
+    expect(panel).to_contain_text('Webhook ativo.')
+    expect(panel.locator('.side .row')).to_contain_text('leitura e código')
+    expect(card).to_contain_text('@editor com acesso')
+    assert result.locator('.row').evaluate("node=>node.kept===true")
+    expect(comment).to_have_value('Comentário pela metade')
+    expect(comment).to_be_focused()
+    assert comment.evaluate("node=>[node.selectionStart,node.selectionEnd]")==[3,7]
+    assert p.locator('.body').evaluate("node=>node.scrollTop")==top
+    expect(p.get_by_role('button',name='Pull requests')).to_have_attribute('aria-pressed','true')
+    click('Issues')
+    expect(result).to_contain_text('Ajustar a busca')
+    expect(comment).to_have_count(0)
+    if width>860:
+        outside(p)
+        expect(panel).to_be_visible()
+    click('Pull requests')
+    expect(comment).to_have_value('Comentário pela metade')
+    click('Mudar acesso de @editor')
+    fits(p)
+    p.get_by_label('Permitir propostas para').check()
+    click('Salvar permissões')
+    expect(panel.locator('.side .row')).to_contain_text('leitura, código e propostas')
+    expect(comment).to_have_value('Comentário pela metade')
+
+    held=[]
+    def slow(route):
+        if '"commits"' in route.request.post_data:
+            held.append(route)
+        else:
+            route.continue_()
+    p.route('**/api/repos',slow)
+    click('Commits')
+    click('Branches')
+    expect(result).to_contain_text('main')
+    with p.expect_response('**/api/repos') as late:
+        held[0].continue_()
+    late.value.body()
+    p.wait_for_timeout(100)
+    expect(result).to_contain_text('main')
+    expect(result).not_to_contain_text('Teste')
+    p.unroute('**/api/repos')
+
+    click('Arquivo')
+    path=p.get_by_label('Caminho no repositório')
+    click('Abrir arquivo')
+    expect(path).to_be_focused()
+    path.fill('docs/guia.md')
+    p.get_by_label('Branch',exact=True).fill('main')
+    with p.expect_request('**/api/repos') as asked:
+        click('Abrir arquivo')
+    assert asked.value.post_data_json==dict(action='query',id=repo,kind='file',path='docs/guia.md',branch='main')
+    expect(result.locator('pre')).to_have_text('texto do arquivo')
+    live()
+    expect(path).to_have_value('docs/guia.md')
+    expect(result.locator('pre')).to_have_text('texto do arquivo')
+    assert not prompts,prompts
+    fits(p)
+
+    sent=[]
+    def lose(route):
+        data=route.request.post_data_json
+        if data['action']=='request':
+            sent.append(data)
+            if len(sent)==1:
+                route.fetch()
+                return route.fulfill(status=502,json=dict(error='Resposta perdida.'))
+        route.continue_()
+    p.route('**/api/repos',lose)
+    click('Criar issue')
+    p.get_by_label('Título').fill('Busca lenta')
+    p.get_by_label('Texto').fill('Detalhes')
+    live()
+    expect(p.get_by_label('Título')).to_have_value('Busca lenta')
+    fits(p)
+    click('Enviar para aprovação')
+    expect(problem).to_have_text('Resposta perdida.')
+    expect(waiting).to_have_count(2)
+    click('Enviar para aprovação')
+    status=panel.get_by_role('status')
+    expect(status).to_have_text(f'Pedido {second+1} enviado para aprovação.')
+    expect(problem).to_have_text('')
+    click('Criar issue')
+    expect(p.get_by_label('Título')).to_have_value('')
+    p.get_by_label('Título').fill('Busca lenta')
+    p.get_by_label('Texto').fill('Detalhes')
+    click('Enviar para aprovação')
+    expect(status).to_have_text(f'Pedido {second+2} enviado para aprovação.')
+    assert len(sent)==3 and sent[0]==sent[1] and sent[2]['requestId']!=sent[1]['requestId'],sent
+    expect(waiting).to_have_count(3)
+    p.unroute('**/api/repos')
+
+    click('Trocar segredo')
+    expect(p.locator('#detail-title')).to_have_text('Webhook do GitHub')
+    if width>860:
+        outside(p)
+        expect(panel).to_be_visible()
+    fits(p)
+    click('Concluir')
+    expect(panel).not_to_be_visible()
+
+    def altered(route):
+        response=route.fetch()
+        data=response.json()
+        data['github']=not data.get('shared')
+        git=data['integrations']
+        git.update(account=dict(id=1,login='seatrunk',links=1,projects=1),shared=dict(account='seatrunk',slug='exemplo'))
+        for item,state in zip(git['queue'],('sending','unknown','pending')):
+            item['status']=state
+        route.fulfill(response=response,json=data)
+    def browse(route):
+        data=route.request.post_data_json
+        if data['action']=='pick':
+            return route.fulfill(json=dict(ticket='exemplo'))
+        if data['action']!='browse':
+            return route.continue_()
+        if not data.get('installation'):
+            return route.fulfill(json=dict(installations=[dict(id=1,name='seatrunk')],more=False))
+        start=0 if data['page']==1 else 60
+        route.fulfill(json=dict(more=data['page']==1,repositories=[dict(id=n+1,name='seatrunk/r'+str(n),private=n%2==0) for n in range(start,start+60)]))
+    p.route('**/api/state**',altered)
+    p.route('**/api/repos',browse)
+    p.reload()
+    visit(p,'github')
+    expect(waiting.nth(0)).to_contain_text('Enviando ao GitHub')
+    expect(waiting.nth(0).get_by_role('button')).to_have_count(0)
+    expect(waiting.nth(1).get_by_role('button')).to_have_text(['Verificar'])
+    waiting.nth(1).get_by_role('button').click()
+    expect(panel).to_contain_text('Envio sem confirmação.')
+    expect(p.locator('#decide').get_by_role('button')).to_have_text(['Encerrar'])
+    p.click('#close')
+    click('Gerenciar conta')
+    expect(panel).to_contain_text('1 vínculo em 1 projeto')
+    fits(p)
+    p.click('#close')
+    click('Escolher repositórios')
+    boxes=p.locator('.lines input')
+    expect(boxes).to_have_count(60)
+    p.get_by_label('Filtrar nesta página').fill('r59')
+    expect(p.locator('.lines .check:visible')).to_have_count(1)
+    p.get_by_label('Filtrar nesta página').fill('')
+    for n in range(50):
+        boxes.nth(n).check()
+    boxes.nth(50).click()
+    expect(boxes.nth(50)).not_to_be_checked()
+    expect(problem).to_have_text('Selecione até 50 por vez.')
+    expect(p.locator('#decide p')).to_have_text('50 selecionados')
+    fits(p)
+    click('Próxima página')
+    expect(p.get_by_label('seatrunk/r60')).to_be_visible()
+    expect(p.locator('#decide').get_by_role('button',name='Conectar 50 repositórios')).to_be_enabled()
+    if width>860:
+        outside(p)
+        expect(panel).to_be_visible()
+    click('Limpar')
+    expect(p.locator('#decide p')).to_have_text('0 selecionados')
+    if width>860:
+        outside(p)
+        expect(panel).not_to_be_visible()
+    p.context.close()
+
+    p=admin.open(browser,width,errors)
+    def legacy(route):
+        response=route.fetch()
+        route.fulfill(response=response,json={**response.json(),'github':True})
+    p.route('**/api/state**',legacy)
+    p.route('**/api/github',lambda route:route.fulfill(json=dict(repo='seatrunk/antigo',items=[dict(number=3,title='Consulta antiga',url='https://github.com/seatrunk/antigo/pull/3')])))
+    p.goto(url)
+    visit(p,'github')
+    p.get_by_role('button',name='Consultar pull requests').click()
+    expect(p.locator('dialog')).to_contain_text('seatrunk/antigo, 1 PRs')
+    expect(p.get_by_role('link',name='Consulta antiga')).to_have_attribute('href','https://github.com/seatrunk/antigo/pull/3')
+    p.context.close()
+    assert not errors,errors
+    print('OK GitHub',width)
+
+
+def entrance(browser,url,width):
+    errors=[]
+    admin=Person(url,"Ana")
+    member=Person(url,"Bia",admin.post("invite")["code"])
+    ctx=browser.new_context(viewport=dict(width=width,height=850))
+    p=ctx.new_page()
+    p.set_default_timeout(5000)
+    p.on('pageerror',lambda error:errors.append(str(error)))
+    p.goto(url)
+    title=p.locator('#welcome')
+    expect(title).to_have_text('Entrar')
+    fits(p)
+    p.fill('#username','Ana')
+    p.fill('#password','senha-que-nao-existe')
+    p.click('#enter')
+    expect(p.locator('#login-error')).to_have_text('Login, senha ou convite inválido.')
+    p.click('#join')
+    expect(title).to_have_text('Entrar com convite')
+    expect(p.locator('#login-error')).to_have_text('')
+    expect(p.locator('#code')).to_be_visible()
+    fits(p)
+    p.goto('about:blank')
+    p.goto(url+'/#invite='+'0'*64)
+    expect(title).to_have_text('Este convite não vale mais')
+    expect(p.locator('#hint')).to_have_text('Este convite expirou, foi cancelado ou já foi usado.')
+    expect(p.locator('#login input:visible')).to_have_count(0)
+    expect(p.locator('#enter')).to_be_hidden()
+    fits(p)
+    p.click('#join')
+    expect(title).to_have_text('Entrar')
+    expect(p.locator('#username')).to_be_visible()
+    code=admin.post("invite",role="viewer")["code"]
+    p.goto('about:blank')
+    p.goto(url+'/#invite='+code)
+    expect(p.locator('#hint')).to_contain_text('Você foi convidado como observador.')
+    fits(p)
+    ctx.close()
+    admin.post("projects",action="remove",name="Bia")
+    p=member.open(browser,width,errors)
+    p.goto(url)
+    alone=p.locator('#noProject')
+    expect(alone).to_contain_text('Nenhum projeto por aqui')
+    expect(p.locator('#login')).to_be_hidden()
+    fits(p)
+    p.goto('about:blank')
+    p.goto(url+'/#invite='+code)
+    expect(p.locator('#hint')).to_have_text('Você entrou como Bia. Seu acesso será de observador.')
+    expect(p.locator('#login input:visible')).to_have_count(0)
+    p.goto('about:blank')
+    p.goto(url)
+    expect(alone).to_be_visible()
+    admin.post("projects",action="grant",name="Bia",grant=dict(role="member",proposals=False))
+    p.click('#retry')
+    expect(p.locator('#shell')).to_be_visible()
+    fits(p)
+    p.click('.dock [data-view=chat]' if width<=860 else 'aside [data-channel]')
+    expect(p.locator('#chat')).to_be_visible()
+    fits(p)
+    visit(p,'agents')
+    fits(p)
+    if width<=860:
+        p.click('.dock [data-view=board]')
+    center=p.evaluate("""async bytes=>{
+      const image=await createImageBitmap(new Blob([new Uint8Array(bytes)])),canvas=new OffscreenCanvas(image.width,image.height).getContext('2d')
+      canvas.drawImage(image,0,0)
+      return [...canvas.getImageData(image.width/2,image.height/2,1,1).data]
+    }""",list(p.locator('#projectPicker .fruit').screenshot()))
+    assert max(center[:3])<80,center
+    p.context.close()
+    assert not errors,errors
+    print('OK entrada',width)
 
 
 @contextmanager
@@ -1631,7 +1919,7 @@ def server(width,empty):
             process.wait()
 
 
-scenes={scene.__name__:scene for scene in (strips,sheet,talk,pages,details,run)}
+scenes={scene.__name__:scene for scene in (strips,sheet,talk,pages,details,github,entrance,run)}
 widths=[int(arg) for arg in sys.argv[1:] if arg.isdigit()] or [1440,820,390]
 chosen=[scenes[arg] for arg in sys.argv[1:] if not arg.isdigit()] or list(scenes.values())
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:
