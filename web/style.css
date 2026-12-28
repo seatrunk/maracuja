@@ -178,7 +178,7 @@ dialog .tools{position:static;opacity:1;pointer-events:auto;background:none;padd
 [data-view=chat] #board{flex:0 0 auto}
 [data-view=chat] #board>.column:not(.review),[data-view=chat] #board:not(:has(.review .card)){display:none}
 dialog{display:none;position:fixed;margin:0;padding:0;border:0;width:auto;height:auto;max-width:none;max-height:none;overflow:hidden}
-dialog[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;background:var(--papel);color:var(--semente);color-scheme:light;
+dialog[open]{display:grid;grid-template:auto minmax(0,1fr) auto auto/minmax(0,1fr);background:var(--papel);color:var(--semente);color-scheme:light;
  --texto:#17150e;--meio:#5f5b4c;--linha:#17150e26;--erro:#a3260b}
 dialog .head{padding:0 40px;font-size:16px;line-height:22px;font-weight:400;gap:16px;color:var(--meio)}
 dialog .head .grow{display:flex}
