@@ -56,15 +56,19 @@ main:focus-visible{outline:0}
 main{min-width:0;min-height:0;display:flex;grid-column:2;grid-row:1/-1}
 #connection{grid-row:2;padding:12px 20px 14px;background:var(--r3);font-size:14px;line-height:20px}
 
-#board{flex:1;min-width:0;display:flex}
+#board,#settings{flex:1;min-width:0;display:flex}
 .column{flex:1 1 0;min-width:0;padding:0 20px 24px;overflow:auto;scrollbar-width:none;display:flex;flex-direction:column}
 .column>h2{overflow-wrap:anywhere}
 .column>h2,.head{flex:none;min-height:72px;display:flex;align-items:center;gap:10px;font-size:20px;line-height:24px;font-weight:600;position:sticky;top:0;background:inherit;z-index:1}
 .column h2 span{font-weight:400;color:var(--meio)}
 .column h2 .act{margin-left:auto;font-size:16px;line-height:22px;font-weight:400}
 .column h2 small{margin-left:auto;font-size:14px;line-height:20px;font-weight:400;color:var(--meio);white-space:nowrap}
-.queued{background:var(--r1)}
-.working{background:var(--r2);flex-grow:1.04}
+.queued,:is(#agents,#people){background:var(--r1)}
+.working,:is(#squads,#invites){background:var(--r2)}
+.working{flex-grow:1.04}
+#agents{flex-grow:1.5}#people{flex-grow:1.3}
+.column>.sub{position:static}
+.log{padding-bottom:12px;overflow-wrap:anywhere}
 .done{background:var(--chao);flex:0 0 212px}
 .card{display:block;width:100%;padding:14px 0 15px;border-bottom:1px solid var(--linha)}
 .card b{display:block;font-weight:500;text-wrap:pretty;overflow-wrap:anywhere}
@@ -202,11 +206,37 @@ dialog .main:hover{background:#000}
 .decide .actions{flex-direction:row-reverse;flex-wrap:nowrap;gap:24px;margin:0}
 .row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:3px 18px;padding:13px 0 14px;border-bottom:1px solid var(--linha)}
 .row b{font-weight:500;overflow-wrap:anywhere}
-.row small{font-size:14px;line-height:20px;color:var(--meio)}
+.row .metas{grid-column:1/-1;display:grid;gap:4px}
+.row .metas:empty{display:none}
+.ops{display:flex;flex-wrap:wrap;gap:4px 18px}
+.bare{border:0;padding:0;align-items:end}
+:is(h2,.fields h3)+.row{padding-top:0}
+small{font-size:14px;line-height:20px;color:var(--meio)}
+.error{color:var(--erro)}
 .note{color:var(--meio);font-size:14px;line-height:20px;text-wrap:pretty}
 .after{margin-top:12px}
 dialog.form{position:fixed;inset:0 0 0 auto;width:min(560px,100vw)}
-.fields{max-width:480px;display:grid;gap:24px}
+.fields{max-width:480px;display:grid;grid-template-columns:minmax(0,1fr);gap:24px}
+.fields>button{justify-self:start}
+.fields :is(p,li){overflow-wrap:anywhere}
+.fields section>:nth-child(n+3):not(.row),details>:not(summary){margin-top:12px}
+.field,.pick legend{display:block;font-size:14px;line-height:20px;color:var(--meio)}
+.field :is(input,textarea,select){display:block;width:100%;margin-top:4px;padding:3px 0 8px;border-radius:0;outline-offset:1px;font-size:16px;line-height:22px;color:var(--texto);border-bottom:1.5px solid var(--texto)}
+.copy{display:flex;gap:16px;align-items:baseline;border-bottom:1.5px solid var(--texto);font-size:16px;line-height:22px;color:var(--texto)}
+.copy input{border:0!important;min-width:0}
+.copy i{font-style:normal;margin-right:-15px}
+.check,.pick label{display:grid;grid-template-columns:28px minmax(0,1fr);overflow-wrap:anywhere}
+.check input{width:16px;height:16px;margin-top:3px;accent-color:var(--semente)}
+:is(.check,.pick) small{display:block}
+.pick legend{margin-bottom:6px}
+.pick label{padding:9px 0 10px;border-bottom:1px solid var(--linha)}
+.pick input{appearance:none;width:18px;height:18px;margin-top:4px;border:1.5px solid var(--texto);border-radius:50%}
+.pick :checked{background:radial-gradient(var(--texto) 0 4px,transparent 4.6px)}
+.inner{display:grid;gap:14px;padding-left:28px}
+summary{list-style:none;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+summary::-webkit-details-marker{display:none}
+.fields li+li{margin-top:6px}
+.conversation>.msg:first-child{padding-top:0}
 dialog::backdrop{background:#0009}
 
 .open #board{flex:0 0 clamp(360px,30.6vw,480px);flex-direction:column;overflow:auto;scrollbar-width:none;background:var(--chao)}
@@ -243,13 +273,18 @@ dialog::backdrop{background:#0009}
  :is([data-view=chat],.open) #board,.open :is(#chat,#settings){display:none}
  .open:not([data-view=board]) dialog{flex:1}
  .waiting{display:block}
+ #settings{display:grid;grid-template-columns:minmax(0,1fr) 368px;grid-auto-rows:min-content;overflow:auto;background:var(--r1)}
+ #settings .column{overflow:visible;grid-column:1/-1}
+ #settings:has(.review) .column{grid-column:1}
+ #settings .review{grid-column:2;grid-row:1/span 9;min-height:100dvh}
 }
 .waiting{width:100%;padding:11px 32px 12px;margin-left:-32px;width:calc(100% + 32px);background:var(--maracuja);color:var(--semente);font-weight:600;flex:none}
 
 @media(max-width:860px){
  #shell{grid-template:52px auto minmax(0,1fr) auto 60px/minmax(0,1fr);--topo:var(--chao)}
  aside{display:none}
- .act{padding-block:11px!important;margin-block:-11px}
+ .act,summary{padding-block:11px!important;margin-block:-11px}
+ details>.act{margin-top:4px}
  .actions .act,.decide .act,.row .act,.tie .act,.history .act,p .act,aside .act,.top .act,.head .act{margin-block:0}
  .tie .act,.history .act,p .act{padding-block:4px!important;margin-block:-4px}
  #new textarea{height:44px;padding:11px 0}#new{padding-bottom:4px;margin-top:-10px}#new.on textarea{height:88px}
@@ -328,6 +363,11 @@ dialog::backdrop{background:#0009}
  .decide form{flex-wrap:wrap;gap:10px 22px}.decide textarea{flex-basis:100%;height:70px}
  .decide .actions{flex-direction:row;gap:22px}
  .row{gap:0 18px}
+ #settings{flex-direction:column;overflow:auto}
+ #settings .column{flex:none;overflow:visible;padding:0 20px 20px}
+ #settings .column>h2{min-height:60px;position:static}
+ #settings .review{order:-1}
+ #settings .column:last-child{flex:1 0 auto}
  #shell[data-menu] aside{display:flex;grid-row:3;padding:4px 20px 24px}
  #shell[data-menu] main,#shell[data-menu] aside>.projectPicker,#shell[data-menu] .find{display:none}
  #shell[data-menu] .top .find{display:none}
@@ -346,30 +386,28 @@ dialog::backdrop{background:#0009}
 .primary{background:var(--texto);color:var(--semente);font-weight:600;padding:8px 18px 9px;border-radius:4px}
 .bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-width:0}
 .bar>.grow{min-width:0;overflow-wrap:anywhere}
-#settings,#landing,#noProject{flex:1;min-width:0;overflow:auto;padding:24px 32px}
+:is([data-view=github] #settings,#landing,#noProject){display:block;flex:1;min-width:0;overflow:auto;padding:24px 32px}
 #landing{max-width:460px;margin:auto}
-#login label,#detail label{display:block;margin:14px 0}
-:is(#login,#settings,.form #detail) :is(input,select,textarea){width:100%;border-bottom:1px solid currentColor;padding:7px 0}
-:is(#login,#settings,.form #detail) [type=checkbox]{width:auto;margin-right:9px}
-:is(#login,#settings,.form #detail,#noProject) button:not(.primary),:is(#settings,.form #detail) summary{text-decoration:underline;text-underline-offset:3px;padding-block:5px}
-.form textarea{min-height:88px}
+#login label{display:block}
+:is(#login,#noProject,[data-view=github] #settings,.form #detail:not(:has(.fields,.conversation))){
+ & label{margin:14px 0}
+ & :is(input:not([type=checkbox]),textarea){width:100%;border-bottom:1px solid currentColor;padding:7px 0}
+ & .copy input{border:0}
+ & textarea{min-height:88px}
+ & :is(button:not(.primary),summary){text-decoration:underline;text-underline-offset:3px;padding-block:5px}
+ & :is(p,h2,h3,pre,a){overflow-wrap:anywhere}
+ & :is(p,h2,h3){margin:10px 0}
+ & h3{border:0;padding:0}
+ & :is(h1,h2){font-size:20px;line-height:24px}
+ & :is(strong+small,small+small){margin-left:10px}
+}
+#join{margin-left:10px}
 .form .primary{color:var(--papel)}
-.form h3{border:0;padding:0}
-:is(#login,#settings,.form #detail) :is(p,h2,h3,pre,a){overflow-wrap:anywhere}
-:is(#settings,.form #detail) :is(p,h2,h3){margin:10px 0}
-:is(#settings,.form #detail) :is(h2,h3){font-weight:600}
-:is(#login,#settings,.form #detail) :is(h1,h2){font-size:20px;line-height:24px}
-:is(#settings,.form #detail) :is(strong+small,strong+span,strong small,small+small),.projectHead button+button,#join{margin-left:10px}
-.botRow,.person,.repoCard,.hubCard,.audit,.line,.gitOption{padding:12px 0;border-bottom:1px solid var(--linha)}
+.repoCard,.hubCard,.line,.gitOption{padding:12px 0;border-bottom:1px solid var(--linha)}
+.botRow{padding:12px 0}
 .line{display:flex;gap:14px;width:100%}
 .gitRequest{width:100%}
 pre{font:14px/22px ui-monospace,monospace;white-space:pre-wrap}
-small{font-size:14px;line-height:20px;color:var(--meio)}
-.error{color:var(--erro)}
-.conversation>.msg:first-child{padding-top:0}
-.form #detail :is(.msg,.fields) :is(p,small,label){margin:0}
-.copyLine{flex-wrap:nowrap;border-bottom:1.5px solid var(--texto)}
-#detail .copyLine input{border:0}
 @media(max-width:860px){
- #settings,#landing{padding:16px 20px}
+ :is([data-view=github] #settings,#landing){padding:16px 20px}
 }
