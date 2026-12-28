@@ -6,7 +6,9 @@ import hmac
 import http.server
 import json
 import os
+import queue
 import re
+import socket
 import sqlite3
 import subprocess
 import tempfile
@@ -213,6 +215,56 @@ class Workspace(unittest.TestCase):
             return json.loads(raw) if raw and status < 400 else None
         finally:
             conn.close()
+
+    def listen(self, pid=1):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        conn.request("GET", f"/api/events?project={pid}", headers={"Cookie": self.cookie})
+        response = conn.getresponse()
+        self.assertEqual(response.status, 200)
+        events = queue.Queue()
+
+        def read():
+            event = {}
+            try:
+                while line := response.readline().decode():
+                    key, _, value = line.rstrip("\n").partition(": ")
+                    if key in ("event", "data"):
+                        event[key] = value
+                    elif not key and event:
+                        events.put((event.get("event", "message"), event["data"]))
+                        event = {}
+            except (OSError, http.client.HTTPException):
+                pass
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+
+        def close():
+            try:
+                conn.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            reader.join(timeout=3)
+            conn.close()
+
+        self.addCleanup(close)
+        self.assertEqual(events.get(timeout=3), ("message", "refresh"))
+        return events
+
+    def heard(self, events, wait=.6):
+        found = []
+        end = time.monotonic()+wait
+        while (left := end-time.monotonic()) > 0:
+            try:
+                found.append(events.get(timeout=left))
+            except queue.Empty:
+                break
+        return found
+
+    def typed(self, events):
+        kind, data = events.get(timeout=3)
+        self.assertEqual(kind, "typing")
+        return json.loads(data)
 
     def login(self, name, invite=None, status=200):
         self.req("session", dict(name=name, invite=invite, password="exemplo-local-1234"), status)
@@ -729,6 +781,80 @@ class Workspace(unittest.TestCase):
         for action in ("create","rename","remove"):
             self.req("channels",dict(action=action,id=channel,name="outro"),403)
         self.command("message",channelId=channel,text="oi")
+
+    def test_typing_reaches_only_the_project(self):
+        admin=self.cookie
+        channel=self.req("channels",dict(action="create",name="produto"))["id"]
+        old=self.req("channels",dict(action="create",name="antigo"))["id"]
+        self.req("channels",dict(action="remove",id=old))
+        pid=self.req("projects",dict(action="create",name="Segundo"))["id"]
+        other={"X-Maracuja-Project":str(pid)}
+        foreign=self.req(**other)["channelId"]
+        member_code=self.req("invite",{})["code"]
+        viewer_code=self.req("invite",dict(role="viewer"))["code"]
+        self.login("lia",member_code)
+        member=self.cookie
+        self.login("caio",viewer_code)
+        viewer=self.cookie
+        before=self.req()["revision"]
+        watching=self.listen()
+        self.cookie=admin
+        here,there=self.listen(),self.listen(pid)
+        self.cookie=member
+        self.req("typing",dict(channelId=channel),204)
+        notice=dict(channelId=channel,name="lia")
+        for events in (here,watching):
+            self.assertEqual(self.typed(events),notice)
+        self.assertEqual(self.heard(here)+self.heard(watching,.1)+self.heard(there,.1),[])
+        self.assertEqual(self.req()["revision"],before)
+        for refused in (foreign,old,999):
+            self.req("typing",dict(channelId=refused),404)
+        self.req("typing",dict(channelId=foreign),403,**other)
+        for body in (dict(channelId=channel,text="rascunho"),{},dict(channelId="x")):
+            self.req("typing",body,422)
+        self.cookie=viewer
+        self.req("typing",dict(channelId=channel),403)
+        self.cookie=""
+        self.req("typing",dict(channelId=channel),401)
+        self.assertEqual(self.heard(here)+self.heard(watching,.1)+self.heard(there,.1),[])
+        self.cookie=admin
+        self.req("typing",dict(channelId=foreign),204,**other)
+        self.assertEqual(self.typed(there),dict(channelId=foreign,name="admin"))
+        self.assertEqual(self.heard(here)+self.heard(watching,.1),[])
+        self.assertEqual(self.req()["revision"],before)
+        self.command("message",text="oi",channelId=channel)
+        self.assertEqual(here.get(timeout=3),("message","refresh"))
+
+    def test_typing_stops_when_access_ends(self):
+        admin=self.cookie
+        channel=self.req()["channelId"]
+        self.login("lia",self.req("invite",{})["code"])
+        member=self.cookie
+        removed=self.listen()
+        self.cookie=admin
+        control=self.listen()
+        self.req("typing",dict(channelId=channel),204)
+        notice=dict(channelId=channel,name="admin")
+        self.assertEqual(self.typed(removed),notice)
+        self.assertEqual(self.typed(control),notice)
+        self.req("projects",dict(action="remove",name="lia"))
+        self.assertEqual(control.get(timeout=3),("message","refresh"))
+        self.req("typing",dict(channelId=channel),204)
+        self.assertEqual(self.typed(control),notice)
+        self.assertNotIn("typing",[kind for kind,_ in self.heard(removed)])
+        self.req("projects",dict(action="grant",name="lia",grant=dict(role="member")))
+        self.assertEqual(removed.get(timeout=3),("message","refresh"))
+        self.assertEqual(control.get(timeout=3),("message","refresh"))
+        self.req("typing",dict(channelId=channel),204)
+        self.assertEqual(self.typed(removed),notice)
+        self.assertEqual(self.typed(control),notice)
+        self.cookie=member
+        self.req("session",method="DELETE")
+        self.cookie=admin
+        self.assertEqual(control.get(timeout=3),("message","refresh"))
+        self.req("typing",dict(channelId=channel),204)
+        self.assertEqual(self.typed(control),notice)
+        self.assertNotIn("typing",[kind for kind,_ in self.heard(removed)])
 
     def test_animation_module(self):
         conn=http.client.HTTPConnection("127.0.0.1",self.port,timeout=6)

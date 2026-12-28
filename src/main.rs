@@ -35,6 +35,7 @@ struct App {
     db: Arc<Mutex<Connection>>,
     snapshot: board::Cache,
     changes: broadcast::Sender<i64>,
+    typing: broadcast::Sender<(i64, String)>,
     hashes: Arc<Semaphore>,
     slots: Arc<Semaphore>,
     agents: Arc<agents::Providers>,
@@ -104,16 +105,30 @@ async fn events(
     axum::extract::Query(q): axum::extract::Query<Subscription>,
 ) -> Result<Response> {
     let rx = app.changes.subscribe();
+    let notices = app.typing.subscribe();
     let pid = q.project.unwrap_or(1);
-    app.sql(move |db| auth::scoped(db, &h, pid)).await?;
-    // Only a refresh hint travels over SSE. Data reads always recheck the session.
+    let headers = h.clone();
+    app.sql(move |db| auth::scoped(db, &headers, pid)).await?;
+    let typing = BroadcastStream::new(notices)
+        .filter_map(move |notice| notice.ok().filter(|(id, _)| *id == pid))
+        .then(move |(_, data)| {
+            let (app, h) = (app.clone(), h.clone());
+            async move {
+                app.sql(move |db| auth::scoped(db, &h, pid)).await.ok()?;
+                Some(Event::default().event("typing").data(data))
+            }
+        })
+        .filter_map(|event| event);
+    // Only a refresh hint and typing notices travel over SSE. Data reads and each notice always recheck the session.
     let stream = tokio_stream::once(())
         .chain(
             BroadcastStream::new(rx)
                 .filter(move |p| !matches!(p,Ok(id) if *id!=pid && *id!=0))
                 .map(|_| ()),
         )
-        .map(|_| Ok::<_, std::convert::Infallible>(Event::default().data("refresh")));
+        .map(|_| Event::default().data("refresh"))
+        .merge(typing)
+        .map(Ok::<_, std::convert::Infallible>);
     Ok(Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response())
@@ -148,6 +163,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         db: Arc::new(Mutex::new(db)),
         snapshot: Default::default(),
         changes: broadcast::channel(32).0,
+        typing: broadcast::channel(32).0,
         hashes: Arc::new(Semaphore::new(1)),
         slots: Arc::new(Semaphore::new(3)),
         vault: Arc::new(github::Vault::load(&dir)?),
@@ -159,6 +175,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/mcp", post(bots::mcp))
         .route("/hooks/openbot/pair", post(bots::pair))
         .route("/api/channels", post(channels::manage))
+        .route("/api/typing", post(channels::typing))
         .route("/api/projects", post(projects::manage))
         .route("/api/bots", post(bots::manage))
         .route("/api/bots/openbot", post(bots::configure))
