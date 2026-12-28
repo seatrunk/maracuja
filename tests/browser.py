@@ -1087,6 +1087,64 @@ def sheet(browser,url,width):
         expect(panel).not_to_be_visible()
         expect(p.locator('#settings')).to_be_visible()
 
+    late=crew.deliver('Resposta atrasada','O texto que tem de ficar na tela.')
+    def visit(view):
+        if phone and view!='board':
+            p.click('#menu')
+        p.click(('.dock' if phone and view=='board' else 'aside')+f' [data-view={view}]')
+    if panel.is_visible():
+        p.click('#close')
+    visit('agents')
+    p.get_by_role('button',name='Gerenciar',exact=True).click()
+    p.get_by_role('button',name='Permissões',exact=True).click()
+    held=[]
+    p.route('**/api/bots',lambda route:held.append(route))
+    p.get_by_role('button',name='Salvar permissões').click()
+    p.click('#close')
+    visit('board')
+    show(late)
+    assert len(held)==1
+    after_update(p,held[0].continue_)
+    p.unroute('**/api/bots')
+    p.wait_for_timeout(200)
+    expect(panel).to_be_visible()
+    expect(text).to_have_text('O texto que tem de ficar na tela.')
+    p.click('#close')
+    expect(panel).not_to_be_visible()
+    visit('agents')
+    expect(p.locator('#settings')).to_be_visible()
+    visit('board')
+    if width==1440:
+        p.click('aside [data-channel]')
+        article=p.locator('.review article').filter(has_text=late)
+        article.get_by_role('button',name='Pedir ajuste').click()
+        article.locator('textarea').fill('Ajuste ao lado da conversa')
+        p.locator('#send textarea').press('Escape')
+        expect(article.locator('textarea')).to_have_value('Ajuste ao lado da conversa')
+        article.get_by_role('button',name='Cancelar').click()
+        visit('board')
+
+    def linked(route):
+        answer=route.fetch()
+        data=answer.json()
+        for task in data['tasks']:
+            task.update(url='https://github.com/seatrunk/piloto/pull/7',tag='Engenharia')
+        route.fulfill(response=answer,json=data)
+    p.route('**/api/state**',linked)
+    p.set_viewport_size(dict(width=360,height=800))
+    p.reload()
+    p.click('[role=tab][data-tab=review]')
+    p.locator('.review [data-open]').first.click()
+    expect(p.locator('#taskLink')).to_be_visible()
+    edges=p.evaluate("""()=>[...document.querySelectorAll('dialog .head>*')].map(node=>{
+      const range=document.createRange()
+      range.selectNodeContents(node)
+      const box=node.getBoundingClientRect(),text=range.getBoundingClientRect()
+      return [Math.min(box.left,text.left),Math.max(box.right,text.right)]
+    })""")
+    assert all(a[1]<=b[0] for a,b in zip(edges,edges[1:])) and edges[-1][1]<=360,edges
+    p.unroute('**/api/state**')
+
     for person,actions in ((member,2),(crew.viewer,0)):
         q=person.open(browser,width,errors)
         q.goto(url)

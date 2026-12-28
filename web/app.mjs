@@ -170,13 +170,14 @@ function checkbox(text,on=false){
   return {label,input}
 }
 async function saveAccess(body,b){
+  const form=currentForm()
   b.disabled=true
   try{
     const data=await api('projects',body)
-    if(body.action==='create')return switchProject(data.id)
-    dialog.close()
+    if(body.action==='create'&&form.free())return switchProject(data.id)
+    form.close()
     await refresh()
-  }catch(e){showError(e.message)}
+  }catch(e){form.fail(e.message)}
   finally{b.disabled=false}
 }
 function projectForm(rename){
@@ -423,8 +424,10 @@ function accessPage(root){
     root.append(row)
   }
 }
+let formKey
 function modal(ref,title){
   if(sheet)closeSheet(false)
+  formKey={}
   dialog.className='form'
   $('#ref').textContent=ref
   $('#kind').textContent=''
@@ -434,6 +437,11 @@ function modal(ref,title){
   $('#detail').replaceChildren()
   $('#problem').textContent=''
   if(!dialog.open)dialog.showModal()
+}
+function currentForm(){
+  const key=formKey
+  const free=()=>!dialog.open||key===formKey
+  return {free,close(){if(free()&&!sheet)dialog.close()},fail:message=>(free()?showError:showToast)(message)}
 }
 $('#close').onclick=()=>sheet?closeSheet():dialog.close()
 dialog.onclose=()=>{if(!dialog.open)$('#detail').replaceChildren()}
@@ -490,12 +498,14 @@ function channelForm(channel){
   field.placeholder='Ex. produto'
   field.setAttribute('aria-label','Nome do canal')
   const save=async(action,b)=>{
+    const form=currentForm()
     b.disabled=true
     try{
       const result=await api('channels',{action,id:channel?.id,name:field.value})
-      dialog.close()
+      if(!form.free())return await refresh()
+      form.close()
       await openChannel(action==='remove'&&state.channelId!==channel.id?state.channelId:result.id)
-    }catch(e){showError(e.message)}
+    }catch(e){form.fail(e.message)}
     finally{b.disabled=false}
   }
   const submit=button(channel?'Salvar nome':'Criar canal',()=>save(channel?'rename':'create',submit),'primary')
@@ -913,7 +923,7 @@ document.onkeydown=e=>{
     search.focus()
   }
   if(e.key!=='Escape'||e.defaultPrevented)return
-  const writing=e.target===search||creation.contains(e.target)
+  const writing=[search,input].includes(e.target)||creation.contains(e.target)
   const form=writing?null:[...adjusting].find(([,entry])=>entry.form.contains(e.target))||adjustOpen()
   if('menu' in shell.dataset)closeMenu()
   else if(form)closeAdjust(form[0])
@@ -943,6 +953,7 @@ function openTask(id){
   const list=$('#messages')
   const saved=sheet?.saved||{opener,end:list.scrollHeight-list.scrollTop-list.clientHeight<60,places:[...all('.column'),list].map(node=>[node,node.scrollTop])}
   const starting=!sheet
+  formKey={}
   sheet={id,task,opener,saved,viewing:0,bar:'',changed:0,switched:-600,acting:false,approved:false,
     pair:el('div','','pair'),column:el('div','','sections'),log:el('ol','','history')}
   const past=el('section')
@@ -1349,13 +1360,14 @@ function deliveryDetails(handle,status,fetched,message){
     if(bot.automatic&&bot.mine&&!['queued','sending'].includes(notice?.status)){
       const resend=button('Reenviar aviso',async()=>{
         if(!confirm('Acionar o OpenBot para a menção #'+message.id+'? Se já houver uma execução em andamento, isso pode gerar outra cobrança.'))return
+        const form=currentForm()
         resend.disabled=true
         try{
           await api('bots/openbot',{action:'retry',handle,message:message.id})
-          dialog.close()
+          form.close()
           await refresh()
           showToast('Aviso agendado. Acompanhe o indicador da menção.')
-        }catch(error){showError(error.message);resend.disabled=false}
+        }catch(error){form.fail(error.message);resend.disabled=false}
       },'primary')
       root.append(resend)
     }
@@ -1716,14 +1728,14 @@ function automaticForm(bot){
   if(bot.automatic){
     root.append(el('div','Ativas · '+bot.automatic,'contact confirmed'),
       el('p',deliveryHint(bot)),button('Desativar respostas',async e=>{
-        const b=e.currentTarget
+        const b=e.currentTarget,form=currentForm()
         b.disabled=true
         try{
           await api('bots/openbot',{action:'disable',handle})
-          dialog.close()
+          form.close()
           await refresh()
           showToast('Respostas desativadas. A chave de saída foi removida do Maracujá.')
-        }catch(error){showError(error.message);b.disabled=false}
+        }catch(error){form.fail(error.message);b.disabled=false}
       },'gitDanger'))
   }
   if(!bot.mine){
@@ -1838,18 +1850,20 @@ function connectionSteps(handle,platform,token){
   else updateContact()
 }
 async function changeBot(body,b){
+  const form=currentForm()
   b.disabled=true
   try{
     const data=await api('bots',body)
-    if(data.token){
+    if(data.token&&!form.free())showToast('Chave de @'+data.handle+' criada. Troque a chave em Gerenciar para ver uma nova.')
+    else if(data.token){
       modal('CONECTOR MCP','Conectar @'+data.handle)
       const platform=body.platform||state.bots.find(b=>b.handle===data.handle)?.platform||'MCP'
       connectionSteps(data.handle,platform,data.token)
       $('#detail').append(button('Concluir',()=>dialog.close(),'primary'))
-    }else dialog.close()
+    }else form.close()
     await refresh()
     updateContact()
-  }catch(e){showError(e.message)}
+  }catch(e){form.fail(e.message)}
   finally{b.disabled=false}
 }
 function displayField(value=''){
@@ -1971,13 +1985,14 @@ function gitField(title,hint='',type='text'){
   return field
 }
 async function gitAction(b,data,finish){
+  const form=currentForm()
   b.disabled=true
   try{
     const res=await api('repos',data)
     await refresh()
-    if(finish)finish(res)
-    else dialog.close()
-  }catch(e){showError(e.message);await refresh().catch(()=>{})}
+    if(!finish)form.close()
+    else if(form.free())finish(res)
+  }catch(e){form.fail(e.message);await refresh().catch(()=>{})}
   finally{b.disabled=false}
 }
 function submitGitManifest(res){
@@ -2258,8 +2273,10 @@ function proposeGit(repo,kind,row={}){
   },'primary'))
 }
 async function inspectGit(item){
+  const form=currentForm()
   try{
     const {tool,arguments:args}=await api('repos',{action:'inspect',id:item.id})
+    if(!form.free())return
     modal(item.repo,gitLabels[item.kind])
     const root=$('#detail')
     root.append(el('p',item.actor+' · '+new Date(item.created).toLocaleString('pt-BR')),el('small',tool),el('pre',JSON.stringify(args,null,2),'gitPreview'))
@@ -2273,7 +2290,7 @@ async function inspectGit(item){
       },'primary'))
     }
     root.append(actions)
-  }catch(e){showError(e.message)}
+  }catch(e){form.fail(e.message)}
 }
 function gitQueue(root){
   const queue=state.integrations.queue

@@ -128,6 +128,7 @@ dialog[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;flex:1
 dialog .head{padding:0 40px;font-size:16px;line-height:22px;font-weight:400;gap:16px;color:var(--meio)}
 dialog .head .act{color:var(--texto);flex:none}
 #ref{min-width:0;overflow-wrap:anywhere}
+#kind{overflow:hidden;text-overflow:ellipsis}
 .body{overflow:auto;scrollbar-width:thin;scrollbar-color:#17150e40 transparent;padding:0 40px 40px}
 #detail-title{font-size:32px;line-height:37px;font-weight:650;letter-spacing:-.008em;max-width:19em;text-wrap:balance;overflow-wrap:anywhere;margin:4px 0 32px;outline:0}
 #detail-title.long{font-size:20px;line-height:28px;font-weight:600;letter-spacing:0;max-width:34em;text-wrap:pretty}
@@ -280,6 +281,7 @@ dialog::backdrop{background:#0009}
  #connection{grid-row:4}
  #toast{bottom:76px;width:max-content;max-width:calc(100% - 40px)}
 }
+@media(max-width:380px){dialog .head{gap:12px;font-size:14px}}
 @media(prefers-reduced-motion:no-preference){.review{transition:flex-basis .18s ease-out,padding .18s ease-out}}
 
 .symbols{position:absolute}
