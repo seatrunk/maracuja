@@ -175,7 +175,7 @@
   </div>
   <p id="hiddenReviews" role="status" hidden></p>
  </div>
- <main>
+ <main tabindex="-1">
   <section id="chat" hidden>
    <header class="head"><h1 id="channelName"></h1><button class="act editChannel">Editar canal</button></header>
    <button class="waiting" id="waiting" hidden></button>
@@ -190,11 +190,16 @@
    </section>
   <div id="board"></div>
   <section id="settings" hidden></section>
+  <dialog aria-labelledby="detail-title">
+   <header class="head"><span id="ref"></span><span class="grow" id="kind"></span><a class="act" id="taskLink" target="_blank" rel="noopener noreferrer" hidden>Abrir no GitHub</a><button class="act" id="close">Fechar</button></header>
+   <div class="body"><h2 id="detail-title" tabindex="-1"></h2><div id="detail"></div></div>
+   <p class="error" id="problem" role="alert"></p>
+   <div class="decide" id="decide" hidden></div>
+  </dialog>
  </main>
  <nav class="dock" aria-label="Principal"><button data-view="board">Quadro</button><button data-view="chat">Conversa</button><button id="menu">Menu<b id="menuCount" hidden></b></button></nav>
  <p id="connection" role="status" hidden>Sem conexão. Tentando de novo.</p>
 </div>
-<dialog aria-labelledby="detail-title"><div class="bar"><span id="ref"></span><div class="grow"></div><button id="close" aria-label="Fechar"><i data-icon="x"></i></button></div><h2 id="detail-title"></h2><div id="detail"></div><p class="error" id="problem" role="alert"></p></dialog>
 <div id="toast" hidden role="alert"></div>
 </body>
 </html>

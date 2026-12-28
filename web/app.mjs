@@ -16,11 +16,10 @@ for (const i of all('i[data-icon]')) i.replaceWith(icon(i.dataset.icon))
 
 const dialog=$('dialog')
 const statuses={queued:'A fazer',working:'Em andamento',review:'Em revisão',done:'Concluído'}
-const labels={delegate:'Delegou para',create:'Criou a tarefa',start:'Iniciou uma tentativa',take:'Assumiu a tarefa',return:'Devolveu à fila',submit:'Enviou uma proposta',complete:'Concluiu a tarefa',approve:'Aprovou o plano',revise:'Pediu ajustes',failed:'Falha na execução'}
 const tags=['Design','Engenharia','Produto','Pesquisa']
 const clock=new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit'})
 const shell=$('#shell'),search=$('#search'),phone=matchMedia('(max-width:860px)')
-let state,view='board',selected,events,first,setup=false,joining=false,submitting=false,toastTimer
+let state,view='board',events,first,setup=false,joining=false,submitting=false,toastTimer
 function button(title,action,cls='') {
   const b=el('button',title,cls)
   b.type='button'
@@ -70,7 +69,7 @@ function setOptions(select,rows,value){
   select.value=value
 }
 function showError(message){
-  if(dialog.open) $('#problem').textContent=message
+  if(sheet?sheet.acting:dialog.open)$('#problem').textContent=message
   else showToast(message)
 }
 function showToast(message){
@@ -425,15 +424,19 @@ function accessPage(root){
   }
 }
 function modal(ref,title){
-  selected=null
+  if(sheet)closeSheet(false)
+  dialog.className='form'
   $('#ref').textContent=ref
+  $('#kind').textContent=''
+  $('#taskLink').hidden=$('#decide').hidden=true
   $('#detail-title').textContent=title
+  $('#detail-title').className=''
   $('#detail').replaceChildren()
   $('#problem').textContent=''
   if(!dialog.open)dialog.showModal()
 }
-$('#close').onclick=()=>dialog.close()
-dialog.onclose=()=>{selected=null;$('#detail').replaceChildren()}
+$('#close').onclick=()=>sheet?closeSheet():dialog.close()
+dialog.onclose=()=>{if(!dialog.open)$('#detail').replaceChildren()}
 let channelId
 const drafts=new Map()
 const currentChannel=()=>state.channels.find(c=>c.id===state.channelId)
@@ -466,7 +469,9 @@ async function openChannel(id){
   channelId=id
   try{
     await refresh()
-    if(channelId===state.channelId)go('chat')
+    if(channelId!==state.channelId)return false
+    go('chat')
+    return true
   }catch(e){
     if(channelId===id)channelId=state.channelId
     renderChannels()
@@ -521,7 +526,6 @@ async function refresh(){
   if(state && state.channelId===data.channelId && state.revision===data.revision && state.members===data.members && JSON.stringify(state.projects)===JSON.stringify(data.projects)&&
       JSON.stringify(state.project.directory)===JSON.stringify(data.project.directory)&&
       state.github===data.github && JSON.stringify(state.integrations)===JSON.stringify(data.integrations) && JSON.stringify(state.transports)===JSON.stringify(data.transports) && state.agents.join()===data.agents.join())return
-  const old=state?.tasks.find(t=>t.id===selected)
   if(data.bots.length!==botNames.size||data.bots.some(b=>botNames.get('@'+b.handle)!==b.displayName)){
     botNames=new Map(data.bots.map(b=>['@'+b.handle,b.displayName]))
     namesVersion++
@@ -559,11 +563,7 @@ async function refresh(){
   updateContact()
   updatePairing()
   if(view==='chat')renderMessages()
-  const next=state.tasks.find(t=>t.id===selected)
-  if(dialog.open && old && next && old.history.length!==next.history.length){
-    if(old.status==='running')openTask(selected)
-    else $('#problem').textContent='Alterado em outra janela. Reabra o cartão antes de decidir.'
-  }
+  updateSheet()
 }
 async function command(data,done){
   if(submitting)return
@@ -585,10 +585,13 @@ const ageEvents={review:['submit'],working:['take','delegate','start'],queued:['
 const since=t=>lastEvent(t,...ageEvents[statusOf(t)])?.created??t.created
 const weekdays=['dom','seg','ter','qua','qui','sex','sáb']
 function ageText(at,kind){
-  if(kind==='day'){
+  if(kind==='day'||kind==='date'){
     const date=new Date(at)
     const days=Math.round((new Date().setHours(0,0,0,0)-new Date(at).setHours(0,0,0,0))/864e5)
-    return days<1?'hoje':days===1?'ontem':days<7?weekdays[date.getDay()]:date.getDate()+'/'+(date.getMonth()+1)
+    const day=days<7?weekdays[date.getDay()]:date.getDate()+'/'+(date.getMonth()+1)
+    if(kind==='day')return days<1?'hoje':days===1?'ontem':day
+    const year=date.getFullYear()
+    return (days<1?'':day+(days>6&&year!==new Date().getFullYear()?'/'+year:'')+', ')+clock.format(date)
   }
   const minutes=Math.floor((Date.now()-at)/6e4)
   const days=Math.floor(minutes/1440)
@@ -602,7 +605,7 @@ function ageLabel(at,kind='age'){
   return node
 }
 function updateAges(){
-  for(const node of all('#board [data-age]'))setText(node,ageText(Number(node.dataset.at),node.dataset.age))
+  for(const node of all('[data-age]'))setText(node,ageText(Number(node.dataset.at),node.dataset.age))
 }
 setInterval(updateAges,6e4)
 function details(...parts){
@@ -610,12 +613,11 @@ function details(...parts){
   line.append(...parts.filter(Boolean).map(part=>part instanceof Node?part:el('span',part)))
   return line
 }
-function seeds(n){
-  const node=el('span')
+function seeds(n,label=n+'ª tentativa',node=el('span')){
   const width=n*9-2
   const drawing=svg('svg',{class:'seeds',width,height:11,viewBox:'0 0 '+width+' 11','aria-hidden':'true'},node)
   for(let x=3.5;x<width;x+=9)svg('ellipse',{cx:x,cy:5.5,rx:3.1,ry:5,transform:'rotate(12 '+x+' 5.5)'},drawing)
-  node.append(n+'ª tentativa')
+  node.append(label)
   return node
 }
 const query=()=>search.value.trim()
@@ -658,13 +660,19 @@ async function approve(t){
   if(focused)$('#board [data-key="'+t.id+'"]')?.focus()
   setTimeout(()=>{
     approved.delete(t.id)
-    if(!adjusting.size)renderBoard()
+    if(!adjustOpen())renderBoard()
   },4000)
 }
+const adjustOpen=()=>[...adjusting].findLast(([,entry])=>entry.form.offsetParent)
+const draftOf=id=>adjusting.get(id)?.field.value.trim()
 function closeAdjust(id){
+  if(adjusting.get(id).sending)return
   adjusting.delete(id)
   renderBoard()
-  $('#board [data-key="'+id+'"] .actions .act')?.focus()
+  if(sheet?.id!==id)return $('#board [data-key="'+id+'"] .actions .act')?.focus()
+  $('#problem').textContent=''
+  updateSheet()
+  ;($('#decide [data-act=adjust]')||$('#detail-title')).focus({preventScroll:true})
 }
 function openAdjust(t){
   const form=el('form')
@@ -676,20 +684,28 @@ function openAdjust(t){
   const row=el('div','','actions')
   row.append(send,button('Cancelar',()=>closeAdjust(t.id),'act'))
   form.append(field,row)
-  const entry={form,field,version:t.history.length,sent:false}
+  const entry={form,field,version:t.history.length,sending:false}
   form.onsubmit=async e=>{
     e.preventDefault()
     if(submitting)return
     if(!field.value.trim())return field.focus()
-    entry.sent=true
-    if(await command({id:t.id,action:'revise',version:entry.version,text:field.value})){
-      adjusting.delete(t.id)
-      renderBoard()
-    }else entry.sent=false
+    const open=sheet?.id===t.id?sheet:null
+    if(open){
+      open.acting=true
+      $('#problem').textContent=''
+    }
+    entry.sending=field.readOnly=true
+    const ok=await command({id:t.id,action:'revise',version:entry.version,text:field.value})
+    entry.sending=field.readOnly=false
+    if(open)open.acting=false
+    if(ok)adjusting.delete(t.id)
+    renderBoard()
+    updateSheet()
   }
   adjusting.set(t.id,entry)
-  renderBoard()
-  field.focus()
+  if(sheet?.id===t.id)drawSheet()
+  else renderBoard()
+  field.focus({preventScroll:!!sheet})
 }
 function reviewItem(t){
   const gone=approved.get(t.id)
@@ -701,12 +717,15 @@ function reviewItem(t){
     return line
   }]
   const entry=adjusting.get(t.id)
-  if(entry&&(t.status!=='review'||entry.version!==t.history.length)){
-    if(entry.article&&!entry.sent&&entry.field.value.trim())return entry.article
-    adjusting.delete(t.id)
-    if(t.status!=='review')return null
+  const held=!!entry&&dialog.contains(entry.form)
+  if(entry&&!held&&(t.status!=='review'||entry.version!==t.history.length)){
+    const draft=entry.sending||draftOf(t.id)
+    if(entry.article&&draft)return entry.article
+    if(!draft)adjusting.delete(t.id)
+    else if(t.status==='review')entry.version=t.history.length
   }
-  const form=adjusting.get(t.id)?.form
+  if(t.status!=='review')return null
+  const form=!held&&adjusting.get(t.id)?.form
   const channel=view==='chat'&&state.channels.find(c=>c.id===t.channel)?.name
   return [t.id,JSON.stringify([t.history.length,t.title,holder(t),channel,!!form,query(),readOnly()]),()=>{
     const article=el('article')
@@ -733,7 +752,7 @@ function reviewItem(t){
       else if(!form)actions.append(button('Aprovar e concluir',()=>approve(t),'main'),button('Pedir ajuste',()=>openAdjust(t),'act'))
       article.append(actions)
     }
-    if(form)adjusting.get(t.id).article=article
+    if(form)entry.article=article
     return article
   }]
 }
@@ -835,6 +854,7 @@ function renderBoard(){
     fill(root,[head,...(status==='queued'&&!readOnly()?[creation]:[]),...items])
   }
   shell.toggleAttribute('data-calm',calm)
+  markCurrent()
   updateAges()
 }
 function selectTab(next){
@@ -881,8 +901,9 @@ $('#waiting').onclick=()=>{
   $('#board .review h3 button')?.focus()
 }
 document.onkeydown=e=>{
-  if(dialog.open||e.isComposing)return
-  if(e.key==='/'&&!shell.hidden&&!['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)){
+  if(e.isComposing||dialog.open&&!sheet)return
+  if(e.repeat&&e.key==='Enter'&&e.target.matches('button.main'))return e.preventDefault()
+  if(e.key==='/'&&!shell.hidden&&!(sheet&&phone.matches)&&!['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)){
     e.preventDefault()
     if(phone.matches){
       if(view!=='board')go('board')
@@ -891,77 +912,297 @@ document.onkeydown=e=>{
     }
     search.focus()
   }
-  if(e.key!=='Escape'||e.target===input)return
+  if(e.key!=='Escape'||e.defaultPrevented)return
   const writing=e.target===search||creation.contains(e.target)
-  const form=writing?null:[...adjusting].find(([,entry])=>entry.form.contains(e.target))||[...adjusting].at(-1)
+  const form=writing?null:[...adjusting].find(([,entry])=>entry.form.contains(e.target))||adjustOpen()
   if('menu' in shell.dataset)closeMenu()
   else if(form)closeAdjust(form[0])
   else if(search.value||searching)clearSearch()
-  else if(creation.classList.contains('on')){
+  else if(creation.offsetParent&&creation.classList.contains('on')){
     toggleCreation(false)
     if(creation.contains(e.target))e.target.blur()
+  }else if(sheet)closeSheet()
+}
+let sheet
+const readProposals=new Set()
+const stage=el('p')
+stage.setAttribute('role','status')
+const proposalsOf=t=>t.history.filter(e=>e.action==='submit')
+const proposalKey=t=>t.id+'/'+proposalsOf(t).length
+function markCurrent(){
+  for(const node of all('#board [data-key]')){
+    if(sheet&&node.dataset.key===sheet.id)node.setAttribute('aria-current','true')
+    else node.removeAttribute('aria-current')
   }
 }
 function openTask(id){
-  const t=state.tasks.find(t=>t.id===id)
-  if(!t)return
-  modal(id+'  /  '+statuses[statusOf(t)],t.title)
-  selected=id
-  const detail=$('#detail')
-  const version=t.history.length
-  const act=(action,extra={})=>command({id,action,version,...extra},()=>{
-    if(!dialog.open||selected!==id)return
-    if(action==='start')openTask(id)
-    else dialog.close()
-  })
-  detail.append(el('small',(t.tag||'Produto')+'  ·  '+memberLabel(t.owner||'Local')))
-  for(const event of t.history){
-    const line=el('div','','history')
-    line.append(el('strong',memberLabel(event.actor)),el('span',labels[event.action]))
-    if(event.note)line.append(el('p',event.note))
-    detail.append(line)
+  const task=state.tasks.find(t=>t.id===id)
+  if(!task)return
+  const opener=document.activeElement
+  if(dialog.open&&!sheet)dialog.close()
+  const list=$('#messages')
+  const saved=sheet?.saved||{opener,end:list.scrollHeight-list.scrollTop-list.clientHeight<60,places:[...all('.column'),list].map(node=>[node,node.scrollTop])}
+  const starting=!sheet
+  sheet={id,task,opener,saved,viewing:0,bar:'',changed:0,switched:-600,acting:false,approved:false,
+    pair:el('div','','pair'),column:el('div','','sections'),log:el('ol','','history')}
+  const past=el('section')
+  past.append(el('h3','Histórico'),sheet.log)
+  sheet.pair.append(sheet.column,past)
+  dialog.className=''
+  $('#ref').textContent=id
+  $('#kind').textContent=task.tag||'Produto'
+  const link=$('#taskLink')
+  link.hidden=!task.url?.startsWith('https://github.com/')
+  if(link.hidden)link.removeAttribute('href')
+  else link.href=task.url
+  $('#detail-title').textContent=task.title
+  $('#detail-title').className=task.title.length>120?'long':''
+  $('#detail').replaceChildren(sheet.pair)
+  $('#problem').textContent=''
+  $('#decide').hidden=false
+  if(!dialog.open)dialog.show()
+  $('.body').scrollTop=0
+  renderFrame()
+  drawSheet()
+  renderBoard()
+  if(starting&&saved.end)list.scrollTop=list.scrollHeight
+  const row=$('#board [aria-current]')
+  if(row?.offsetParent){
+    const top=row.getBoundingClientRect().top
+    if(top<0||top>innerHeight-90)$('#board').scrollTop+=top-innerHeight/2
   }
-  if(t.url?.startsWith('https://github.com/'))detail.append(el('p'),gitLink(t.url,'Abrir no GitHub ↗'))
-  if(readOnly())return
-  const row=el('div','','bar actions')
-  if(t.status==='queued'){
-    const agent=el('select')
-    agent.setAttribute('aria-label','Agente')
-    for(const a of state.agents)agent.add(new Option(a==='GrokBot'?'Grok · plano':a,a))
-    if(state.admin)for(const bot of state.bots.filter(b=>b.board&&b.abilities.submit&&t.source>b.since))agent.add(new Option(memberLabel('@'+bot.handle),'@'+bot.handle))
-    const hint=el('p')
-    const start=button('',()=>act(agent.value.startsWith('@')?'delegate':'start',{agent:agent.value}),'primary')
-    agent.onchange=()=>{
-      if(agent.value.startsWith('@')){
-        start.textContent='Delegar a '+agent.value
-        hint.textContent='O cartão ficará em andamento e o bot receberá uma menção. A entrega passará pela revisão da equipe.'
-        return
-      }
-      start.textContent='Iniciar com '+(agent.value==='GrokBot'?'Grok':agent.value)
-      hint.textContent='O título e o último ajuste serão enviados ao provedor. '+(agent.value==='OpenBot'||state.transports?.[agent.value]==='MCP'?'A tarefa pode ter custo. Use um agente isolado, sem acesso a arquivos sensíveis.':'A chamada pode ter custo.')
-    }
-    if(agent.options.length){
-      agent.onchange()
-      const run=el('div','','bar actions')
-      run.append(agent,start)
-      detail.append(hint,run)
-    }
-    row.append(button('Assumir tarefa',()=>act('take')),button('Concluir manualmente',()=>act('complete')))
-  }else if(t.status==='working'){
-    row.append(button('Voltar à fila',()=>act('return')),button('Concluir tarefa',()=>act('complete'),'primary'))
-  }else if(t.status==='running'){
-    detail.append(el('p','Aguardando a resposta de '+(t.agent||'um agente')+'…'))
-  }else if(t.status==='review'){
-    const note=el('textarea')
-    note.placeholder='Descreva o ajuste que deseja pedir'
-    note.setAttribute('aria-label','Ajustes solicitados')
-    note.maxLength=800
-    detail.append(note)
-    row.append(button('Pedir ajustes',()=>note.value.trim()?act('revise',{text:note.value}):note.focus()),button('Aprovar',()=>act('approve'),'primary'))
-  }
-  detail.append(row)
-  dialog.scrollTop=dialog.scrollHeight
+  $('#detail-title').focus({preventScroll:true})
 }
+function closeSheet(back=true){
+  const {id,opener,saved}=sheet
+  sheet=null
+  dialog.close()
+  $('#detail').replaceChildren()
+  $('#decide').replaceChildren()
+  renderFrame()
+  renderBoard()
+  reviewChanged=performance.now()
+  for(const [node,top] of saved.places)node.scrollTop=top
+  if(saved.end)$('#messages').scrollTop=$('#messages').scrollHeight
+  if(!back)return
+  const target=[opener,...all('main [data-open="'+id+'"]')].find(node=>node.offsetParent&&node!==document.body)||$('main')
+  target.focus({preventScroll:target===saved.opener||target===$('main')})
+}
+function updateSheet(){
+  if(!sheet||sheet.acting)return
+  const old=sheet.task
+  const task=state.tasks.find(t=>t.id===sheet.id)
+  if(!task)return
+  if(task.history.length!==old.history.length&&old.status==='review'&&draftOf(task.id)){
+    if(!$('#problem').textContent)$('#problem').textContent='A tarefa mudou em outra janela. Abra de novo antes de decidir.'
+    return
+  }
+  sheet.task=task
+  drawSheet()
+}
+async function act(action,extra={}){
+  const current=sheet
+  const drawn=action==='approve'?current.changed:extra.agent?-600:current.switched
+  if(submitting||performance.now()-drawn<600)return
+  current.acting=true
+  $('#problem').textContent=''
+  const ok=await command({id:current.id,action,version:current.task.history.length,...extra})
+  current.acting=false
+  if(sheet!==current)return
+  if(!ok)await refresh().catch(()=>{})
+  else if(action==='approve')current.approved=true
+  updateSheet()
+  if(ok&&sheet===current&&current.approved)$('#decide [data-act=next]')?.focus({preventScroll:true})
+}
+function viewProposal(n){
+  sheet.viewing=n===proposalsOf(sheet.task).length?0:n
+  $('.body').scrollTop=0
+  drawSheet()
+  $('#detail .tries [aria-pressed=true]').focus({preventScroll:true})
+}
+async function openOrigin(t){
+  if(!await openChannel(t.channel))return
+  const row=$('#message-'+t.source),list=$('#messages')
+  if(!row)return showContext(t.source)
+  list.scrollTop=row.offsetTop-list.offsetTop-24
+  row.tabIndex=-1
+  row.focus({preventScroll:true})
+}
+function section(title,...content){
+  const root=el('section')
+  const head=el('h3')
+  head.append(el('span',title))
+  root.append(head,...content)
+  return root
+}
+function optionRow(name,info,label,description,action){
+  const row=el('div','','row')
+  const text=el('span')
+  text.append(el('b',name))
+  if(info)text.append(' ',el('small',info))
+  const run=button(label,action,'act')
+  run.setAttribute('aria-label',description)
+  row.append(text,run)
+  return row
+}
+function historyLines(t,shown){
+  let count=0
+  const channel=state.channels.find(c=>c.id===t.channel)?.name
+  const events=[...(t.by?[{action:'create',actor:t.by,created:t.created}]:[]),...t.history]
+  return events.map((e,index)=>{
+    const who=plan(e.actor)
+    if(e.action==='submit')count++
+    const planner=e.action==='start'&&plan(events.slice(index).find(x=>x.attempt===e.attempt&&['submit','failed'].includes(x.action))?.actor||t.agent||'agente')
+    const phrase={create:'pediu'+(channel?' em ':''),delegate:'passou para '+e.note,start:'pediu um plano ao '+planner,submit:'entregou a '+count+'ª proposta',
+      revise:'pediu ajuste',failed:'não conseguiu concluir',take:'pegou',return:'devolveu',approve:'aprovou',complete:'concluiu'}[e.action]
+    const quote=['revise','failed'].includes(e.action)&&!shown.includes(e)&&e.note
+    const place=e.action==='create'&&channel
+    return ['event-'+index,JSON.stringify([who,phrase,quote,place,e.created]),()=>{
+      const line=el('li')
+      if(quote)line.append(el('q',quote))
+      line.append(who+' '+phrase)
+      if(place)line.append(button('#'+place,()=>openOrigin(t),'act'))
+      if(e.created)line.append(', ',ageLabel(e.created,'date'))
+      return line
+    }]
+  })
+}
+function drawSheet(){
+  const t=sheet.task,status=statusOf(t)
+  const focused=dialog.contains(document.activeElement)
+  const proposals=proposalsOf(t),total=proposals.length
+  const number=sheet.viewing||total,latest=number===total
+  const proposal=proposals[number-1]
+  const asked=proposal&&t.history.slice(0,t.history.indexOf(proposal)).findLast(e=>e.action==='revise')
+  const adjustment=lastEvent(t,'revise')
+  const missing=adjustment&&!['review','done'].includes(status)&&t.history.indexOf(adjustment)>t.history.lastIndexOf(proposals.at(-1))?adjustment:null
+  const last=t.history.at(-1)
+  const failure=status==='queued'&&last?.action==='failed'?last:null
+  const items=[]
+  if(missing)items.push(['adjustment',String(t.history.indexOf(missing)),()=>section('Ajuste pedido por '+missing.actor,el('p',missing.note,'text'))])
+  if(proposal)items.push(['proposal',JSON.stringify([number,total,!!missing]),()=>{
+    const content=[]
+    if(asked){
+      const line=el('p','','asked')
+      line.append(el('b',asked.actor),' pediu ajuste: “'+asked.note+'”')
+      content.push(line)
+    }
+    content.push(el('p',proposal.note,'text'+(proposal.note.length>400?' long':'')+(latest&&!missing?'':' old')))
+    if(latest){
+      const end=el('span')
+      end.id='proposalEnd'
+      content.push(end)
+    }
+    const root=section(proposal.actor==='GitHub'?'Aviso do GitHub':'Proposta de '+plan(proposal.actor),...content)
+    if(total>1){
+      const tries=el('span','','tries')
+      tries.setAttribute('role','group')
+      tries.setAttribute('aria-label','Tentativas')
+      for(let n=1;n<=total;n++){
+        const pick=seeds(n,n+'ª',button('',()=>viewProposal(n)))
+        pick.setAttribute('aria-label',n+'ª tentativa')
+        pick.setAttribute('aria-pressed',String(n===number))
+        tries.append(pick)
+      }
+      root.firstChild.append(tries)
+    }
+    return root
+  }])
+  if(failure)items.push(['failure',String(t.history.length),()=>section('O plano não saiu',el('p',failure.note,'text'))])
+  if(status==='queued'&&!readOnly()){
+    const bots=state.admin?state.bots.filter(b=>b.board&&b.abilities.submit&&t.source>b.since).map(b=>['@'+b.handle,[b.displayName,b.platform].filter(Boolean).join(', ')]):[]
+    if(bots.length)items.push(['bots',JSON.stringify(bots),()=>section('Passar para um bot',
+      ...bots.map(([handle,info])=>optionRow(handle,info,'Passar','Passar para '+handle,()=>act('delegate',{agent:handle}))),
+      el('p','O bot recebe uma menção no canal e a entrega volta para revisão.','note after'))])
+    const isolated=state.agents.some(a=>a==='OpenBot'||state.transports?.[a]==='MCP')
+    if(state.agents.length)items.push(['planners',JSON.stringify([state.agents,isolated]),()=>section('Pedir só um plano',
+      ...state.agents.map(a=>optionRow(plan(a),'','Pedir plano','Pedir plano ao '+plan(a),()=>act('start',{agent:a}))),
+      el('p','O título e o último ajuste vão para o provedor. Pode ter custo.'+(isolated?' Use um agente isolado, sem acesso a arquivos sensíveis.':''),'note after'))])
+  }
+  fill(sheet.column,items)
+  sheet.column.hidden=!items.length
+  sheet.pair.classList.toggle('one',!items.length)
+  fill(sheet.log,historyLines(t,[missing||asked,failure]))
+  drawBar(t,status,total,latest)
+  checkEnd()
+  updateAges()
+  if(focused&&!dialog.contains(document.activeElement))$('#detail-title').focus({preventScroll:true})
+}
+function drawBar(t,status,total,latest){
+  const bar=$('#decide')
+  const waiting=status==='review'
+  let entry=adjusting.get(t.id)
+  if(entry&&!waiting&&!entry.sending&&!draftOf(t.id)){
+    adjusting.delete(t.id)
+    entry=null
+  }
+  const form=waiting&&latest&&!readOnly()&&entry?.form
+  if(form){
+    entry.version=t.history.length
+    entry.article=null
+  }
+  const read=readProposals.has(proposalKey(t))
+  const next=sheet.approved&&state.tasks.find(x=>x.status==='review')?.id
+  const stamp=form?'form':JSON.stringify([t.status,t.history.length,latest,read,next,sheet.approved,readOnly()])
+  if(stamp===sheet.bar)return
+  const active=bar.contains(document.activeElement)&&document.activeElement.dataset.act
+  if(sheet.bar)sheet.switched=performance.now()
+  sheet.bar=stamp
+  sheet.changed=performance.now()
+  bar.classList.toggle('wait',waiting&&latest)
+  if(form)return bar.replaceChildren(form)
+  const age=(kind='ago')=>{
+    const node=ageLabel(since(t),kind)
+    if(node)node.setAttribute('aria-live','off')
+    return node
+  }
+  const add=(name,label,action,cls='act')=>{
+    const b=button(label,action,cls)
+    b.dataset.act=name
+    return b
+  }
+  let text,buttons=[]
+  if(waiting&&!latest){
+    text=['Tentativa anterior']
+    buttons=[add('latest','Ver a '+total+'ª proposta',()=>viewProposal(total))]
+  }else if(waiting){
+    text=['Aguardando decisão ',age()]
+    buttons=[add('adjust','Pedir ajuste',()=>openAdjust(sheet.task)),
+      read?add('approve','Aprovar e concluir',()=>act('approve'),'main'):add('rest','Ver restante',showRest,'main')]
+  }else if(status==='queued'){
+    text=['Na fila ',age()]
+    buttons=[add('complete','Concluir',()=>act('complete')),add('take','Pegar',()=>act('take'),'main')]
+  }else if(t.status==='running')text=[holder(t)+' está escrevendo o plano ',age()]
+  else if(status==='working'){
+    text=['Com '+holder(t)+' ',age()]
+    buttons=[add('return','Devolver',()=>act('return')),add('complete','Concluir',()=>act('complete'),'main')]
+  }else if(sheet.approved){
+    text=['Aprovada e concluída agora']
+    if(next)buttons=[add('next','Próxima em revisão',()=>openTask(next))]
+  }else text=['Concluída ',age('day')]
+  stage.replaceChildren(...text)
+  bar.replaceChildren(stage,...(readOnly()&&latest?[]:buttons))
+  if(active)buttons.find(b=>b.isConnected&&b.dataset.act===(active==='rest'&&read?'approve':active))?.focus({preventScroll:true})
+}
+function endDistance(){
+  const end=$('#proposalEnd')
+  return end?end.getBoundingClientRect().top-$('.body').getBoundingClientRect().bottom:0
+}
+function checkEnd(){
+  if(!sheet||document.fonts.status!=='loaded'||!$('.body').clientHeight)return
+  const t=sheet.task,total=proposalsOf(t).length,key=proposalKey(t)
+  if(t.status!=='review'||sheet.viewing||readProposals.has(key)||endDistance()>8)return
+  readProposals.add(key)
+  drawBar(t,'review',total,true)
+}
+function showRest(){
+  const body=$('.body')
+  body.scrollTop+=Math.min(body.clientHeight-60,endDistance()+24)
+  checkEnd()
+}
+$('.body').onscroll=checkEnd
+new ResizeObserver(checkEnd).observe($('.body'))
+document.fonts.addEventListener('loadingdone',checkEnd)
 function create(data){
   command({action:'create',...data},openTask)
 }
@@ -1163,7 +1404,11 @@ function messageLine(m,compact=false){
   reply.prepend(icon('reply'))
   if(!readOnly())actions.append(reply)
   if(!compact){
-    if(m.related)actions.append(button('Abrir '+m.related,()=>openTask(m.related)))
+    if(m.related){
+      const open=button('Abrir '+m.related,()=>openTask(m.related))
+      open.dataset.open=m.related
+      actions.append(open)
+    }
     else if(!m.bot&&!readOnly())actions.append(button('Criar tarefa',()=>create({source:m.id})))
     if(m.replyTo)actions.append(button('Ver conversa',()=>showContext(m.id)))
     for(const [handle,status] of Object.entries(m.receipts||{})){
@@ -1192,7 +1437,7 @@ async function showContext(id){
     panel.replaceChildren()
     if(messages[0].replyTo)panel.append(button('Ver trecho anterior',()=>showContext(messages[0].replyTo),'older'))
     panel.append(...messages.map(m=>messageLine(m,true)))
-    dialog.scrollTop=dialog.scrollHeight
+    $('.body').scrollTop=$('.body').scrollHeight
   }catch(e){if(panel.isConnected)panel.textContent=e.message}
 }
 function renderMessages(scroll=true){
@@ -1315,9 +1560,13 @@ input.onkeydown=e=>{
     if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();return selectOption(activeOption+(e.key==='ArrowDown'?1:-1))}
     if((e.key==='Tab'&&!e.shiftKey)||(e.key==='Enter'&&!e.shiftKey)){e.preventDefault();return picker.children[activeOption].click()}
     hidePicker()
-    if(e.key==='Escape')return
+    if(e.key==='Escape')return e.preventDefault()
   }
-  if(e.key==='Escape'){if(!panel.hidden)closeShortcut();else clearReply()}
+  if(e.key==='Escape'&&(!panel.hidden||replying)){
+    e.preventDefault()
+    if(!panel.hidden)closeShortcut()
+    else clearReply()
+  }
   if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('#send').requestSubmit()}
 }
 $('#addCommand').onclick=()=>runShortcut('/ajuda')
@@ -2227,6 +2476,8 @@ function renderFrame(){
   setText($('#place'),menu?'Menu':places[view]||'')
   $('#clearSearch').hidden=!finding
   setText($('#clearSearch'),search.value?'Limpar':'Fechar')
+  shell.classList.toggle('open',!!sheet)
+  for(const part of all('.top,.tabs,.dock,main>:not(dialog)'))part.inert=small&&!!sheet
   for(const edit of all('.editChannel'))edit.hidden=!state.admin||!onChat
   for(const b of all('button[data-view]')){
     const current=b.dataset.view===view&&(!b.dataset.channel||Number(b.dataset.channel)===state.channelId)&&!(menu&&b.closest('.dock'))
@@ -2245,6 +2496,7 @@ function closeMenu(){
   renderFrame()
 }
 function go(next,keepSearch=false){
+  if(sheet)closeSheet(false)
   if(next!=='chat')closeShortcut()
   view=next
   shell.dataset.view=view
