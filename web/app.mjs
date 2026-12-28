@@ -13,17 +13,13 @@ function icon(name) {
   return node
 }
 for (const i of all('i[data-icon]')) i.replaceWith(icon(i.dataset.icon))
-for(let i=0;i<42;i++) svg('path',{d:'M-15 '+(i*5-46)+' C120 '+(200-i*4)+' 170 '+(-145+i*7)+' 398 '+(2+i*4)},$('#waves'))
-for(let i=0;i<74;i++) {
-  svg('ellipse',{cx:0,cy:-103,rx:58+14*Math.cos(i*.51),ry:155+23*Math.sin(i*.51),transform:'rotate('+i*360/74+')',stroke:i%2?'#ffe07d':'#fff3bd',fill:'none','stroke-width':1.4},$('#bloom'))
-}
-svg('use',{href:'#fruit',x:-75,y:-75,width:150,height:150},$('#bloom'))
 
 const dialog=$('dialog')
 const statuses={queued:'A fazer',working:'Em andamento',review:'Em revisão',done:'Concluído'}
 const labels={delegate:'Delegou para',create:'Criou a tarefa',start:'Iniciou uma tentativa',take:'Assumiu a tarefa',return:'Devolveu à fila',submit:'Enviou uma proposta',complete:'Concluiu a tarefa',approve:'Aprovou o plano',revise:'Pediu ajustes',failed:'Falha na execução'}
 const tags=['Design','Engenharia','Produto','Pesquisa']
 const clock=new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit'})
+const shell=$('#shell'),search=$('#search'),phone=matchMedia('(max-width:860px)')
 let state,view='board',selected,events,first,setup=false,joining=false,submitting=false,toastTimer
 function button(title,action,cls='') {
   const b=el('button',title,cls)
@@ -47,6 +43,31 @@ function avatar(name,bot=false){
   const node=el('span',bot?'':name.slice(0,2).toUpperCase(),'avatar'+(bot?' robot':''))
   if(bot)node.append(icon('sparkles'))
   return node
+}
+function fill(root,items){
+  const old=new Map([...root.children].map(node=>[node.dataset.key,node]))
+  const nodes=items.map(item=>{
+    if(item instanceof Node)return item
+    const [key,stamp,make]=item
+    const prior=old.get(key)
+    if(prior?.dataset.stamp===stamp)return prior
+    const node=make()
+    node.dataset.key=key
+    node.dataset.stamp=stamp
+    return node
+  })
+  const keep=new Set(nodes)
+  for(const node of [...root.children])if(!keep.has(node))node.remove()
+  nodes.forEach((node,index)=>{if(root.children[index]!==node)root.insertBefore(node,root.children[index]||null)})
+}
+function setText(node,text){if(node.textContent!==text)node.textContent=text}
+function setOptions(select,rows,value){
+  const stamp=JSON.stringify(rows)
+  if(select.dataset.stamp!==stamp){
+    select.dataset.stamp=stamp
+    select.replaceChildren(...rows.map(([id,name])=>new Option(name,id)))
+  }
+  select.value=value
 }
 function showError(message){
   if(dialog.open) $('#problem').textContent=message
@@ -136,8 +157,11 @@ let projectId
 const projectName=()=>state.projects.find(p=>p.id===projectId).name
 const readOnly=()=>state.project.role==='viewer'
 const switchProject=id=>location.assign('/?project='+id)
-$('#workspace').onchange=e=>switchProject(e.target.value)
-$('#addProject').onclick=()=>projectForm(false)
+$('#workspace').onchange=e=>{
+  if(e.target.value!=='new')return switchProject(e.target.value)
+  e.target.value=projectId
+  projectForm(false)
+}
 function checkbox(text,on=false){
   const label=el('label','','scope')
   const input=el('input')
@@ -157,7 +181,7 @@ async function saveAccess(body,b){
   finally{b.disabled=false}
 }
 function projectForm(rename){
-  $('#shell').classList.remove('expanded')
+  closeMenu()
   modal('WORKSPACE',rename?'Renomear projeto':'Novo projeto')
   const field=el('input')
   field.maxLength=48
@@ -170,7 +194,7 @@ function projectForm(rename){
   field.focus()
 }
 function accessForm(person){
-  $('#shell').classList.remove('expanded')
+  closeMenu()
   modal(projectName(),person?person.name:'Convidar pessoa')
   const root=$('#detail')
   const byEmail=!person&&emailInvites
@@ -414,26 +438,29 @@ let channelId
 const drafts=new Map()
 const currentChannel=()=>state.channels.find(c=>c.id===state.channelId)
 function renderChannels(){
-  $('#addChannel').hidden=!state.admin
-  const rows=state.channels.map(c=>{
-    const row=el('div','','channelRow')
-    const open=button('',()=>openChannel(c.id))
+  const add=$('#addChannel')
+  add.hidden=!state.admin
+  fill($('#channels'),[...state.channels.map(c=>['channel-'+c.id,c.name,()=>{
+    const open=button('#'+c.name,()=>openChannel(c.id))
     open.dataset.view='chat'
     open.dataset.channel=c.id
-    open.title='#'+c.name
-    open.append(icon('hash'),el('span',c.name))
-    open.classList.toggle('active',view==='chat'&&state.channelId===c.id)
-    row.append(open)
-    if(state.admin){
-      const edit=button('•••',()=>channelForm(c),'editChannel')
-      edit.title='Editar canal #'+c.name
-      edit.setAttribute('aria-label',edit.title)
-      row.append(edit)
-    }
-    return row
-  })
-  $('#channels').replaceChildren(...rows)
-  if(view==='chat')$('#title').textContent='#'+currentChannel().name
+    return open
+  }]),add])
+  setOptions($('#switchChannel'),state.channels.map(c=>[c.id,'#'+c.name]),state.channelId)
+  for(const node of [$('#channelName'),$('#topChannel')])setText(node,'#'+currentChannel().name)
+}
+function renderTeam(){
+  const invite=$('#invite')
+  invite.hidden=!state.admin
+  fill($('#team'),[...state.people.map(name=>['person-'+name,'',()=>el('div',name,'teamLine')]),
+    ...state.bots.map(bot=>['bot-'+bot.handle,JSON.stringify([bot.displayName,bot.pending,readOnly()]),()=>{
+      const row=readOnly()?el('div','','teamLine'):button('',()=>mention(bot.handle),'teamLine')
+      if(bot.displayName)row.append(bot.displayName+' ',el('small','@'+bot.handle))
+      else row.append('@'+bot.handle)
+      if(bot.pending)row.append(' ',el('small',bot.pending+' na caixa'))
+      if(!readOnly())row.title='Mencionar @'+bot.handle
+      return row
+    }]),invite])
 }
 async function openChannel(id){
   channelId=id
@@ -442,12 +469,15 @@ async function openChannel(id){
     if(channelId===state.channelId)go('chat')
   }catch(e){
     if(channelId===id)channelId=state.channelId
+    renderChannels()
     showError(e.message)
   }
 }
 $('#addChannel').onclick=()=>channelForm()
+$('#switchChannel').onchange=e=>openChannel(Number(e.target.value))
+for(const edit of all('.editChannel'))edit.onclick=()=>channelForm(currentChannel())
 function channelForm(channel){
-  $('#shell').classList.remove('expanded')
+  closeMenu()
   modal(projectName(),channel?'Editar canal':'Novo canal')
   const field=el('input')
   field.maxLength=40
@@ -509,39 +539,22 @@ async function refresh(){
   channelId=data.channelId
   state=data
   renderChannels()
-  $('#workspace').replaceChildren(...state.projects.map(p=>new Option(p.name,p.id,false,p.id===projectId)))
-  $('#currentProject').textContent=projectName()
-  if($('#title').textContent)document.title=$('#title').textContent+' · '+projectName()
-  $('#addProject').hidden=$('[data-view=access]').hidden=!state.admin
-  $('[data-view=github]').hidden=!state.admin
-  const requests=state.integrations?.queue.length||0
-  $('#gitCount').hidden=!requests
-  $('#gitCount').textContent=requests
+  renderTeam()
+  setOptions($('#workspace'),[...state.projects.map(p=>[p.id,p.name]),...(state.admin?[['new','Novo projeto…']]:[])],projectId)
+  setText($('#currentProject'),projectName())
+  $('[data-view=access]').hidden=$('[data-view=github]').hidden=!state.admin
+  const queue=state.integrations?.queue.length||0
   const pending=state.project.requests.filter(b=>b.phase===(state.admin?'pending':'ready')).length
-  $('#requestCount').hidden=!pending
-  $('#requestCount').textContent=pending
+  for(const [id,n] of [['gitCount',queue],['requestCount',pending],['menuCount',queue+pending]]){
+    $('#'+id).hidden=!n
+    setText($('#'+id),String(n))
+  }
   $('#send').hidden=readOnly()
-  $('#who').textContent=state.name
-  $('#role').textContent=state.admin?'Administrador':readOnly()?'Observador':'Membro'
-  $('#invite').hidden=!state.admin
-  $('#initial').replaceChildren(avatar(state.name))
-  $('#count').textContent=state.tasks.filter(t=>t.status==='review').length
-  $('#team').replaceChildren(...state.people.map(name=>{
-    const row=el('div','','teamLine')
-    row.append(avatar(name),el('span',name))
-    if(name===state.name)row.append(el('small','Você'))
-    return row
-  }),...state.bots.map(bot=>{
-    const row=button('',()=>mention(bot.handle),'teamLine')
-    const identity=el('span',bot.displayName||'@'+bot.handle,'teamIdentity')
-    if(bot.displayName)identity.append(el('small','@'+bot.handle))
-    row.append(avatar(bot.handle,true),identity)
-    if(bot.pending)row.append(el('small',bot.pending,'inboxCount'))
-    if(readOnly())row.disabled=true
-    row.title='Mencionar @'+bot.handle
-    return row
-  }))
-  if(view==='board'||view==='review')renderBoard()
+  setText($('#who'),state.name)
+  setText($('#role'),state.admin?'Administrador':readOnly()?'Observador':'Membro')
+  tab??=state.tasks.some(t=>t.status==='review')?'review':'queued'
+  renderFrame()
+  if(view==='board'||view==='chat')renderBoard()
   if(view==='agents'||view==='access'||(view==='github'&&gitChanged))settings()
   updateContact()
   updatePairing()
@@ -560,57 +573,334 @@ async function command(data,done){
     if(!result.command||result.revision>state.revision)await refresh()
     if(result.command)showShortcut(result)
     done?.(result.id,result.command)
+    return true
   }catch(e){showError(e.message)}
   finally{submitting=false}
 }
 function statusOf(task){return task.status==='running'?'working':task.status}
+const plan=id=>id==='GrokBot'?'Grok':id
+const holder=t=>plan(t.agent||t.owner||'Local')
+const lastEvent=(t,...actions)=>t.history.findLast(e=>actions.includes(e.action))
+const ageEvents={review:['submit'],working:['take','delegate','start'],queued:['return','revise','failed'],done:['approve','complete']}
+const since=t=>lastEvent(t,...ageEvents[statusOf(t)])?.created??t.created
+const weekdays=['dom','seg','ter','qua','qui','sex','sáb']
+function ageText(at,kind){
+  if(kind==='day'){
+    const date=new Date(at)
+    const days=Math.round((new Date().setHours(0,0,0,0)-new Date(at).setHours(0,0,0,0))/864e5)
+    return days<1?'hoje':days===1?'ontem':days<7?weekdays[date.getDay()]:date.getDate()+'/'+(date.getMonth()+1)
+  }
+  const minutes=Math.floor((Date.now()-at)/6e4)
+  const days=Math.floor(minutes/1440)
+  return (kind==='ago'?'há ':'')+(minutes<1?'instantes':minutes<60?minutes+' min':minutes<1440?Math.floor(minutes/60)+' h':days===1?'1 dia':days+' dias')
+}
+function ageLabel(at,kind='age'){
+  if(at==null)return ''
+  const node=el('span',ageText(at,kind))
+  node.dataset.at=at
+  node.dataset.age=kind
+  return node
+}
+function updateAges(){
+  for(const node of all('#board [data-age]'))setText(node,ageText(Number(node.dataset.at),node.dataset.age))
+}
+setInterval(updateAges,6e4)
+function details(...parts){
+  const line=el('span','','meta')
+  line.append(...parts.filter(Boolean).map(part=>part instanceof Node?part:el('span',part)))
+  return line
+}
+function seeds(n){
+  const node=el('span')
+  const width=n*9-2
+  const drawing=svg('svg',{class:'seeds',width,height:11,viewBox:'0 0 '+width+' 11','aria-hidden':'true'},node)
+  for(let x=3.5;x<width;x+=9)svg('ellipse',{cx:x,cy:5.5,rx:3.1,ry:5,transform:'rotate(12 '+x+' 5.5)'},drawing)
+  node.append(n+'ª tentativa')
+  return node
+}
+const query=()=>search.value.trim()
+function matches(t){
+  const who=holder(t)
+  const text=fold([t.title,t.id,t.tag||'Produto',who,botNames.get(who)||''].join(' '))
+  return fold(query()).split(/\s+/).every(word=>text.includes(word))
+}
+function marked(text,tag,cls=''){
+  const node=el(tag,'',cls)
+  const plain=fold(text),term=fold(query())
+  const at=term&&plain.length===text.length?plain.indexOf(term):-1
+  if(at<0)node.append(text)
+  else node.append(text.slice(0,at),el('span',text.slice(at,at+term.length),'hit'),text.slice(at+term.length))
+  return node
+}
+const approved=new Map(),adjusting=new Map()
+let tab,searching=false,allDone=false,reviewStamp,reviewChanged=-600
+function taskCard(t){
+  const card=button('',()=>openTask(t.id),'card')
+  card.dataset.open=t.id
+  const status=statusOf(t)
+  card.append(marked(t.title,'b',t.title.length>120?'long':''),
+    status==='done'?details(t.id,ageLabel(since(t),'day')):
+    t.status==='running'?details(t.id,holder(t)+' escrevendo o plano'):
+    details(t.id,t.tag||'Produto',status==='working'&&holder(t),ageLabel(since(t))))
+  return card
+}
+async function approve(t){
+  if(submitting||performance.now()-reviewChanged<600)return
+  const article=$('#board [data-key="'+t.id+'"]')
+  const focused=article.contains(document.activeElement)
+  approved.set(t.id,{height:article.offsetHeight,title:t.title})
+  const ok=await command({id:t.id,action:'approve',version:t.history.length})
+  if(!ok){
+    approved.delete(t.id)
+    return renderBoard()
+  }
+  renderBoard()
+  if(focused)$('#board [data-key="'+t.id+'"]')?.focus()
+  setTimeout(()=>{
+    approved.delete(t.id)
+    if(!adjusting.size)renderBoard()
+  },4000)
+}
+function closeAdjust(id){
+  adjusting.delete(id)
+  renderBoard()
+  $('#board [data-key="'+id+'"] .actions .act')?.focus()
+}
+function openAdjust(t){
+  const form=el('form')
+  const field=el('textarea')
+  field.placeholder='O que precisa mudar?'
+  field.maxLength=800
+  field.setAttribute('aria-label','Ajuste para '+t.id)
+  const send=el('button','Enviar ajuste','main')
+  const row=el('div','','actions')
+  row.append(send,button('Cancelar',()=>closeAdjust(t.id),'act'))
+  form.append(field,row)
+  const entry={form,field,version:t.history.length,sent:false}
+  form.onsubmit=async e=>{
+    e.preventDefault()
+    if(submitting)return
+    if(!field.value.trim())return field.focus()
+    entry.sent=true
+    if(await command({id:t.id,action:'revise',version:entry.version,text:field.value})){
+      adjusting.delete(t.id)
+      renderBoard()
+    }else entry.sent=false
+  }
+  adjusting.set(t.id,entry)
+  renderBoard()
+  field.focus()
+}
+function reviewItem(t){
+  const gone=approved.get(t.id)
+  if(gone&&t.status!=='review')return [t.id,'gone',()=>{
+    const line=el('article','Aprovada e concluída: '+gone.title,'gone')
+    line.style.minHeight=gone.height+'px'
+    line.tabIndex=-1
+    line.setAttribute('role','status')
+    return line
+  }]
+  const entry=adjusting.get(t.id)
+  if(entry&&(t.status!=='review'||entry.version!==t.history.length)){
+    if(entry.article&&!entry.sent&&entry.field.value.trim())return entry.article
+    adjusting.delete(t.id)
+    if(t.status!=='review')return null
+  }
+  const form=adjusting.get(t.id)?.form
+  const channel=view==='chat'&&state.channels.find(c=>c.id===t.channel)?.name
+  return [t.id,JSON.stringify([t.history.length,t.title,holder(t),channel,!!form,query(),readOnly()]),()=>{
+    const article=el('article')
+    const heading=el('h3')
+    const open=button('',()=>openTask(t.id))
+    open.dataset.open=t.id
+    open.append(...marked(t.title,'span').childNodes)
+    heading.append(open)
+    article.append(heading)
+    const proposal=lastEvent(t,'submit'),adjustment=lastEvent(t,'revise')
+    if(adjustment&&t.history.indexOf(adjustment)<t.history.indexOf(proposal)){
+      const ask=el('p','','ask')
+      ask.append(el('b',adjustment.actor),' pediu ajuste: “'+adjustment.note+'”')
+      article.append(ask)
+    }
+    const note=proposal?.note||''
+    const long=[...note].length>800
+    if(note)article.append(el('p',note,'prop'+(long?' long':'')))
+    const tries=t.history.filter(e=>e.action==='submit').length
+    article.append(details(t.id,channel&&'#'+channel,holder(t),tries&&seeds(tries),ageLabel(since(t),'ago')))
+    if(!readOnly()){
+      const actions=form||el('div','','actions')
+      if(!form&&long)actions.append(button('Ler tudo',()=>openTask(t.id),'main'))
+      else if(!form)actions.append(button('Aprovar e concluir',()=>approve(t),'main'),button('Pedir ajuste',()=>openAdjust(t),'act'))
+      article.append(actions)
+    }
+    if(form)adjusting.get(t.id).article=article
+    return article
+  }]
+}
+const creation=el('form')
+creation.id='new'
+const newTitle=el('textarea')
+newTitle.placeholder='Nova tarefa'
+newTitle.maxLength=800
+newTitle.setAttribute('aria-label','Nova tarefa')
+const newTag=el('fieldset')
+newTag.setAttribute('aria-label','Categoria')
+for(const tag of tags){
+  const label=el('label')
+  const radio=el('input')
+  radio.type='radio'
+  radio.name='tag'
+  radio.value=tag
+  radio.defaultChecked=tag==='Produto'
+  label.append(radio,tag)
+  newTag.append(label)
+}
+const newFoot=el('div','','foot')
+const newChannel=el('span','','grow')
+newFoot.append(newChannel,el('button','Criar','main'))
+creation.append(newTitle,newTag,newFoot)
+function toggleCreation(open){
+  creation.classList.toggle('on',open)
+  newTag.hidden=newFoot.hidden=!open
+}
+toggleCreation(false)
+creation.addEventListener('focusin',()=>toggleCreation(true))
+creation.onsubmit=e=>{
+  e.preventDefault()
+  const text=newTitle.value
+  if(!text.trim())return newTitle.focus()
+  command({action:'create',text,tag:new FormData(creation).get('tag')},id=>{
+    if(newTitle.value!==text)return
+    creation.reset()
+    toggleCreation(false)
+    $('#board [data-open="'+id+'"]')?.focus()
+  })
+}
+const columns=Object.keys(statuses).map(status=>{
+  const root=el('section','','column '+status)
+  root.id='column-'+status
+  const head=el('h2')
+  const count=el('span'),quiet=el('small','Em revisão 0')
+  head.append(statuses[status]+' ',count)
+  if(status==='working')head.append(quiet)
+  root.append(head)
+  $('#board').append(root)
+  return {status,root,head,name:head.firstChild,count,quiet}
+})
+const emptyText={queued:'Escreva aqui em cima ou transforme uma mensagem em tarefa.',working:'Ninguém pegou nada ainda.',review:'Nada para revisar.',done:'Nada concluído ainda.'}
 function renderBoard(){
-  const root=$('#board')
-  const query=$('#search').value.trim().toLowerCase()
-  root.replaceChildren()
-  root.classList.toggle('single',view==='review')
-  for(const [status,title] of Object.entries(statuses)){
-    if(view==='review'&&status!=='review')continue
-    const column=el('section','','column '+status)
-    const tasks=state.tasks.filter(t=>statusOf(t)===status&&(!$('#category').value||t.tag===$('#category').value)&&(t.title+' '+t.id).toLowerCase().includes(query))
-    const head=el('h3')
-    head.append(el('span','','dot'),el('span',title),el('small',tasks.length))
-    column.append(head)
-    if(!tasks.length)column.append(el('div',query?'Nenhum resultado':'Sem tarefas','empty'))
-    for(const t of tasks){
-      const card=button('',()=>openTask(t.id),'card')
-      const top=el('div','','bar')
-      top.append(el('code',t.id),el('span','','grow'),el('span',t.tag||'Produto','tag t'+tags.indexOf(t.tag)))
-      card.append(top)
-      if(t.tag==='Design'&&t.status==='working'){
-        const art=svg('svg',{class:'art',viewBox:'0 0 360 132','aria-hidden':'true'})
-        svg('use',{href:'#lines'},art)
-        card.append(art)
-      }
-      const foot=el('div','','bar foot')
-      const who=t.agent||t.owner||'Local'
-      foot.append(avatar(who,!!t.agent),el('span',memberLabel(who)),el('span','','grow'))
-      if(t.history.length)foot.append(icon('clock-3'),el('span',t.history.length))
-      if(t.status==='running')foot.append(el('span','Gerando…','pulse'))
-      card.append(el('b',t.title),foot)
-      column.append(card)
+  const term=query()
+  const calm=!state.tasks.some(t=>t.status==='review')&&!approved.size
+  setText(newChannel,'Também sai em #'+state.channels[0].name)
+  for(const {status,root,head,name,count,quiet} of columns){
+    const tasks=state.tasks.filter(t=>statusOf(t)===status)
+    const found=term?tasks.filter(matches):tasks
+    const title=status==='review'&&view==='chat'?'Em revisão no projeto':statuses[status]
+    setText(name,title+' ')
+    root.setAttribute('aria-label',title)
+    setText(count,term?found.length+' de '+tasks.length:String(tasks.length))
+    quiet.hidden=!!term||!calm
+    const label=$('[role=tab][data-tab='+status+']')
+    setText(label,({review:'Revisão',working:'Andamento',queued:'A fazer',done:'Feito'})[status]+(status==='done'&&!term?'':' '+found.length))
+    let items
+    if(status==='review'){
+      const shown=new Set(found.map(t=>t.id))
+      items=state.tasks.filter(t=>shown.has(t.id)||approved.has(t.id)||adjusting.has(t.id)&&t.status!=='review').map(reviewItem).filter(Boolean)
+      const stamp=view+JSON.stringify(items.map(item=>item instanceof Node?item.dataset.key+item.dataset.stamp:item.slice(0,2)))
+      if(reviewStamp!==undefined&&stamp!==reviewStamp)reviewChanged=performance.now()
+      reviewStamp=stamp
+      root.classList.toggle('empty',!items.length&&!term)
+      $('#hiddenReviews').hidden=!term||found.length===tasks.length
+      setText($('#hiddenReviews'),found.length+' de '+tasks.length+' em revisão')
+      $('#waiting').hidden=!tasks.length
+      setText($('#waiting'),'Em revisão no projeto '+tasks.length)
+    }else{
+      if(status==='done')found.sort((a,b)=>(since(b)||0)-(since(a)||0))
+      const hidden=status==='done'&&!term&&!allDone?Math.max(0,found.length-5):0
+      items=found.slice(0,found.length-hidden).map(t=>[t.id,JSON.stringify([t.status,t.history.length,t.title,t.tag,holder(t),term]),()=>taskCard(t)])
+      if(hidden)items.push(['more',String(hidden),()=>{
+        const more=el('div')
+        more.append(button(hidden===1?'Ver a outra':'Ver as outras '+hidden,()=>{
+          allDone=true
+          renderBoard()
+          root.querySelectorAll('.card')[5]?.focus()
+        },'act'))
+        return more
+      }])
     }
-    if(status==='queued'){
-      const add=button('Adicionar tarefa',newTask,'quick')
-      add.prepend(icon('plus'))
-      column.append(add)
+    if(!items.length){
+      const text=term?'Nada com “'+term+'”.':status==='queued'&&readOnly()?'Nada na fila.':emptyText[status]
+      items.push(['none',text,()=>el('p',text,'none')])
     }
-    root.append(column)
+    fill(root,[head,...(status==='queued'&&!readOnly()?[creation]:[]),...items])
+  }
+  shell.toggleAttribute('data-calm',calm)
+  updateAges()
+}
+function selectTab(next){
+  tab=next
+  shell.dataset.tab=$('#board').dataset.tab=tab
+  for(const b of all('[role=tab]')){
+    const active=b.dataset.tab===tab
+    b.setAttribute('aria-selected',String(active))
+    b.tabIndex=active?0:-1
   }
 }
-$('#search').oninput=$('#category').onchange=renderBoard
-for(const id of ['grid','list'])$('#'+id).onclick=()=>{
-  $('#board').classList.toggle('list',id==='list')
-  for(const x of ['grid','list'])$('#'+x).classList.toggle('active',id===x)
+for(const b of all('[role=tab]')){
+  b.onclick=()=>selectTab(b.dataset.tab)
+  b.onkeydown=e=>{
+    const list=all('[role=tab]')
+    const step={ArrowRight:1,ArrowLeft:-1}[e.key]
+    const next=step?list[(list.indexOf(b)+step+list.length)%list.length]:{Home:list[0],End:list.at(-1)}[e.key]
+    if(!next)return
+    e.preventDefault()
+    selectTab(next.dataset.tab)
+    next.focus()
+  }
+}
+search.oninput=()=>{
+  if(view!=='board')go('board',true)
+  else{renderFrame();renderBoard()}
+}
+function clearSearch(){
+  search.value=''
+  searching=false
+  renderFrame()
+  renderBoard()
+  ;(phone.matches?$('#openSearch'):search).focus()
+}
+$('#clearSearch').onclick=clearSearch
+$('#openSearch').onclick=()=>{
+  searching=true
+  renderFrame()
+  search.focus()
+}
+$('#waiting').onclick=()=>{
+  selectTab('review')
+  go('board')
+  $('#board .review h3 button')?.focus()
 }
 document.onkeydown=e=>{
-  if(e.key==='/'&&!dialog.open&&!$('#project').hidden&&!['INPUT','TEXTAREA'].includes(e.target.tagName)){e.preventDefault();$('#search').focus()}
-  if(e.key==='Escape')$('#shell').classList.remove('expanded')
+  if(dialog.open||e.isComposing)return
+  if(e.key==='/'&&!shell.hidden&&!['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)){
+    e.preventDefault()
+    if(phone.matches){
+      if(view!=='board')go('board')
+      searching=true
+      closeMenu()
+    }
+    search.focus()
+  }
+  if(e.key!=='Escape'||e.target===input)return
+  const writing=e.target===search||creation.contains(e.target)
+  const form=writing?null:[...adjusting].find(([,entry])=>entry.form.contains(e.target))||[...adjusting].at(-1)
+  if('menu' in shell.dataset)closeMenu()
+  else if(form)closeAdjust(form[0])
+  else if(search.value||searching)clearSearch()
+  else if(creation.classList.contains('on')){
+    toggleCreation(false)
+    if(creation.contains(e.target))e.target.blur()
+  }
 }
 function openTask(id){
   const t=state.tasks.find(t=>t.id===id)
@@ -673,27 +963,8 @@ function openTask(id){
   dialog.scrollTop=dialog.scrollHeight
 }
 function create(data){
-  command({action:'create',...data},id=>{
-    if(view!=='chat')go('board')
-    openTask(id)
-  })
+  command({action:'create',...data},openTask)
 }
-function newTask(){
-  modal(projectName(),'Nova tarefa')
-  const title=el('textarea')
-  title.placeholder='O que precisa ser feito?'
-  title.maxLength=800
-  title.setAttribute('aria-label','Título da tarefa')
-  const category=el('select')
-  category.setAttribute('aria-label','Categoria')
-  for(const tag of tags)category.add(new Option(tag,tag))
-  category.value=$('#category').value||'Produto'
-  const row=el('div','','bar actions')
-  row.append(category,button('Publicar e criar tarefa',()=>title.value.trim()?create({text:title.value,tag:category.value}):title.focus(),'primary'))
-  $('#detail').append(el('small','A tarefa também será publicada em #'+state.channels[0].name+'.'),title,row)
-  title.focus()
-}
-$('#new').onclick=newTask
 const input=$('#send textarea')
 const picker=$('#suggestions')
 let replying, autoPrefix='', activeOption=0
@@ -852,15 +1123,6 @@ function deliveryDetails(handle,status,fetched,message){
   if(bot?.platform==='OpenBot'&&bot.mine&&!bot.wakeConfigured)root.append(button('Ativar respostas automáticas',()=>automaticForm(bot),'primary'))
   if(bot&&(state.admin||bot.mine))root.append(button('Gerenciar bot',()=>editBot(bot)))
 }
-function channelInfo(){
-  const n=state.bots.length
-  const info=$('#channelInfo')
-  info.replaceChildren()
-  info.append(icon('user'),el('span',state.members+(state.members===1?' pessoa':' pessoas')))
-  const agents=button(n?n+(n===1?' bot':' bots'):(state.admin?'Conectar bot':'Agentes'),()=>go('agents'))
-  agents.prepend(icon('bot'))
-  info.append(agents)
-}
 function chatText(m){
   const p=el('p')
   let offset=0
@@ -936,36 +1198,26 @@ async function showContext(id){
 function renderMessages(scroll=true){
   const list=$('#messages')
   const end=list.scrollHeight-list.scrollTop-list.clientHeight<60
-  const nodes=[]
-  channelInfo()
+  const rows=[]
   if(replying)$('#replyAuthor').textContent='Respondendo a '+memberLabel(replying.author)
-  if(!state.messages.length){
-    const intro=el('div','','chatIntro')
-    const art=svg('svg',{viewBox:'0 0 40 40','aria-hidden':'true'})
-    svg('use',{href:'#fruit'},art)
-    intro.append(art,el('h2','Comece a conversa'),el('p','Compartilhe uma ideia com a equipe ou digite / para consultar o quadro.'))
-    nodes.push(intro)
-  }
+  if(!state.messages.length)rows.push(['intro','',()=>el('p','Ninguém escreveu aqui ainda. O que for escrito pode virar tarefa.','none')])
   let day=''
   for(const m of state.messages){
     const date=new Date(m.created)
     if(date.toDateString()!==day){
       day=date.toDateString()
       const label=day===new Date().toDateString()?'Hoje':date.toLocaleDateString('pt-BR',{day:'numeric',month:'long',year:'numeric'})
-      nodes.push(el('div',label,'day'))
+      rows.push(['day-'+m.id,label,()=>el('div',label,'day')])
     }
     const key='message-'+m.id
-    const prior=document.getElementById(key)
     const stamp=JSON.stringify([m.related,m.receipts,m.fetched,m.notices,m.receipts&&state.bots.map(b=>b.wakeConfigured),m.replyTo&&m.replyTo>=state.messages[0].id,namesVersion])
-    const row=prior?.dataset.stamp===stamp?prior:messageLine(m)
-    row.id=key
-    row.dataset.stamp=stamp
-    nodes.push(row)
+    rows.push([key,stamp,()=>{
+      const row=messageLine(m)
+      row.id=key
+      return row
+    }])
   }
-  // Keep unchanged rows in place so keyboard focus and text selection survive events.
-  const keep=new Set(nodes)
-  for(const node of [...list.children])if(!keep.has(node))node.remove()
-  nodes.forEach((node,index)=>{if(list.children[index]!==node)list.insertBefore(node,list.children[index]||null)})
+  fill(list,rows)
   if(scroll&&end)list.scrollTop=list.scrollHeight
   if(!picker.hidden&&document.activeElement===input)suggest()
 }
@@ -1954,30 +2206,72 @@ function settings(){
     }
   }
 }
-function go(next){
+const places={board:'Quadro',agents:'Agentes',access:'Acessos',github:'Integrações'}
+function renderFrame(){
+  const small=phone.matches
+  const menu=small&&'menu' in shell.dataset
+  const finding=searching||!!search.value
+  const picker=$('#projectPicker'),find=$('#find')
+  const home=$(small?'.top':'aside')
+  if(picker.parentElement!==home){
+    const focused=document.activeElement
+    home.prepend(picker,find)
+    if(picker.contains(focused)||find.contains(focused))focused.focus()
+  }
+  const onBoard=view==='board'&&!menu,onChat=view==='chat'&&!menu
+  picker.hidden=small&&(!onBoard||finding)
+  find.hidden=small&&!(onBoard&&finding)
+  $('#openSearch').hidden=!onBoard||finding
+  $('#channelPicker').hidden=!onChat
+  $('#place').hidden=onBoard||onChat
+  setText($('#place'),menu?'Menu':places[view]||'')
+  $('#clearSearch').hidden=!finding
+  setText($('#clearSearch'),search.value?'Limpar':'Fechar')
+  for(const edit of all('.editChannel'))edit.hidden=!state.admin||!onChat
+  for(const b of all('button[data-view]')){
+    const current=b.dataset.view===view&&(!b.dataset.channel||Number(b.dataset.channel)===state.channelId)&&!(menu&&b.closest('.dock'))
+    if(current)b.setAttribute('aria-current','page')
+    else b.removeAttribute('aria-current')
+  }
+  if(menu||view!=='board'&&view!=='chat')$('#menu').setAttribute('aria-current','page')
+  else $('#menu').removeAttribute('aria-current')
+  $('#menu').setAttribute('aria-expanded',String(menu))
+  selectTab(tab)
+  document.title=(view==='chat'?'#'+currentChannel().name:places[view])+', '+projectName()
+}
+phone.onchange=()=>{if(state)renderFrame()}
+function closeMenu(){
+  delete shell.dataset.menu
+  renderFrame()
+}
+function go(next,keepSearch=false){
   if(next!=='chat')closeShortcut()
   view=next
-  $('#shell').classList.remove('expanded')
-  for(const b of all('[data-view]'))b.classList.toggle('active',b.dataset.view===view&&(view!=='chat'||Number(b.dataset.channel)===state.channelId))
-  const heading={board:'Quadro de tarefas',chat:'#'+currentChannel().name,review:'Revisões pendentes',agents:'Agentes',access:'Acessos',github:'Integrações'}[view]
-  $('#where').textContent={board:'Projetos',chat:'Canais',review:'Revisões',agents:'Agentes',access:'Acessos',github:'Projetos'}[view]
-  $('#title').textContent=heading
-  document.title=heading+' · '+projectName()
-  $('#new').hidden=readOnly()||!['board','review','chat'].includes(view)
-  $('#project').hidden=!['board','review'].includes(view)
+  shell.dataset.view=view
+  delete shell.dataset.menu
+  if(!keepSearch){
+    search.value=''
+    searching=false
+  }
+  const working=view==='board'||view==='chat'
+  $('#board').hidden=!working
   $('#chat').hidden=view!=='chat'
-  $('#channelInfo').hidden=view!=='chat'
+  $('#settings').hidden=working
   hidePicker()
-  $('#settings').hidden=!['github','agents','access'].includes(view)
-  $('#category').value=$('#search').value=''
-  $('#page').scrollTop=0
-  if(!$('#project').hidden)renderBoard()
+  renderFrame()
+  if(working)renderBoard()
   if(view==='chat'){renderMessages();$('#messages').scrollTop=$('#messages').scrollHeight;input.focus()}
-  if(!$('#settings').hidden)settings()
+  if(!working){
+    settings()
+    $('#settings').scrollTop=0
+  }
 }
-for(const b of all('[data-view]'))b.onclick=()=>go(b.dataset.view)
-$('#menu').onclick=()=>$('#shell').classList.toggle('expanded')
-$('main').onclick=e=>{if(!e.target.closest('#menu'))$('#shell').classList.remove('expanded')}
+for(const b of all('aside [data-view],.dock [data-view]'))b.onclick=()=>go(b.dataset.view)
+$('#menu').onclick=()=>{
+  if('menu' in shell.dataset)return closeMenu()
+  shell.dataset.menu=''
+  renderFrame()
+}
 async function boot(){
   const session=await api('session')
   shortcuts=session.shortcuts||[]
@@ -1998,7 +2292,7 @@ async function boot(){
   projectId=session.projects.find(p=>p.id===selectedId)?.id||session.projects[0].id
   if(callback||projectId!==selectedId)history.replaceState(null,'','/?project='+projectId)
   await refresh()
-  $('#shell').hidden=false
+  shell.hidden=false
   go(callback?'github':'board')
   if(callback){
     sessionStorage.removeItem('gitProject')
@@ -2016,14 +2310,13 @@ async function boot(){
     }catch(e){showError(e.message)}
   }
   events=new EventSource('/api/events?project='+projectId)
+  events.onopen=()=>{$('#connection').hidden=true}
   events.onmessage=()=>{
-    $('#connection').textContent='Conectado'
-    $('#connection').classList.add('online')
+    $('#connection').hidden=true
     refresh().catch(e=>showError(e.message))
   }
   events.onerror=()=>{
-    $('#connection').textContent='Reconectando'
-    $('#connection').classList.remove('online')
+    $('#connection').hidden=false
     api('session').then(s=>{if(!s.name||!s.projects.some(p=>p.id===projectId))location.reload()}).catch(()=>{})
   }
 }
