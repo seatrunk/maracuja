@@ -873,6 +873,7 @@ const columns=Object.keys(statuses).map((status,index)=>{
   const head=el('h2'),title=el('b',statuses[status]+' ','grow'),count=el('span')
   title.append(count)
   head.append(scene(index),title)
+  root.append(head)
   $('#board').append(root)
   return {status,root,head,name:title.firstChild,count}
 })
@@ -2469,7 +2470,7 @@ function gitPage(){
 function settings(){
   fill($('#settings'),view==='github'?gitPage():view==='access'?accessPage():agentsPage())
 }
-const brand=fruit(true)
+const brand=fruit()
 const places={board:'Quadro',agents:'Agentes',access:'Acessos',github:'Integrações'}
 function renderFrame(){
   const small=phone.matches
@@ -2483,7 +2484,10 @@ function renderFrame(){
     if(picker.contains(focused)||find.contains(focused))focused.focus()
   }
   const holds=small?home:picker
-  if(brand.parentElement!==holds)holds.prepend(brand)
+  if(brand.parentElement!==holds){
+    holds.prepend(brand)
+    brand.spin(true)
+  }
   input.placeholder=small?'Mensagem':input.ariaLabel
   const onBoard=view==='board'&&!menu,onChat=view==='chat'&&!menu
   picker.hidden=small&&(!onBoard||finding)

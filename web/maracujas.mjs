@@ -382,17 +382,26 @@ const ROUND = lasting(ACTS.flat())
 const calm = matchMedia('(prefers-reduced-motion:reduce)')
 const live = new Map()
 const PACE = 1000 / 24
-let clock = 0, last = 0, pending = false
+let clock = 0, last = 0, pending = false, still = calm.matches
 const watcher = new IntersectionObserver(entries => {
   for (const {target, isIntersecting} of entries) if (live.has(target)) live.get(target).seen = isIntersecting
+  tidy()
   wake()
 })
+function quiet() {
+  if (still !== calm.matches) {
+    still = !still
+    if (still) for (const item of live.values()) item.rest()
+  }
+  return still
+}
 function moving() {
   const front = document.querySelector('dialog[open]')
   return [...live].filter(([svg, item]) => item.seen && (!front || front.contains(svg)))
 }
 function tick(now) {
   pending = false
+  if (quiet()) return
   clock += Math.min(0.1, (now - last) / 1000)
   last = now
   tidy()
@@ -400,14 +409,11 @@ function tick(now) {
   wake()
 }
 function wake() {
-  if (pending || calm.matches || !moving().length) return
+  if (pending || quiet() || !moving().length) return
   pending = true
-  setTimeout(() => requestAnimationFrame(tick), PACE - 8)
+  setTimeout(() => requestAnimationFrame(tick), PACE - 2)
 }
-calm.addEventListener('change', () => {
-  for (const item of live.values()) item.rest()
-  wake()
-})
+calm.addEventListener('change', wake)
 document.addEventListener('close', wake, true)
 function canvas(name, box) {
   const svg = document.createElementNS(NS, 'svg')
@@ -415,15 +421,12 @@ function canvas(name, box) {
   return svg
 }
 function animate(svg, draw, rest) {
-  tidy()
-  live.set(svg, {draw, rest, seen: false, placed: false})
+  live.set(svg, {draw, rest, seen: false})
   watcher.observe(svg)
+  queueMicrotask(tidy)
 }
 function tidy() {
-  for (const [svg, item] of live) {
-    if (svg.isConnected) item.placed = true
-    else if (item.placed) forget(svg)
-  }
+  for (const svg of live.keys()) if (!svg.isConnected) forget(svg)
 }
 function forget(svg) {
   live.delete(svg)
@@ -434,7 +437,7 @@ export function fruit(spinning = false) {
   let nudged = 0
   svg.append(parts.g)
   svg.turn = t => drawFruit(parts, t)
-  svg.nudge = () => { if (!calm.matches) svg.turn(nudged += 0.09) }
+  svg.nudge = () => { if (!quiet()) svg.turn(nudged += 0.09) }
   svg.spin = on => {
     if (on === live.has(svg)) return
     if (on) animate(svg, svg.turn, () => svg.turn(0))
@@ -480,7 +483,7 @@ export function scene(n, mode) {
     if (acting && !act && mode === 'once') forget(svg)
     acting = !!act
   }, () => svg.seek())
-  if (!calm.matches) svg.seek(mode ? acts[0][0] : acts.at(-1)[1])
+  if (!quiet()) svg.seek(mode ? acts[0][0] : acts.at(-1)[1])
   return svg
 }
 export function juice() {
