@@ -1096,22 +1096,10 @@ function drawSheet(){
   const last=t.history.at(-1)
   const failure=status==='queued'&&last?.action==='failed'?last:null
   const items=[]
-  if(missing)items.push(['adjustment',String(t.history.indexOf(missing)),()=>section('Ajuste pedido por '+missing.actor,el('p',missing.note,'text'))])
-  if(proposal)items.push(['proposal',JSON.stringify([number,total,!!missing]),()=>{
-    const content=[]
-    if(asked){
-      const line=el('p','','asked')
-      line.append(el('b',asked.actor),' pediu ajuste: “'+asked.note+'”')
-      content.push(line)
-    }
-    content.push(el('p',proposal.note,'text'+(proposal.note.length>400?' long':'')+(latest&&!missing?'':' old')))
-    if(latest){
-      const end=el('span')
-      end.id='proposalEnd'
-      content.push(end)
-    }
-    const root=section(proposal.actor==='GitHub'?'Aviso do GitHub':'Proposta de '+plan(proposal.actor),...content)
-    if(total>1){
+  const update=root=>{
+    const head=root.firstChild
+    root.querySelector('.text').classList.toggle('old',!latest||!!missing)
+    if(total>1)fill(head,[head.firstChild,['tries',String(total),()=>{
       const tries=el('span','','tries')
       tries.role='group'
       tries.ariaLabel='Tentativas'
@@ -1121,9 +1109,22 @@ function drawSheet(){
         pick.ariaPressed=n===number
         tries.append(pick)
       }
-      root.firstChild.append(tries)
-    }
+      return tries
+    }]])
     return root
+  }
+  if(missing)items.push(['adjustment',String(t.history.indexOf(missing)),()=>section('Ajuste pedido por '+missing.actor,el('p',missing.note,'text'))])
+  if(proposal)items.push(['proposal',String(number),()=>{
+    const content=[]
+    if(asked){
+      const line=el('p','','asked')
+      line.append(el('b',asked.actor),' pediu ajuste: “'+asked.note+'”')
+      content.push(line)
+    }
+    const end=el('span')
+    end.id='proposalEnd'
+    content.push(el('p',proposal.note,'text'+(proposal.note.length>400?' long':'')),end)
+    return update(section(proposal.actor==='GitHub'?'Aviso do GitHub':'Proposta de '+plan(proposal.actor),...content))
   }])
   if(failure)items.push(['failure',String(t.history.length),()=>section('O plano não saiu',el('p',failure.note,'text'))])
   if(status==='queued'&&!readOnly()){
@@ -1137,6 +1138,7 @@ function drawSheet(){
       el('p','O título e o último ajuste vão para o provedor. Pode ter custo.'+(isolated?' Use um agente isolado, sem acesso a arquivos sensíveis.':''),'note after'))])
   }
   fill(sheet.column,items)
+  if(proposal)update($('#proposalEnd').parentNode)
   sheet.column.hidden=!items.length
   sheet.pair.classList.toggle('one',!items.length)
   fill(sheet.log,historyLines(t,[missing||asked,failure]))

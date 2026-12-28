@@ -1266,16 +1266,82 @@ def decision(browser,url,width):
         rest.click()
         expect(approve).to_be_visible()
         assert end_in_view()
-    panel.get_by_role('button',name='1ª tentativa').click()
-    finish()
-    body.evaluate("node=>{node.scrollTop-=60}")
+
+    def grip():
+        body.evaluate("""node=>{
+          const words=[...node.querySelectorAll('.text')].at(-1).firstChild,middle=words.length>>1
+          getSelection().setBaseAndExtent(words,middle,words,middle+24)
+          const box=node.getBoundingClientRect()
+          node.scrollTop+=getSelection().getRangeAt(0).getBoundingClientRect().top-box.top-box.height/2
+        }""")
+        settle()
+        assert place()>0
+        return held()
+
+    def held():
+        return p.evaluate("""()=>{
+          const chosen=getSelection()
+          return [chosen.toString(),chosen.anchorOffset,chosen.rangeCount?chosen.getRangeAt(0).getBoundingClientRect().top:null]
+        }""")
+
+    def same(before):
+        settle()
+        after=held()
+        assert len(before[0])==24 and after[:2]==before[:2] and abs(after[2]-before[2])<=2,(before,after)
+
+    asked=panel.get_by_role('heading',name='Ajuste pedido por')
+    first=panel.get_by_role('button',name='1ª tentativa')
+    long=lambda name:''.join(f'{name} {n}\n' for n in range(50))
+    key=crew.deliver('Leitura sem salto',long('Primeira'))
+    member.act("revise",id=key,version=2,text="Falta a fonte")
+    crew.again(key,3,long('Segunda'))
+    version=5
+    expect(p.locator('.review article').filter(has_text='Leitura sem salto')).to_contain_text('Segunda')
+    show(key)
+    first.click()
+    expect(text).to_contain_text('Primeira 0')
+    before=grip()
+    member.act("revise",id=key,version=version,text="Falta o prazo. "*20)
+    expect(asked).to_have_count(1)
+    same(before)
+    crew.again(key,version+1,long('Terceira'))
+    version+=3
+    expect(bar).to_contain_text('Ver a 3ª proposta')
+    expect(panel.get_by_role('button',name='3ª tentativa')).to_have_count(1)
+    expect(asked).to_have_count(0)
+    same(before)
+    expect(text).to_contain_text('Primeira 0')
+    expect(first).to_have_attribute('aria-pressed','true')
+
+    first.focus()
+    member.act("revise",id=key,version=version,text="Falta o custo")
+    crew.again(key,version+1,long('Quarta'))
+    version+=3
+    expect(panel.get_by_role('button',name='4ª tentativa')).to_have_count(1)
+    expect(first).to_be_focused()
+
+    bar.get_by_role('button',name='Ver a 4ª proposta').click()
+    expect(text).to_contain_text('Quarta 0')
+    expect(text).not_to_have_class(re.compile(r"\bold\b"))
+    before=grip()
+    member.act("revise",id=key,version=version,text="Falta o risco. "*20)
+    expect(asked).to_have_count(1)
+    same(before)
+    expect(text).to_have_class(re.compile(r"\bold\b"))
+    assert asked.bounding_box()["y"]<text.bounding_box()["y"]
+    first.focus()
+    crew.again(key,version+1,long('Quinta'))
+    version+=3
+    expect(text).to_contain_text('Quinta 0')
+    expect(first).to_be_focused()
     settle()
-    member.act("revise",id=key,version=version,text="Mais um ajuste")
-    crew.again(key,version+1,'Quinta versão.')
-    expect(bar).to_contain_text('Ver a 5ª proposta')
+    assert place()==0
+
+    member.act("revise",id=key,version=version,text="Falta a conclusão")
+    expect(asked).to_be_in_viewport()
     settle()
-    expect(text).to_have_text('Primeira versão.')
-    assert place()>0
+    assert place()==0
+    p.click('#close')
 
     editor=lambda name,**data:call(url,crew.token,name,requestId=f"{name}-{len(data['title'])}",**data)["id"]
     admin.post("bots",action="add",handle="revisor",board=True,platform="MCP")
@@ -1331,6 +1397,21 @@ def decision(browser,url,width):
         expect(bar).to_contain_text('Aguardando decisão')
         expect(bar).to_have_class(re.compile(r"\bwait\b"))
         p.click('#close')
+    admin.act("revise",id=plan,version=5,text="Falta o responsável")
+    mock.plan='Terceiro plano.\n'*100
+    admin.act("start",id=plan,version=6,agent="GrokBot")
+    rows.filter(has_text='Terceiro plano.').get_by_role('button',name='Ler tudo').click()
+    expect(text).to_contain_text('Terceiro plano.')
+    expect(rest).to_be_visible()
+    expect(approve).to_have_count(0)
+    for _ in range(20):
+        rest.click()
+        settle()
+        if not rest.count():
+            break
+    expect(approve).to_be_visible()
+    assert end_in_view()
+    del mock.plan
     p.context.close()
     assert not errors,errors
     print('OK decisão',width)
@@ -2113,6 +2194,12 @@ def entrance(browser,url,width):
     p.click('#join')
     expect(title).to_have_text('Entrar')
     expect(p.locator('#username')).to_be_visible()
+    p.route('**/api/invite/preview',lambda route:route.fulfill(status=503,json=dict(error='O servidor está ocupado.')))
+    p.goto('about:blank')
+    p.goto(url+'/#invite='+'0'*64)
+    expect(title).to_have_text('Não foi possível abrir o convite')
+    expect(p.locator('#hint')).to_have_text('O servidor está ocupado.')
+    p.unroute('**/api/invite/preview')
     code=admin.post("invite",role="viewer")["code"]
     p.goto('about:blank')
     p.goto(url+'/#invite='+code)
