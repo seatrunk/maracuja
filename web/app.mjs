@@ -1458,8 +1458,9 @@ function quoteLine(m){
   if(!m.replyTo&&!asked)return
   const parent=state.messages.find(msg=>msg.id===m.replyTo)
   const [author,text]=asked?[asked.actor,asked.note]:parent?[plan(parent.author),spoken(parent)]:[]
-  const quote=button(author?'em resposta a '+author+': '+(text.startsWith(m.author+' ')?text.slice(m.author.length+1):text):'em resposta a uma mensagem anterior',
-    ()=>asked?openTask(t.id):showContext(m.id),'quote')
+  const mine=author===state.name&&(asked||!parent.bot)&&(m.bot||m.author!==author)
+  const quote=button(author?'em resposta a '+(mine?'você':author)+': '+(text.startsWith(m.author+' ')?text.slice(m.author.length+1):text):'em resposta a uma mensagem anterior',
+    ()=>asked?openTask(t.id):showContext(m.id),'quote'+(mine?' mine':''))
   quote.title=asked?'Abrir '+t.id:'Ver conversa'
   if(asked)quote.dataset.open=t.id
   return quote
