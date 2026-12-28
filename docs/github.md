@@ -13,9 +13,9 @@ A lista inclui os repositórios [acessíveis à conta e à instalação](https:/
 
 ## Gerenciar e remover acessos
 
-- Para remover apenas um vínculo, use **Configurar → Desconectar** no repositório do projeto.
+- Para remover apenas um vínculo, abra o repositório em **Integrações** e use **Desconectar repositório**.
 - Em **Gerenciar conta**, ajuste os repositórios liberados no GitHub ou renove a autorização com a mesma conta. Para trocar de usuário do GitHub, desconecte o anterior primeiro.
-- **Desconectar conta** remove a credencial local e todos os vínculos que dependem dela, incluindo permissões de bots e pedidos pendentes em todos os projetos. A confirmação informa a quantidade afetada. Os cartões e as conexões independentes são mantidos.
+- **Desconectar conta** remove a credencial local e todos os vínculos que dependem dela, incluindo permissões de bots e pedidos pendentes em todos os projetos. A confirmação informa a quantidade afetada. As tarefas e as conexões independentes são mantidas.
 - Para [revogar no GitHub](https://docs.github.com/en/apps/using-github-apps/reviewing-and-revoking-authorization-of-github-apps), abra **Gerenciar conta → Revogar autorização no GitHub** e confirme na conta que autorizou o aplicativo. Isso é independente da remoção local.
 
 ## Cadastro único pelo operador
@@ -34,7 +34,7 @@ Há um cadastro compartilhado por servidor e uma credencial cifrada por administ
 2. Se for uma organização, marque **O repositório pertence a uma organização**. Para uma conta pessoal, entre no GitHub como o dono da conta e deixe essa opção desmarcada. Comece com leitura de código, issues, pull requests e Actions. Se precisar executar alterações aprovadas, solicite também escrita ao cadastrar o aplicativo.
 3. Clique em **Continuar no GitHub**. Confira o nome e confirme a criação do [GitHub App privado](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest). A organização pode exigir um administrador. O navegador volta ao Maracujá. Essa etapa só acontece uma vez por proprietário nesta instalação.
 4. Abra **Instalar ou escolher repositórios** em outra aba e selecione apenas os repositórios que pretende conectar. Volte à aba original e clique em **Autorizar pelo GitHub**. O Maracujá valida a conexão listando os PRs abertos pelo [MCP oficial](https://github.com/github/github-mcp-server). A lista pode estar vazia. Para cada novo repositório do mesmo proprietário, confira se a instalação o inclui e autorize a conexão.
-5. Use as abas para consultar o repositório. As listas pedem até 15 entradas por vez. A leitura de arquivos exibe até 32 mil caracteres. Clique em **Vincular cartão** para importar uma issue ou um PR aberto. O título e o link ficarão visíveis à equipe do projeto. Cada vínculo importa uma vez.
+5. Clique no repositório para abrir a folha e use as abas para consultar o repositório. As listas pedem até 15 entradas por vez. A leitura de arquivos exibe até 32 mil caracteres. Clique em **Vincular tarefa** para importar uma issue ou um PR aberto. O título e o link ficarão visíveis à equipe do projeto. Cada vínculo importa uma vez.
 
 O cadastro do aplicativo valida o formato de `proprietário/repositório`. A verificação de acesso ocorre depois da autorização, inclusive para repositórios privados. Se aparecer **Repositório não encontrado ou sem acesso**, confira a grafia, o acesso da sua conta, os repositórios selecionados na instalação e a permissão de leitura de pull requests. O Maracujá só salva a conexão depois que a consulta funciona.
 
@@ -48,13 +48,13 @@ Para usar um [token granular](https://github.com/settings/personal-access-tokens
 
 Instalações com `GITHUB_CLIENT_ID` e `GITHUB_CLIENT_SECRET` definidos usam a [OAuth App](https://github.com/settings/developers) configurada pelo operador em vez do cadastro guiado. Esse caminho solicita o escopo amplo `repo`. O adaptador antigo de leitura configurado por `GITHUB_REPO` e `GITHUB_MCP_TOKEN` continua disponível ao administrador no projeto inicial.
 
-Para trocar uma credencial, desconecte o repositório e conecte outra vez. Desconectar remove vínculos, pedidos e permissões locais daquele repositório e mantém os cartões e o cadastro do aplicativo. Remova também o webhook e revogue o token ou a autorização no GitHub se quiser encerrar o acesso. Revogar uma autorização pode afetar outros repositórios do mesmo aplicativo.
+Para trocar uma credencial, desconecte o repositório e conecte outra vez. Desconectar remove vínculos, pedidos e permissões locais daquele repositório e mantém as tarefas e o cadastro do aplicativo. Remova também o webhook e revogue o token ou a autorização no GitHub se quiser encerrar o acesso. Revogar uma autorização pode afetar outros repositórios do mesmo aplicativo.
 
 A chave fica em `integrations.key`, na pasta de dados, com modo 0600 ao criar em Unix. Um backup da pasta contém os dados e a chave. Proteja-o como segredo e restaure os dois juntos. A perda da chave impede decifrar os segredos. As propostas de alteração podem conter código e ficam no banco do projeto. Não envie segredos em pedidos.
 
 ## Permissões e aprovação
 
-Somente o administrador usa a página Integrações. Cada bot começa sem acesso. Em **Integrações → Configurar**, selecione um bot do mesmo projeto. O proprietário de um bot pode operar sua credencial. Considere o acesso como compartilhado com essa pessoa e com a plataforma externa.
+Somente o administrador usa a página Integrações. Cada bot começa sem acesso. Abra o repositório em **Integrações** e, em **Acesso dos bots**, clique em **Mudar** ao lado de um bot do mesmo projeto. O proprietário de um bot pode operar sua credencial. Considere o acesso como compartilhado com essa pessoa e com a plataforma externa.
 
 - **Leitura** libera listas de PRs, issues, branches, commits, Actions e releases. Os títulos podem conter informação interna.
 - **Código** libera a leitura de arquivos.
@@ -67,7 +67,7 @@ A autorização humana inicia uma tentativa. Uma revogação posterior não desf
 
 ## Automação opcional
 
-Em **Configurar → Configurar webhook**, copie a URL e o segredo de uso único. No repositório, abra **Settings → Webhooks**, configure JSON, mantenha HTTPS com validação do certificado e selecione apenas Issues e Pull requests. O Maracujá aceita até 1 MiB por evento e valida a assinatura SHA-256 sobre o corpo recebido. Um evento de issue encerrada como concluída ou PR integrado envia um cartão já vinculado em A fazer ou Em andamento para revisão. A equipe decide a conclusão. Entregas repetidas não criam revisões duplicadas.
+Na folha do repositório, em **Quadro automático**, clique em **Configurar webhook** e copie a URL e o segredo de uso único. No repositório, abra **Settings → Webhooks**, configure JSON, mantenha HTTPS com validação do certificado e selecione apenas Issues e Pull requests. O Maracujá aceita até 1 MiB por evento e valida a assinatura SHA-256 sobre o corpo recebido. Um evento de issue encerrada como concluída ou PR integrado envia uma tarefa já vinculada em A fazer ou Em andamento para revisão. A equipe decide a conclusão. Entregas repetidas não criam revisões duplicadas.
 
 ## Validação
 

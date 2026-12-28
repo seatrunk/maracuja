@@ -14,23 +14,23 @@ export LLM_MODEL=qwen
 ./maracuja
 ```
 
-Se o provedor exige autenticação, defina também `LLM_KEY`. Nenhum modelo é incluído no executável. A interface mostra a opção **LLM** em tarefas a fazer. O servidor envia o título e a última solicitação de ajuste com uma instrução de planejamento. A resposta fica no histórico compartilhado do cartão, limitada a 12 mil caracteres.
+Se o provedor exige autenticação, defina também `LLM_KEY`. Nenhum modelo é incluído no executável. A interface mostra **LLM** em **Pedir só um plano**, nas tarefas a fazer. O servidor envia o título e a última solicitação de ajuste com uma instrução de planejamento. A resposta fica no histórico compartilhado da tarefa, limitada a 12 mil caracteres.
 
-## Assistentes de planejamento por cartão
+## Assistentes de planejamento por tarefa
 
-O adaptador anterior pode delegar um cartão a dois agentes pelo mesmo servidor MCP do [OpenBot](https://openbot.run/). O botão **OpenBot** usa o primeiro agente escolhido. **GrokBot** pode apontar para outro agente desse servidor ou consultar a API da xAI diretamente. A conexão vale para as tarefas do quadro. A resposta vai para revisão e fica visível à equipe. O chat geral não é sincronizado.
+O adaptador anterior pode delegar uma tarefa a dois agentes pelo mesmo servidor MCP do [OpenBot](https://openbot.run/). Em **Pedir só um plano**, **OpenBot** usa o primeiro agente escolhido. **Grok** pode apontar para outro agente desse servidor ou consultar a API da xAI diretamente. A conexão vale para as tarefas do quadro. A resposta vai para revisão e fica visível à equipe. O chat geral não é sincronizado.
 
 ### Preparar o OpenBot
 
 1. No servidor do OpenBot, crie ou escolha um agente dedicado ao Maracujá. Para a segunda rota, configure um agente com provedor **Grok**. Confirme o provedor na própria interface do OpenBot, pois a listagem MCP não informa o modelo. O [Grok no OpenBot](https://openbot.run/providers/grok) usa o Grok CLI. Para usar uma chave própria, disponibilize `XAI_API_KEY` no ambiente do servidor OpenBot e confira a conta ativa. Um login Grok já existente pode ter prioridade. Em modo MCP o Maracujá precisa apenas da chave MCP.
-2. Selecione **Workspace only**, desative **Computer Use** e remova pastas extras. Mantenha segredos fora do alcance desses agentes. O provedor pode ler arquivos, rodar comandos e fazer chamadas de rede mesmo com limites de escrita. Confira o título e o ajuste do cartão antes de enviá-los.
+2. Selecione **Workspace only**, desative **Computer Use** e remova pastas extras. Mantenha segredos fora do alcance desses agentes. O provedor pode ler arquivos, rodar comandos e fazer chamadas de rede mesmo com limites de escrita. Confira o título e o ajuste da tarefa antes de enviá-los.
 3. Abra **Server Settings → MCP access → New connection** como administrador. Dê à conexão o nome Maracuja, desmarque **Select all** e selecione só os agentes que pretende usar. Conceda **Tasks**. As permissões de chat, arquivos, administração e ferramentas nomeadas são desnecessárias.
 4. Para duas VPS, em **Where the app runs**, escolha **On another computer or in the cloud**. Deixe o redirecionamento OAuth vazio. Crie e copie a URL HTTPS completa e a chave exibida uma vez. A opção pública exige uma conta conectada ao servidor ou uma origem HTTPS própria. Na mesma VPS, se os processos compartilham a rede do host, pode usar a opção local e a URL de loopback informada pelo OpenBot.
 5. O endereço público gerenciado passa pelo OpenBot Signal, que pode ler pedidos, chaves e respostas em trânsito. Para evitar esse intermediário, use uma origem HTTPS própria conforme o [guia remoto](https://github.com/openbot-hub/openbot/blob/main/docs/openbot-mcp-remote.md). Não exponha a Team API. Para revogar a conexão, use **MCP access**.
 
 ### Configurar os assistentes opcionais
 
-Para conectar bots com memória própria, siga [Bots da equipe](bots.md). Para gerar planos independentes em cartões, use o comando abaixo na pasta da versão instalada.
+Para conectar bots com memória própria, siga [Bots da equipe](bots.md). Para gerar planos independentes em tarefas, use o comando abaixo na pasta da versão instalada.
 
 ```sh
 sudo python3 -I deploy/upgrade.py --planners
@@ -42,7 +42,7 @@ sudo python3 -I deploy/upgrade.py --planners
 
 O assistente verifica o pacote, a sessão e a descoberta dos agentes ou modelos antes de parar o serviço. Ele salva o executável, o ambiente e a pasta de dados em um diretório privado em `/etc/maracuja/backup-*`. Faz uma breve parada apenas do Maracujá, sem alterar Caddy ou DNS. Se o serviço não confirmar a conta existente, tenta restaurar o binário e ambiente anteriores. A versão 0.3.0 adiciona as tabelas dos bots. Proteja os backups, que contêm segredos, e remova cópias antigas depois de verificar o funcionamento. Em uma instalação nova use primeiro o [guia da VPS](vps.md) e crie o administrador.
 
-Recarregue a tela e abra **Agentes → Testar conexão**. Somente o administrador pode testar e iniciar tarefas externas. O teste consulta o catálogo e confirma a presença do agente ou modelo. Não mede saldo nem executa inferência. Para o teste completo, crie um cartão de exemplo sem informação privada, selecione o agente e inicie uma tentativa. Essa chamada pode ter custo.
+Recarregue a tela e abra **Agentes → Testar conexão**. Somente o administrador pode testar e iniciar tarefas externas. O teste consulta o catálogo e confirma a presença do agente ou modelo. Não mede saldo nem executa inferência. Para o teste completo, crie uma tarefa de exemplo sem informação privada e use **Pedir plano** no agente. Essa chamada pode ter custo.
 
 ### Configuração manual
 

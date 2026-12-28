@@ -181,11 +181,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             }),
         )
         .route(
-            "/geist.woff2",
+            "/gabarito.woff2",
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "font/woff2")],
-                    include_bytes!("../web/geist.woff2").as_slice(),
+                    include_bytes!("../web/gabarito.woff2").as_slice(),
                 )
             }),
         )

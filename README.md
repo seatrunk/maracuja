@@ -2,11 +2,11 @@
 
 Para manter uma VPS já instalada em dia, configure as [atualizações automáticas](docs/auto-update.md).
 
-Cada projeto tem canais de chat, um quadro de tarefas e uma fila de revisões para pessoas e agentes. Veja [Projetos e acessos](docs/projects.md) para convidar alguém, aprovar bots e revogar acessos. O executável Rust inclui a interface, a fonte e o SQLite. Não precisa de Node.js, npm, CDN ou um servidor de banco separado.
+Cada projeto tem canais de chat, um quadro de tarefas e uma faixa de revisão para pessoas e agentes. Veja [Projetos e acessos](docs/projects.md) para convidar alguém, aprovar bots e revogar acessos. O executável Rust inclui a interface, a fonte e o SQLite. Não precisa de Node.js, npm, CDN ou um servidor de banco separado.
 
 Para conectar bots existentes do OpenBot ou do Grok Bot, siga [Bots da equipe](docs/bots.md). Em **Agentes → Conectar bot**, vincule o agente e copie as instruções. No OpenBot, use [pareamento por webhook](docs/bots.md#parear-pelo-chat-do-agente) em **Agentes → Gerenciar → Respostas automáticas → Iniciar pareamento**. Em qualquer canal, digite `@` para mencionar um bot e use **Responder** para continuar a conversa.
 
-Para conectar repositórios e acompanhar pedidos de alteração, veja [GitHub por projeto](docs/github.md). A aprovação de escrita no GitHub fica separada da revisão de cartões.
+Para conectar repositórios e acompanhar pedidos de alteração, veja [GitHub por projeto](docs/github.md). A aprovação de escrita no GitHub fica separada da revisão de tarefas.
 
 O [envio de convites por e-mail](docs/email.md) é opcional e configurado uma vez na VPS.
 
@@ -20,7 +20,7 @@ cd maracuja
 cargo run --locked --release
 ```
 
-Abra [127.0.0.1:8713](http://127.0.0.1:8713) e crie a primeira conta. Faça isso antes de permitir acesso de outras pessoas. A primeira conta é administradora. Use **Convidar pessoa** e compartilhe o código em privado. Ele expira em 30 minutos e funciona uma vez. A outra pessoa escolhe **Tenho um convite**. Para testar as duas contas na mesma máquina, use perfis de navegador diferentes.
+Abra [127.0.0.1:8713](http://127.0.0.1:8713) e crie a primeira conta. Faça isso antes de permitir acesso de outras pessoas. A primeira conta é administradora. Em **Acessos**, use **Convidar** e compartilhe o código em privado. Ele expira em 30 minutos e funciona uma vez. A outra pessoa escolhe **Tenho um convite**. Para testar as duas contas na mesma máquina, use perfis de navegador diferentes.
 
 O servidor só escuta em 127.0.0.1. Para acessar sua máquina por SSH, use no computador do navegador:
 
@@ -33,30 +33,30 @@ Cada instalação atende um workspace. O administrador define quem vê cada proj
 ## Primeiro fluxo
 
 1. Entre em **#engenharia**, envie uma mensagem e clique em **Criar tarefa**.
-2. Para trabalhar manualmente, escolha **Assumir tarefa** e depois **Concluir tarefa**. Quem administra o espaço pode delegar a um bot com acesso ao quadro ou selecionar um planejador configurado.
-3. Peça ajustes, reabra o cartão e execute novamente. **Aprovar** encerra o cartão e registra a decisão sobre o plano. Não executa código nem faz merge de PR.
-4. Consulte **Revisões**, filtre por categoria ou use a tecla `/` no quadro para buscar. Digite `/` no canal para abrir o menu de comandos.
+2. Para trabalhar manualmente, abra a tarefa, escolha **Pegar** e depois **Concluir**. **Devolver** coloca a tarefa de volta em A fazer. Quem administra o espaço pode usar **Passar** para entregar a um bot com acesso ao quadro ou **Pedir plano** a um planejador configurado.
+3. A proposta aparece em **Em revisão**, a faixa amarela. Use **Pedir ajuste** para devolver com um comentário. **Aprovar e concluir** encerra a tarefa e registra a decisão. Não executa código nem faz merge de PR.
+4. Use **Buscar** ou a tecla `/` no quadro para encontrar tarefas por texto. Digite `/` no canal para abrir o menu de comandos.
 
-Em **Agentes**, “Configurado” indica apenas que o servidor recebeu as variáveis exigidas. Uma chamada real ainda depende do provedor, credenciais, acesso e saldo. Consulte [Integrações](docs/integrations.md).
+Em **Agentes**, “configurado” ou “via” indica apenas que o servidor recebeu as variáveis exigidas. Uma chamada real ainda depende do provedor, credenciais, acesso e saldo. Consulte [Integrações](docs/integrations.md).
 
 ## Comandos do canal
 
-Digite um comando em qualquer canal ou clique em **/** ao lado do botão de menções. Use as setas e Enter para escolher. As consultas são privadas e refletem o momento da execução. A equipe não recebe mensagens nem avisos. Para publicar texto começando com uma barra, use duas barras, como em `//ajuda`.
+Digite um comando em qualquer canal ou clique em **/** ao lado de **@**. Use as setas e Enter para escolher. As consultas são privadas e refletem o momento da execução. A equipe não recebe mensagens nem avisos. Para publicar texto começando com uma barra, use duas barras, como em `//ajuda`.
 
 | Comando | Resultado |
 | --- | --- |
 | `/resumo` | Contagem por coluna e percentual concluído. Execuções em curso entram em Em andamento. |
-| `/pendencias` | Cartões em aberto, dos mais recentes aos mais antigos. Selecione um para ver os detalhes. Também aceita `/pendências`. |
+| `/pendencias` | Tarefas em aberto, das mais recentes às mais antigas. Selecione uma para ver os detalhes. Também aceita `/pendências`. |
 | `/agentes` | Bots com chave ativa que já usaram o MCP. Selecione um para mencioná-lo. Um contato anterior não comprova presença online. |
 | `/ajuda` | Menu dos comandos disponíveis. |
 
-A seção **Equipe** mostra contas humanas e bots do projeto atual. Provedores de planejamento ficam em **Agentes**. As mensagens e entregas históricas do Atlas mantêm a autoria original. O atalho antigo `@atlas resumo` abre o resumo privado. Tentativas locais interrompidas voltam para a fila, sem acionamento de serviços externos.
+A navegação lista as contas humanas e bots do projeto atual. Provedores de planejamento ficam em **Agentes**. As mensagens e entregas históricas do Atlas mantêm a autoria original. O atalho antigo `@atlas resumo` abre o resumo privado. Tentativas locais interrompidas voltam para a fila, sem acionamento de serviços externos.
 
 ## Dados e atualização
 
-A pasta de dados padrão é `./data`, relativa ao diretório de execução. Defina `MARACUJA_DATA` para usar outra pasta. Para começar sem os cartões de exemplo, defina `MARACUJA_EMPTY=1` antes do primeiro uso. A opção não limpa um banco existente. Use `PORT` para escolher outra porta.
+A pasta de dados padrão é `./data`, relativa ao diretório de execução. Defina `MARACUJA_DATA` para usar outra pasta. Para começar sem as tarefas de exemplo, defina `MARACUJA_EMPTY=1` antes do primeiro uso. A opção não limpa um banco existente. Use `PORT` para escolher outra porta.
 
-Para migrar da versão 0.1, pare o servidor anterior, faça uma cópia de toda a pasta de dados e inicie a versão Rust apontando para a pasta original. A migração mantém cartões e mensagens. Os autores antigos aparecem como “Local” ou “Atlas”. Não abra o mesmo arquivo simultaneamente nas duas versões. Para voltar, restaure a cópia com o servidor parado.
+Para migrar da versão 0.1, pare o servidor anterior, faça uma cópia de toda a pasta de dados e inicie a versão Rust apontando para a pasta original. A migração mantém tarefas e mensagens. Os autores antigos aparecem como “Local” ou “Atlas”. Não abra o mesmo arquivo simultaneamente nas duas versões. Para voltar, restaure a cópia com o servidor parado.
 
 ## Testar
 
@@ -70,4 +70,4 @@ python3 tests/api.py
 
 Os testes de API usam Python 3, credenciais fictícias e servidores locais efêmeros. Para validar a interface, instale Playwright em um ambiente virtual, rode `python -m playwright install chromium` e execute `python tests/browser.py`. A variável opcional `CHROME` aceita um caminho absoluto para o executável do Chromium.
 
-Consulte o [plano técnico](docs/plan.md). A interface usa Geist e ícones Lucide. Licenças em [licenses](licenses).
+Consulte o [plano técnico](docs/plan.md). A interface usa a fonte Gabarito e não tem ícones. Licenças em [licenses](licenses).
