@@ -694,7 +694,7 @@ const plan=id=>id==='GrokBot'?'Grok':id
 const holder=t=>plan(t.agent||t.owner||'Local')
 const variety=name=>Math.max(0,[...state.people,...state.bots.map(b=>'@'+b.handle)].indexOf(name))%6
 const holderStamp=t=>[holder(t),variety(holder(t)),t.status]
-const assigned=t=>t.status!=='queued'&&holder(t)!=='Local'
+const assigned=t=>t.status!=='queued'&&!!(t.agent||t.owner)
 function mark(name,spinning=false){
   const drawing=fruit(spinning)
   drawing.classList.add('v'+variety(name))
@@ -739,8 +739,8 @@ function details(...parts){
   line.append(...parts.filter(Boolean).map(part=>part instanceof Node?part:el('span',part)))
   return line
 }
-function seeds(n,label,node=el('span')){
-  const width=n*9-2
+function seeds(n,label){
+  const node=el('span'),width=n*9-2
   const drawing=svg('svg',{class:'seeds',width,height:11,viewBox:'0 0 '+width+' 11','aria-hidden':'true'},node)
   for(let x=3.5;x<width;x+=9)svg('ellipse',{cx:x,cy:5.5,rx:3.1,ry:5,transform:'rotate(12 '+x+' 5.5)'},drawing)
   node.append(label)
@@ -1129,7 +1129,8 @@ function drawSheet(){
       tries.role='group'
       tries.ariaLabel='Tentativas'
       for(let n=1;n<=total;n++){
-        const pick=seeds(n,n+'ª',button('',()=>viewProposal(n),''))
+        const pick=button('',()=>viewProposal(n),'')
+        pick.append(seeds(n,n+'ª'))
         pick.ariaLabel=n+'ª tentativa'
         pick.ariaPressed=n===number
         tries.append(pick)
@@ -1218,7 +1219,7 @@ function drawBar(t,status,total,latest){
   }else if(status==='queued'){
     text=['Na fila ',age()]
     buttons=[add('complete','Concluir',()=>act('complete')),add('take','Pegar',()=>act('take'),'main')]
-  }else if(t.status==='running')text=[holder(t)+' está escrevendo o plano ',age()]
+  }else if(t.status==='running')text=['Em andamento ',age()]
   else if(status==='working'){
     text=['Com '+holder(t)+' ',age()]
     buttons=[add('return','Devolver',()=>act('return')),add('complete','Concluir',()=>act('complete'),'main')]

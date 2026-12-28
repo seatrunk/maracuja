@@ -3,7 +3,7 @@
  --chao:#14130f;--r1:#1d1c17;--r2:#282720;--r3:#37352b;--linha:#ffffff14;
  --texto:#f5f3ec;--meio:#b7b4a7;
  --maracuja:#ffd12e;--semente:#17150e;--casca:#574a14;
- --papel:#fffef9;--sombra:#ece9dd;--grafite:#5f5b4c;
+ --papel:#fffef9;--sombra:#ece9dd;
  --erro:#ff9d85;
  --cartao:#34322a;--cartao2:#3f3d33;--faixa:288px;--fala:#2c2b23;--traco:#fffef9;--polpa:#ffd12e;--caroco:#17150e;
  font:400 16px/22px Gabarito,system-ui,sans-serif;color:var(--texto);background:var(--chao)}
@@ -52,7 +52,8 @@ aside button:hover,aside [aria-current]{color:var(--texto)}
 aside [aria-current]{font-weight:600}
 aside button.act{width:auto;text-decoration-color:var(--meio)}
 aside :is(button,.teamLine)>.fruit{width:18px;height:18px;margin-left:7px;vertical-align:-4px}
-aside .teamLine>.fruit{margin:0 7px 0 0}
+aside .teamLine{padding-left:25px}
+aside .teamLine>.fruit{float:left;margin:2px 7px 0 -25px}
 aside small{display:inline-block;max-width:100%;margin-right:4px}
 aside b{color:var(--maracuja);font-weight:600;margin-left:8px}
 .find{display:flex;align-items:center;gap:8px}
@@ -219,8 +220,10 @@ dialog .head .act{color:var(--texto);flex:none}
 .asked{margin-bottom:10px;color:var(--meio);overflow-wrap:anywhere}
 .asked b{font-weight:600}
 .tries{display:flex;flex-wrap:wrap;gap:4px 16px;font-weight:400}
-.tries button{color:var(--meio);padding-bottom:1px}
-:is(.tries,.tabline) [aria-pressed=true]{color:var(--texto);font-weight:600;box-shadow:0 1.5px var(--texto)}
+.tries button{color:var(--meio)}
+.tries button span{display:block;padding-bottom:1px}
+:is(.tries,.tabline) [aria-pressed=true]{color:var(--texto);font-weight:600}
+:is(.tries [aria-pressed=true] span,.tabline [aria-pressed=true]){box-shadow:0 1.5px var(--texto)}
 .history li{font-size:14px;line-height:20px;color:var(--meio);margin-top:10px;overflow-wrap:anywhere}
 .history li:first-child{margin-top:0}
 .history q{display:block;quotes:none;font-size:16px;line-height:22px;color:var(--texto);margin-top:16px}
@@ -388,7 +391,7 @@ pre{font:14px/22px ui-monospace,monospace;color:var(--meio);white-space:pre-wrap
  .body{padding:0 20px 28px}
  #detail-title{margin:4px 0 22px}#detail-title:not(.long){font-size:26px;line-height:31px}
  .pair{grid-template-columns:minmax(0,1fr);gap:30px}
- .tries{gap:4px 18px}.tries button{padding:3px 0}
+ .tries{gap:8px;margin-block:-8px}.tries button{display:grid;place-content:center;min-width:44px;min-height:44px}.tries button span{padding:3px 0}
  #problem{padding:12px 20px}
  .decide{flex-wrap:wrap;padding:14px 20px;min-height:0}
  .decide p{flex-basis:100%;order:-2}
@@ -409,7 +412,7 @@ pre{font:14px/22px ui-monospace,monospace;color:var(--meio);white-space:pre-wrap
  #shell[data-menu] main,#shell[data-menu] aside>.projectPicker,#shell[data-menu] .find{display:none}
  #shell[data-menu]{--topo:var(--chao)!important}#shell[data-menu] .top{--traco:#fffef9;--polpa:var(--maracuja);color:var(--texto)!important}
  #shell[data-menu] .tabs{display:none}
- aside :is(button,.teamLine){padding:11px 0}
+ aside :is(button,.teamLine){padding-block:11px}
  aside [data-view=board]{display:none}
  #channels,#team{margin-top:20px}
  #connection{grid-row:4}
