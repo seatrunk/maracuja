@@ -1,4 +1,4 @@
-# Maracujá 1.9.0
+# Maracujá 1.9.1
 
 Para manter uma VPS já instalada em dia, configure as [atualizações automáticas](docs/auto-update.md).
 
