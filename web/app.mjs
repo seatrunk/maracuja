@@ -871,6 +871,7 @@ function renderBoard(){
   updateAges()
 }
 function selectTab(next){
+  if(next!==tab)reviewChanged=performance.now()
   tab=next
   shell.dataset.tab=$('#board').dataset.tab=tab
   for(const b of all('[role=tab]')){
@@ -949,7 +950,7 @@ function markCurrent(){
     else node.removeAttribute('aria-current')
   }
 }
-function openTask(id){
+function openTask(id,number=0){
   const task=state.tasks.find(t=>t.id===id)
   if(!task)return
   const opener=document.activeElement
@@ -958,7 +959,7 @@ function openTask(id){
   const saved=sheet?.saved||{opener,row:opener.closest('#messages article')?.id,end:list.scrollHeight-list.scrollTop-list.clientHeight<60,places:[...all('.column'),list].map(node=>[node,node.scrollTop])}
   const starting=!sheet
   formKey={}
-  sheet={id,task,opener,saved,viewing:0,bar:'',changed:0,switched:-600,acting:false,approved:false,
+  sheet={id,task,opener,saved,viewing:number===proposalsOf(task).length?0:number,bar:'',changed:0,switched:-600,acting:false,approved:false,
     pair:el('div','','pair'),column:el('div','','sections'),log:el('ol','','history')}
   const past=el('section')
   past.append(el('h3','Histórico'),sheet.log)
@@ -1012,6 +1013,7 @@ function updateSheet(){
     if(!$('#problem').textContent)$('#problem').textContent='A tarefa mudou em outra janela. Abra de novo antes de decidir.'
     return
   }
+  if(!sheet.viewing&&proposalsOf(task).length>proposalsOf(old).length)$('.body').scrollTop=0
   sheet.task=task
   drawSheet()
 }
@@ -1206,7 +1208,9 @@ function endDistance(){
 function checkEnd(){
   if(!sheet||document.fonts.status!=='loaded'||!$('.body').clientHeight)return
   const t=sheet.task,total=proposalsOf(t).length,key=proposalKey(t)
-  if(t.status!=='review'||sheet.viewing||readProposals.has(key)||endDistance()>8)return
+  if(t.status!=='review'||sheet.viewing||readProposals.has(key))return
+  const distance=endDistance()
+  if(distance>8||distance<=-$('.body').offsetHeight)return
   readProposals.add(key)
   drawBar(t,'review',total,true)
 }
@@ -1219,7 +1223,7 @@ $('.body').onscroll=checkEnd
 new ResizeObserver(checkEnd).observe($('.body'))
 document.fonts.addEventListener('loadingdone',checkEnd)
 function create(data){
-  command({action:'create',...data},openTask)
+  command({action:'create',...data},id=>openTask(id))
 }
 const input=$('#send textarea')
 const picker=$('#suggestions')
@@ -1387,19 +1391,19 @@ function chatText(text){
 function tieLine(m){
   const line=el('div','','tie')
   const t=taskOf(m),delivery=deliveryOf(m)
-  const link=label=>{
-    const open=button(label,()=>openTask(t.id))
+  const link=(label,number)=>{
+    const open=button(label,()=>openTask(t.id,number))
     open.dataset.open=t.id
     return open
   }
   if(t){
     const part=el('span')
-    const proposals=proposalsOf(t)
-    if(delivery)part.append(m.author==='GitHub'?'Aviso para ':proposals.indexOf(delivery)+1+'ª proposta para ',link(t.id))
+    const proposals=proposalsOf(t),number=proposals.indexOf(delivery)+1
+    if(delivery)part.append(m.author==='GitHub'?'Aviso para ':number+'ª proposta para ',link(t.id))
     else part.append(t.source===m.id?'Virou ':'',link(t.id),', '+statuses[statusOf(t)].toLowerCase())
     if(delivery&&t.status==='review'&&delivery===proposals.at(-1))part.append(', ',el('span','aguardando decisão','now'))
     line.append(part)
-    if([...spoken(m)].length>800)line.append(link('Ler tudo'))
+    if([...spoken(m)].length>800)line.append(link('Ler tudo',number))
   }
   for(const [handle,status] of Object.entries(m.receipts||{})){
     const fetched=status==='pending'&&m.fetched?.[handle]
