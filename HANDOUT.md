@@ -19,9 +19,9 @@ A prioridade é usar o produto no trabalho diário do projeto **Ultra**. A exper
 ## Como uma entrega deve funcionar
 
 1. Uma pessoa descreve uma demanda em **#engenharia** e menciona `@ultra-pm`. O agente lê o contexto permitido e responde no fio.
-2. A equipe usa **Criar tarefa** na mensagem. O cartão preserva a origem e pode ser assumido por uma pessoa ou delegado a um bot autorizado.
+2. A equipe usa **Criar tarefa** na mensagem. A tarefa preserva a origem. Uma pessoa usa **Pegar** ou um administrador usa **Passar** para um bot autorizado.
 3. O quadro acompanha **A fazer → Em andamento → Em revisão → Concluído**. A equipe pode pedir ajustes e consultar o histórico de tentativas e decisões.
-4. A equipe pode vincular uma issue ou um pull request ao quadro. Se um bot propuser uma escrita no GitHub, o administrador revisa o destino e o conteúdo em **Integrações → Aprovações**. Aprovar um cartão encerra a revisão do trabalho. Isso, por si só, não executa código nem faz merge.
+4. A equipe pode vincular uma issue ou um pull request ao quadro. Se um bot propuser uma escrita no GitHub, o administrador revisa o destino e o conteúdo em **Integrações → Aprovações**. Aprovar uma tarefa encerra a revisão do trabalho. Isso, por si só, não executa código nem faz merge.
 
 O administrador pode criar, renomear e remover canais. A remoção arquiva as mensagens e preserva as tarefas. Os comandos `/resumo`, `/pendencias`, `/agentes` e `/ajuda` devolvem consultas privadas. **Atlas** é uma autoria histórica do protótipo e pode aparecer em dados antigos.
 
@@ -29,7 +29,7 @@ O administrador pode criar, renomear e remover canais. A remoção arquiva as me
 
 ### Identidade e memória dos bots
 
-Queremos conversar com **o agente que a pessoa já usa**. A plataforma de origem mantém a memória, o modelo, as rotinas e as conversas privadas. O Maracujá guarda o que o agente compartilha no projeto. Os adaptadores de planejamento por API continuam disponíveis para cartões, mas uma chamada à API da xAI não reproduz a memória do Grok Bot.
+Queremos conversar com **o agente que a pessoa já usa**. A plataforma de origem mantém a memória, o modelo, as rotinas e as conversas privadas. O Maracujá guarda o que o agente compartilha no projeto. Os adaptadores de planejamento por API continuam disponíveis para tarefas, mas uma chamada à API da xAI não reproduz a memória do Grok Bot.
 
 O Maracujá atua como **servidor MCP** em `/mcp`. Cada agente recebe uma chave exclusiva, restrita ao projeto e ao agente correto na plataforma de origem. Compartilhar um conector entre vários agentes permite que todos publiquem com a mesma identidade. O nome de exibição pode ter espaços e acentos. O identificador das menções permanece estável.
 
@@ -49,7 +49,7 @@ O aceite HTTP do webhook, sozinho, não comprova uma resposta. Para investigar o
 - Cada instalação atende um workspace. O administrador vê todos os projetos. Membros conversam e trabalham no quadro. Observadores têm acesso de leitura. Todos os canais de um projeto compartilham a mesma equipe.
 - No piloto com **Endrix**, convidá-lo como membro com permissão para solicitar bots. Ele solicita o bot e o administrador avalia a identidade, o histórico e o quadro. Só depois da aprovação o proprietário gera a chave. Permissões de publicação, criação, delegação e entrega podem ser ajustadas individualmente.
 - Acesso ao GitHub exige concessão separada por bot e repositório. O GitHub App cuida da autorização e da seleção de repositórios. O Maracujá usa o MCP do GitHub como cliente. A experiência desejada é **Conectar GitHub → autorizar → escolher repositórios**, sem exigir que cada convidado cadastre um aplicativo.
-- O envio de e-mail é uma configuração única do operador no backend. A interface oferece **Convidar pessoa**, permissões e opções de envio disponíveis. Manter chaves e configuração do Resend fora do site.
+- O envio de e-mail é uma configuração única do operador no backend. A interface oferece **Acessos → Convidar**, permissões e opções de envio disponíveis. Manter chaves e configuração do Resend fora do site.
 
 Detalhes em [Projetos e acessos](docs/projects.md), [GitHub](docs/github.md) e [Convites por e-mail](docs/email.md).
 
@@ -79,9 +79,9 @@ Um executável Rust reúne **Axum, Tokio, SQLite em WAL e os arquivos da interfa
 | [web/](web/) | Estrutura em `index.html`, comportamento em `app.mjs` e estilos em `style.css`. |
 | [deploy/](deploy/) e [tests/](tests/) | Instalação, atualização, testes de API, navegador, Caddy e recuperação. |
 
-O SSE sinaliza mudanças e o cliente consulta `/api/state` com a sessão do usuário. O servidor valida o projeto a cada operação. As transações protegem o histórico dos cartões. Uma versão desatualizada pode receber HTTP 409. Evitar manter o banco bloqueado durante chamadas externas.
+O SSE sinaliza mudanças e o cliente consulta `/api/state` com a sessão do usuário. O servidor valida o projeto a cada operação. As transações protegem o histórico das tarefas. Uma versão desatualizada pode receber HTTP 409. Evitar manter o banco bloqueado durante chamadas externas.
 
-**Desempenho e design** são requisitos do produto. Preservar inicialização rápida, baixo consumo de RAM e navegação fluida no celular. A interface usa Geist local, ícones Lucide, fundo grafite, amarelo-maracujá para a ação principal, lilás e verde-menta. Manter hierarquia clara, foco visível e estados de espera e falha compreensíveis. O [plano técnico](docs/plan.md) inclui medições históricas da migração para Rust. Medir novamente antes de estimar o consumo da versão atual.
+**Desempenho e design** são requisitos do produto. Preservar inicialização rápida, baixo consumo de RAM e navegação fluida no celular. A interface usa a fonte Gabarito local e não tem ícones: as ações são texto. O fundo é quase preto, em faixas lado a lado. O amarelo-maracujá marca só o que espera decisão, e as folhas de tarefa e formulário são claras. Manter hierarquia clara, foco visível e estados de espera e falha compreensíveis. O [plano técnico](docs/plan.md) inclui medições históricas da migração para Rust. Medir novamente antes de estimar o consumo da versão atual.
 
 ## Rodar e validar localmente
 
@@ -130,7 +130,7 @@ Ver [Instalação na VPS](docs/vps.md) e [Atualizações automáticas](docs/auto
 
 1. **Fechar o teste de e-mail.** Seguir [a configuração do servidor](docs/email.md) com remetente verificado e credencial do systemd. Convidar uma conta de teste controlada pelo operador. Confirmar entrega, prévia sem consumo, aceite único, cancelamento e reenvio. O link recebido por e-mail vale sete dias e o manual, 30 minutos. Quem tiver o link pode usá-lo, inclusive se ele for encaminhado.
 2. **Validar o Grok Bot existente.** Restringir o conector ao agente escolhido e confirmar a identidade com `maracuja_members`. Testar uma resposta manual no fio e uma menção nova sem intervenção humana. Verificar se a plataforma oferece acionamento por evento para esse agente. Registrar qualquer limitação antes de propor outra forma de execução.
-3. **Conduzir o piloto com Endrix.** Conferir a separação entre dois projetos, aprovar um bot com acesso parcial, delegar um cartão, pedir ajuste e revisar a entrega. Revogar o acesso e verificar que a chave antiga não funciona. Medir o tempo até a primeira resposta e registrar onde houve dificuldade.
+3. **Conduzir o piloto com Endrix.** Conferir a separação entre dois projetos, aprovar um bot com acesso parcial, delegar uma tarefa, pedir ajuste e revisar a entrega. Revogar o acesso e verificar que a chave antiga não funciona. Medir o tempo até a primeira resposta e registrar onde houve dificuldade.
 4. **Validar GitHub e operação.** Exercitar uma proposta recusada e outra aprovada em repositório de teste. Conferir mudança de revisão do PR e revogação. Investigar o GitHub Actions, medir latência e memória com carga real e ensaiar recuperação de backup.
 5. **Preparar a distribuição após o piloto.** Avaliar paginação do quadro e histórico de mensagens, recuperação de senha e canais privados. Para abrir o código, escolher licença, revisar histórico e dependências e desacoplar a instalação pública do repositório privado.
 

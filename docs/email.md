@@ -24,7 +24,7 @@ systemctl is-active maracuja.service
 '
 ```
 
-Recarregue a página como administrador. Em **Convidar pessoa**, teste com um endereço seu. O aviso de envio indica aceite pelo serviço. Confira a caixa de entrada para validar a entrega. A chave fica fora do banco e do arquivo server.env. O systemd fornece ao processo o arquivo de credencial `resend.key` no diretório `CREDENTIALS_DIRECTORY`.
+Recarregue a página como administrador. Em **Acessos → Convidar**, teste com um endereço seu. O aviso de envio indica aceite pelo serviço. Confira a caixa de entrada para validar a entrega. A chave fica fora do banco e do arquivo server.env. O systemd fornece ao processo o arquivo de credencial `resend.key` no diretório `CREDENTIALS_DIRECTORY`.
 
 Para trocar a chave, execute o mesmo bloco e revogue a chave antiga após confirmar a nova. Ao migrar a VPS, gere outra credencial na máquina de destino. Para desativar o envio, remova apenas o arquivo `/etc/systemd/system/maracuja.service.d/mail.conf`, execute `sudo systemctl daemon-reload` e `sudo systemctl restart maracuja.service`. Revogue também a chave no provedor.
 
