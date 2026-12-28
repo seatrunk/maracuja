@@ -224,7 +224,9 @@ fn snapshot(db: &Connection, cache: &Cache, pid: i64, channel: i64) -> Result<Ar
     }
     // SQLite verifies and combines the JSON stored by the transaction.
     let tasks:String=db.query_row(
-        "SELECT json_group_array(json(payload)) FROM (SELECT payload FROM tasks WHERE pid=? ORDER BY rowid DESC)",
+        "SELECT json_group_array(json(payload)) FROM (
+            SELECT json_set(t.payload,'$.created',m.created,'$.channel',m.channel_id,'$.by',m.author) AS payload
+            FROM tasks t LEFT JOIN messages m ON m.id=t.source WHERE t.pid=? ORDER BY t.rowid DESC)",
         [pid],|row|row.get(0)
     )?;
     let messages =

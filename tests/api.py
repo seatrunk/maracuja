@@ -94,7 +94,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 state="running" if self.server.awaiting else self.server.outcome
                 self.server.awaiting=False
                 result=dict(structuredContent=dict(state=state,receipt=args["receipt"] if state!="mismatch" else "other",
-                                answer="plano de "+args["receipt"][8:] if state!="running" else None))
+                                answer=getattr(self.server,"plan","plano de "+args["receipt"][8:]) if state!="running" else None))
             else:
                 return self.reply({},400)
             return self.reply(dict(id=data["id"],jsonrpc="2.0",result=result),event=name=="start_task")
@@ -608,6 +608,34 @@ class Workspace(unittest.TestCase):
         self.command("delegate",id=key,version=0,agent="@editor")
         self.assertEqual(self.req()["tasks"][0]["agent"],"@editor")
         self.command("return",id=key,version=1)
+
+    def test_task_origin(self):
+        token=self.register("editor")
+        default=self.req()["channelId"]
+        channel=self.req("channels",dict(action="create",name="clientes"))["id"]
+        before=int(time.time()*1000)
+        board=self.command("create",text="Pelo quadro")["id"]
+        self.command("message",channelId=channel,text="Pela conversa")
+        message,=self.req(f"state?channel={channel}")["messages"]
+        chat=self.command("create",source=message["id"])["id"]
+        bot=self.tool(token,"create",title="Pelo bot",requestId="origin")["id"]
+        tasks=self.req()["tasks"]
+        self.assertEqual([t["id"] for t in tasks],[bot,chat,board])
+        self.assertEqual([(t["channel"],t["by"]) for t in tasks],
+                         [(default,"@editor"),(channel,message["author"]),(default,self.req()["name"])])
+        self.assertEqual(tasks[1]["created"],message["created"])
+        for t in tasks:
+            self.assertTrue(before<=t["created"]<=int(time.time()*1000))
+        self.command("take",id=chat,version=0)
+        self.assertEqual(self.req()["tasks"][1]["created"],message["created"])
+        with closing(sqlite3.connect(self.db)) as db, db:
+            stored=db.execute("SELECT payload FROM tasks WHERE id=?",(chat,)).fetchone()[0]
+            self.assertFalse({"created","channel","by"}&set(json.loads(stored)))
+            db.execute("PRAGMA foreign_keys=OFF")
+            db.execute("UPDATE tasks SET source=9999 WHERE id=?",(board,))
+            db.execute("UPDATE projects SET revision=revision+1")
+        orphan=self.req()["tasks"][2]
+        self.assertEqual((orphan["id"],orphan["created"],orphan["channel"],orphan["by"]),(board,None,None,None))
 
     def test_channel_lifecycle_and_bot_delivery(self):
         token=self.register("ultra-pm")
