@@ -1971,13 +1971,13 @@ function gitLink(href,label,cls='act'){
   return link
 }
 async function gitAction(b,data,finish,done){
-  const form=currentForm()
+  const form=currentForm(),inside=dialog.open
   b.disabled=true
   clearProblem()
   try{
     const res=await api('repos',data)
     await refresh()
-    const free=form.free()
+    const free=form.free()&&(dialog.open||!inside||data.action==='hook')
     if(!finish)form.close()
     else if(free)finish(res)
     if(done&&!(finish&&free))showToast(done)
@@ -2216,7 +2216,7 @@ let openView
 function repoView(repo){
   const root=el('div','','pair'),left=el('div','','sections'),side=el('div','','sections side')
   const access=el('section'),automation=el('section'),desk=el('div'),forms=new Map()
-  const formKeyOf=(kind,row)=>[kind,row?.number,row?.sha].join()
+  const formKeyOf=(kind,row)=>[kind,row?.number,kind==='merge'&&row.sha].join()
   const write=(kind,row,place)=>{
     const key=formKeyOf(kind,row)
     if(!forms.has(key)){
@@ -2298,7 +2298,10 @@ function repoView(repo){
       })
       fill(access,[title('Acesso dos bots'),...state.bots.map(bot=>{
         const text=grantText(grantOf(repo,bot))
-        const change=button('Mudar',()=>gitPermission(repo,bot,()=>openRepo(view)))
+        const change=button('Mudar',()=>{
+          gitPermission(repo,bot,()=>openRepo(view))
+          holding=view.typed
+        })
         change.ariaLabel='Mudar acesso de @'+bot.handle
         return line('grant-'+bot.handle,[text,bot.owner],'@'+bot.handle,[[text]],change)
       }),!state.bots.length&&none('Conecte um bot ao projeto para liberar ferramentas do GitHub.')].filter(Boolean))
