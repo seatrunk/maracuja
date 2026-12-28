@@ -41,7 +41,7 @@ aside :is(button,.teamLine){display:block;width:100%;padding:5px 0;color:var(--m
 aside button:hover,aside [aria-current]{color:var(--texto)}
 aside [aria-current]{font-weight:600}
 aside button.act{width:auto;text-decoration-color:var(--meio)}
-aside small{font-size:14px;margin-right:4px;white-space:nowrap}
+aside small{display:inline-block;max-width:100%;font-size:14px;margin-right:4px;overflow-wrap:anywhere}
 aside b{color:var(--maracuja);font-weight:600;margin-left:8px}
 .find{display:flex;align-items:center;gap:8px}
 #search{width:100%;min-width:0;padding:5px 0;outline:0}
@@ -67,6 +67,7 @@ main{min-width:0;min-height:0;display:flex;grid-column:2;grid-row:1/-1}
 .working,:is(#squads,#invites){background:var(--r2)}
 .working{flex-grow:1.04}
 #agents{flex-grow:1.5}#people{flex-grow:1.3}
+#project{overflow-wrap:anywhere}
 .column>.sub{position:static}
 .log{padding-bottom:12px;overflow-wrap:anywhere}
 .done{background:var(--chao);flex:0 0 212px}
@@ -204,8 +205,8 @@ dialog .main:hover{background:#000}
 .decide textarea{flex:1;border-radius:0;min-width:0;height:48px;padding:2px 0;resize:none;border-bottom:1.5px solid var(--semente);outline:0}
 .decide form{flex:1;min-width:0;display:flex;align-items:center;gap:24px}
 .decide .actions{flex-direction:row-reverse;flex-wrap:nowrap;gap:24px;margin:0}
-.row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:3px 18px;padding:13px 0 14px;border-bottom:1px solid var(--linha)}
-.row b{font-weight:500;overflow-wrap:anywhere}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:3px 18px;padding:13px 0 14px;border-bottom:1px solid var(--linha);overflow-wrap:anywhere}
+.row b{font-weight:500}
 .row .metas{grid-column:1/-1;display:grid;gap:4px}
 .row .metas:empty{display:none}
 .ops{display:flex;flex-wrap:wrap;gap:4px 18px}
@@ -232,7 +233,7 @@ dialog.form{position:fixed;inset:0 0 0 auto;width:min(560px,100vw)}
 .pick label{padding:9px 0 10px;border-bottom:1px solid var(--linha)}
 .pick input{appearance:none;width:18px;height:18px;margin-top:4px;border:1.5px solid var(--texto);border-radius:50%}
 .pick :checked{background:radial-gradient(var(--texto) 0 4px,transparent 4.6px)}
-.inner{display:grid;gap:14px;padding-left:28px}
+.inner{display:grid;gap:14px;padding-left:28px}.flat{padding:0}
 summary{list-style:none;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
 summary::-webkit-details-marker{display:none}
 .fields li+li{margin-top:6px}
@@ -275,7 +276,7 @@ dialog::backdrop{background:#0009}
  .waiting{display:block}
  #settings{display:grid;grid-template-columns:minmax(0,1fr) 368px;grid-auto-rows:min-content;overflow:auto;background:var(--r1)}
  #settings .column{overflow:visible;grid-column:1/-1}
- #settings:has(.review) .column{grid-column:1}
+ #settings:has(.review) .column:not(.review){grid-column:1}
  #settings .review{grid-column:2;grid-row:1/span 9;min-height:100dvh}
 }
 .waiting{width:100%;padding:11px 32px 12px;margin-left:-32px;width:calc(100% + 32px);background:var(--maracuja);color:var(--semente);font-weight:600;flex:none}

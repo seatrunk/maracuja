@@ -229,6 +229,7 @@ function accessForm(person){
       if(recipient)modal(projectName(),'Convite enviado',el('p',recipient,'text'),note('O link vale por 7 dias e só pode ser usado uma vez. Dá para cancelar em Acessos.'))
       else modal(projectName(),'Convite de uso único',note('Mande em privado. Vale por 30 minutos. Quem tiver o link ou o código entra no projeto.'),
         copyField('Link do convite',location.origin+'/#invite='+code),copyField('Código',code))
+      holding=()=>!recipient
       formBar(done)
       if(recipient)await refresh()
     }catch(e){if(b.isConnected)showError(e.message)}
@@ -248,7 +249,7 @@ $('#invite').onclick=()=>accessForm()
 function abilityFields(current,board){
   const checks={}
   for(const [name,title] of [['create','Criar tarefas'],['delegate','Delegar tarefas'],['submit','Receber e entregar tarefas'],['send','Publicar mensagens']])checks[name]=checkbox(title,current?.[name]??true)
-  const inner=el('div','','inner')
+  const inner=el('div','','inner'+(board instanceof Node?'':' flat'))
   inner.append(checks.create.label,checks.delegate.label,checks.submit.label)
   const sync=()=>{inner.hidden=!board.checked}
   board.onchange=sync
@@ -379,16 +380,17 @@ function accessPage(){
       ['name',projectName(),()=>el('p',projectName())],heading('Mudanças de acesso',null,null,'sub'),
       ...log.map((entry,index)=>['log-'+(log.length-index),JSON.stringify(entry),()=>{
         const row=el('div','','log'),at=new Date(entry.created)
-        row.append(...breakable(entry.actor+' '+entry.action[0].toLowerCase()+entry.action.slice(1)+' '+entry.subject),details(dayMonth(at)+' '+clock.format(at)))
+        row.append(...breakable(entry.actor+' '+entry.action[0].toLowerCase()+entry.action.slice(1)+' '+entry.subject.replaceAll(' · ',', ')),details(dayMonth(at)+' '+clock.format(at)))
         return row
       }]),!log.length&&none('As alterações de acesso aparecerão aqui.'))
   ]
 }
-let formKey
+let formKey,holding
 function modal(ref,title,...content){
   if(sheet)closeSheet(false)
   closeMenu()
   formKey={}
+  holding=null
   const form=el('form','','fields')
   form.id='fields'
   form.onsubmit=e=>e.preventDefault()
@@ -441,7 +443,7 @@ const outside=e=>!sheet&&e.target===dialog&&e.clientX<dialog.getBoundingClientRe
 const changed=f=>['checkbox','radio'].includes(f.type)?f.checked!==f.defaultChecked:!f.readOnly&&f.value!==f.defaultValue
 dialog.onpointerdown=e=>{pressedOutside=outside(e)}
 dialog.onclick=e=>{
-  if(pressedOutside&&outside(e)&&![...dialog.querySelectorAll('#detail :is(input,textarea):enabled')].some(changed))dialog.close()
+  if(pressedOutside&&outside(e)&&!holding?.()&&![...dialog.querySelectorAll('#detail :is(input,textarea):enabled')].some(changed))dialog.close()
 }
 dialog.onclose=()=>{
   if(dialog.open)return
@@ -1845,6 +1847,7 @@ async function changeBot(body,b,done){
     else{
       const platform=body.platform||state.bots.find(b=>b.handle===handle)?.platform||'MCP'
       modal('Conector MCP','Conectar @'+handle,...connection(handle,platform,token))
+      holding=()=>true
       formBar(platform==='OpenBot'&&button('Configurar respostas automáticas',()=>{
         const bot=state.bots.find(b=>b.handle===handle)
         if(bot)automaticForm(bot)
@@ -2050,6 +2053,7 @@ function gitManage(){
 }
 async function pickGit(ticket,account=null,page=1,selected=new Map(),back=1){
   modal(projectName(),account?'Escolher repositórios':'Escolher conta')
+  holding=()=>selected.size>0
   const root=$('#detail')
   const loading=el('p','Consultando o GitHub…')
   loading.setAttribute('role','status')
@@ -2219,6 +2223,7 @@ function gitConfig(repo){
       if(repo.hook&&!confirm('Invalidar o segredo anterior?'))return
       gitAction(e.currentTarget,{action:'hook',id:repo.id,enabled:true},res=>{
         modal(repo.name,'Webhook do GitHub')
+        holding=()=>true
         root.append(el('p','Em Settings → Webhooks, escolha application/json e os eventos Issues e Pull requests. O segredo aparece somente agora.'),
           copyField('Payload URL',location.origin+'/hooks/github/'+repo.id),copyField('Secret',res.secret),
           gitLink('https://github.com/'+repo.name+'/settings/hooks/new','Abrir configuração no GitHub ↗'))

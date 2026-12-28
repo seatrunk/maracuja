@@ -1486,6 +1486,132 @@ def pages(browser,url,width):
     print('OK páginas',width)
 
 
+SIZES=(1920,1440,1280,1024,820,390,360)
+
+
+def fits(p,*sizes):
+    before=p.viewport_size
+    for size in sizes or SIZES:
+        p.set_viewport_size(dict(width=size,height=850))
+        assert not p.evaluate(OVERFLOW),(size,p.evaluate(OVERFLOW))
+    p.set_viewport_size(before)
+
+
+def visit(p,view):
+    if p.viewport_size["width"]<=860:
+        p.click('#menu')
+    p.click(f'aside [data-view={view}]')
+
+
+def outside(p):
+    p.mouse.click(5,400)
+    p.wait_for_timeout(100)
+
+
+def beside(p,left,yellow):
+    before=p.viewport_size
+    for size in (880,1024,1180):
+        p.set_viewport_size(dict(width=size,height=850))
+        a,b=p.locator(left).bounding_box(),p.locator(yellow).bounding_box()
+        assert a["y"]==b["y"]==0 and abs(a["x"]+a["width"]-b["x"])<1 and abs(b["x"]+b["width"]-size)<1 and b["width"]==368,(size,a,b)
+    p.set_viewport_size(before)
+
+
+def details(browser,url,width):
+    errors=[]
+    admin=Person(url,"Ana")
+    owner=Person(url,"Davi",admin.post("invite",proposals=True)["code"])
+    long=dict(handle="b"*24,displayName="N"*64,board=True,platform="MCP")
+    admin.post("bots",action="add",**long)
+    admin.post("projects",action="rename",name="P"*48)
+    owner.post("bots",action="request",handle="contas",displayName="Contas",board=True,platform="MCP")
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    panel=p.locator('dialog')
+    visit(p,'agents')
+    expect(p.locator('#requests article')).to_have_count(1)
+    beside(p,'#agents','#requests')
+    fits(p,1440,360)
+    p.get_by_role('button',name='Analisar').click()
+    assert p.locator('.inner').evaluate("node=>getComputedStyle(node).paddingLeft")=='28px'
+    p.click('#close')
+    p.get_by_role('button',name='Vincular').click()
+    p.get_by_role('button',name='Permissões',exact=True).click()
+    assert p.locator('.inner').evaluate("node=>getComputedStyle(node).paddingLeft")=='0px'
+    p.click('#close')
+    if width<=860:
+        p.click('#menu')
+    edges=p.locator('#team').evaluate("""node=>[node,...node.querySelectorAll('small')].map(item=>{
+      const range=document.createRange()
+      range.selectNodeContents(item)
+      return range.getBoundingClientRect().right
+    })""")
+    limit=p.locator('#team').bounding_box()
+    assert all(edge<=limit['x']+limit['width']+1 for edge in edges),(edges,limit)
+    if width<=860:
+        p.click('#menu')
+    admin.post("bots",action="approve",handle="contas",board=True,history=False,
+        abilities=dict(create=True,delegate=True,submit=True,send=True))
+    visit(p,'access')
+    expect(p.locator('#project .log').filter(has_text='@contas').first).to_be_visible()
+    expect(p.locator('#project')).to_contain_text('ermitiu @contas, ')
+    expect(p.locator('#project')).not_to_contain_text('·')
+    fits(p,1440,360)
+    if width>860:
+        p.locator('#settings').get_by_role('button',name='Convidar',exact=True).click()
+        p.get_by_role('button',name='Gerar link').click()
+        expect(p.locator('#detail-title')).to_have_text('Convite de uso único')
+        outside(p)
+        expect(panel).to_be_visible()
+        p.keyboard.press('Escape')
+        expect(panel).not_to_be_visible()
+        visit(p,'agents')
+        p.get_by_role('button',name='Vincular').first.click()
+        p.get_by_role('button',name='Trocar chave').click()
+        p.get_by_role('button',name='Confirmar').click()
+        expect(panel).to_contain_text('A chave aparece só agora.')
+        outside(p)
+        expect(panel).to_be_visible()
+        p.get_by_role('button',name='Concluir').click()
+        expect(panel).not_to_be_visible()
+        admin.post("repos",action="connect",repo="seatrunk/piloto",token="test-provider")
+        visit(p,'github')
+        p.get_by_role('button',name='Configurar',exact=True).click()
+        p.get_by_role('button',name='Configurar webhook').click()
+        expect(p.locator('#detail-title')).to_have_text('Webhook do GitHub')
+        outside(p)
+        expect(panel).to_be_visible()
+        p.click('#close')
+        def altered(route):
+            response=route.fetch()
+            data=response.json()
+            data['integrations'].update(account=dict(id=1,login='seatrunk',links=1,projects=1),shared=dict(account='seatrunk',slug='exemplo'))
+            route.fulfill(response=response,json=data)
+        def browse(route):
+            data=route.request.post_data_json
+            if data['action']=='pick':
+                return route.fulfill(json=dict(ticket='exemplo'))
+            if not data.get('installation'):
+                return route.fulfill(json=dict(installations=[dict(id=1,name='seatrunk')],more=False))
+            page=data['page']
+            route.fulfill(json=dict(more=page==1,repositories=[dict(id=page,name=f'seatrunk/r{page}',private=True)]))
+        p.route('**/api/state**',altered)
+        p.route('**/api/repos',browse)
+        p.reload()
+        visit(p,'github')
+        p.get_by_role('button',name='Escolher repositórios').click()
+        p.get_by_label('seatrunk/r1').check()
+        p.get_by_role('button',name=re.compile('Próxima')).click()
+        expect(p.get_by_label('seatrunk/r2')).to_be_visible()
+        outside(p)
+        expect(panel).to_be_visible()
+        p.get_by_label('seatrunk/r2').check()
+        p.click('#close')
+    p.context.close()
+    assert not errors,errors
+    print('OK acertos',width)
+
+
 @contextmanager
 def server(width,empty):
     with tempfile.TemporaryDirectory() as d:
@@ -1505,7 +1631,9 @@ def server(width,empty):
             process.wait()
 
 
-widths=[int(width) for width in sys.argv[1:]] or [1440,820,390]
+scenes={scene.__name__:scene for scene in (strips,sheet,talk,pages,details,run)}
+widths=[int(arg) for arg in sys.argv[1:] if arg.isdigit()] or [1440,820,390]
+chosen=[scenes[arg] for arg in sys.argv[1:] if not arg.isdigit()] or list(scenes.values())
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:
     mock.url=f"http://127.0.0.1:{mock.server_port}/v1/mcp/team"
     mock.hook=f"http://127.0.0.1:{mock.server_port}/v1/webhooks/agent"
@@ -1513,22 +1641,15 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_pla
     mock.outcome='completed'
     threading.Thread(target=mock.serve_forever,daemon=True).start()
     browser=pw.chromium.launch(executable_path=os.environ.get("CHROME"),args=['--disable-gpu'])
-    for width in widths:
-        with server(width,"1") as url:
-            strips(browser,url,width)
-        with server(width,"1") as url:
-            sheet(browser,url,width)
-        with server(width,"1") as url:
-            talk(browser,url,width)
-        with server(width,"1") as url:
-            pages(browser,url,width)
-    mock.calls.clear()
-    for width in widths:
-        with server(width,"0") as url:
-            run(browser,url,width)
+    for scene in chosen:
+        mock.calls.clear()
+        for width in widths:
+            with server(width,"0" if scene is run else "1") as url:
+                scene(browser,url,width)
     browser.close()
     mock.shutdown()
-    assert len([1 for name,_ in mock.calls if name=="send_chat_message"])==len(widths)
-    assert all(name in {"list_agents","start_task","wait_for_task","send_chat_message","webhook"} for name,_ in mock.calls)
-    starts=[args for name,args in mock.calls if name=="start_task"]
-    assert len(starts)==2*len(widths) and all("Rever caso 403" in args["text"] for args in starts[1::2])
+    if run in chosen:
+        assert len([1 for name,_ in mock.calls if name=="send_chat_message"])==len(widths)
+        assert all(name in {"list_agents","start_task","wait_for_task","send_chat_message","webhook"} for name,_ in mock.calls)
+        starts=[args for name,args in mock.calls if name=="start_task"]
+        assert len(starts)==2*len(widths) and all("Rever caso 403" in args["text"] for args in starts[1::2])
