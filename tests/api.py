@@ -730,6 +730,16 @@ class Workspace(unittest.TestCase):
             self.req("channels",dict(action=action,id=channel,name="outro"),403)
         self.command("message",channelId=channel,text="oi")
 
+    def test_animation_module(self):
+        conn=http.client.HTTPConnection("127.0.0.1",self.port,timeout=6)
+        self.addCleanup(conn.close)
+        conn.request("GET","/maracujas.mjs")
+        response=conn.getresponse()
+        self.assertEqual(response.status,200)
+        self.assertEqual(response.getheader("Content-Type"),"text/javascript; charset=utf-8")
+        with open("web/maracujas.mjs","rb") as source:
+            self.assertEqual(response.read(),source.read())
+
     def test_automatic_openbot(self):
         url=self.base+"/v1/mcp/team"
         token=self.register("editor")
