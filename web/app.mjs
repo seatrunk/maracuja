@@ -118,7 +118,7 @@ async function openInvitation(session){
     }
     submit.disabled=false
   }catch(err){
-    porta(err.status===404?'Este convite não vale mais':'Não foi possível abrir o convite',err.message,'','Voltar')
+    porta(err.status===404?'Este convite não vale mais':'Não foi possível abrir o convite',err.message+(err.status===404?' Peça outro a quem convidou você.':''),'','Voltar')
     hide(true)
     submit.hidden=true
   }
@@ -323,7 +323,7 @@ function mentionSquad(squad){
 }
 
 function reviewBot(bot){
-  const board=checkbox('Mexer nas tarefas',bot.board,'Lê, cria, delega e entrega')
+  const board=checkbox('Mexer nas tarefas',false,'Lê, cria, delega e entrega')
   const fields=abilityFields(null,board.input)
   const history=checkbox('Ver o que veio antes',false,'Mensagens e tarefas anteriores à ativação')
   const handle='@'+bot.handle
@@ -1065,7 +1065,7 @@ function optionRow(name,info,label,description,action){
 function historyLines(t,shown){
   let count=0
   const channel=state.channels.find(c=>c.id===t.channel)?.name
-  const events=[...(t.by?[{action:'create',actor:t.by,created:t.created}]:[]),...t.history]
+  const events=[...(t.by&&t.history[0]?.action!=='create'?[{action:'create',actor:t.by,created:t.created}]:[]),...t.history]
   return events.map((e,index)=>{
     const who=plan(e.actor)
     if(e.action==='submit')count++
@@ -1445,7 +1445,7 @@ function messageLine(m,voice=true,compact=false){
   if(tie?.hasChildNodes())body.append(tie)
   const tools=el('div','','tools')
   if(!readOnly()){
-    tools.append(button('Responder',()=>replyFrom(m),''))
+    tools.append(button('Responder',()=>replyFrom(m),compact?'act':''))
     if(!compact&&!m.related&&!m.bot)tools.append(button('Criar tarefa',()=>create({source:m.id}),''))
   }
   if(!compact&&m.replyTo)tools.append(button('Ver conversa',()=>showContext(m.id),''))
@@ -2334,7 +2334,7 @@ async function inspectGit(item){
     const [owner,name]=item.repo.split('/'),pending=item.status==='pending'
     const sent=el('pre','','sent'),asked=el('p',item.actor+' pediu ','note')
     sent.append(el('b',tool),...Object.entries({owner,repo:name,...args}).flatMap(([key,value])=>[el('span',key),el('span',value)]))
-    asked.append(ageLabel(item.created,'moment'),'.')
+    asked.append(ageLabel(item.created,'moment'),'.'+(item.kind==='merge'?' PR #'+args.pullNumber+'.':''))
     modal(item.repo+', pedido '+item.id,gitLabels[item.kind],asked,!pending&&el('p','Envio sem confirmação. Verifique no GitHub antes de encerrar. Não haverá repetição automática.'),
       section('O que vai para o GitHub',sent,item.kind==='merge'&&gitLink(item.repo+'/pull/'+args.pullNumber+'/files','Ver as alterações no GitHub')))
     const decide=(label,action,done,cls)=>button(label,e=>{
