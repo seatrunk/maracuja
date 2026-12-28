@@ -68,7 +68,8 @@ main{min-width:0;min-height:0;display:flex;grid-column:2;grid-row:1/-1}
 .done{background:var(--chao);flex:0 0 212px}
 .card{display:block;width:100%;padding:14px 0 15px;border-bottom:1px solid var(--linha)}
 .card b{display:block;font-weight:500;text-wrap:pretty;overflow-wrap:anywhere}
-.card .long{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+.card .long,.prop.long,.msg .long{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden}
+.card .long{-webkit-line-clamp:4}
 .card:hover b{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
 .card .meta{margin-top:3px}
 .working .card:first-of-type{padding-top:0}
@@ -100,7 +101,6 @@ strong{font-weight:600}
 .review .ask,.review .prop{margin-top:8px;text-wrap:pretty;overflow-wrap:anywhere;white-space:pre-line}
 .review .ask b{font-weight:600}
 .review .meta{margin-top:10px}
-.review .prop.long{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden}
 .actions{display:flex;flex-wrap:wrap;align-items:center;gap:4px 20px;margin-top:14px}
 .review .main,.decide.wait .main{background:var(--semente);color:var(--maracuja)}
 .review .main:hover,.decide.wait .main:hover{background:#000}
@@ -117,9 +117,49 @@ strong{font-weight:600}
 #chat .head .act{margin-left:auto;font-size:16px;line-height:22px;font-weight:400;color:var(--meio)}
 #messages{flex:1;overflow:auto;scrollbar-width:none;padding-right:32px;display:flex;flex-direction:column}
 #messages>:first-child{margin-top:auto}
+.msg{overflow-wrap:anywhere;position:relative;flex:none;display:grid;grid-template-columns:148px minmax(0,600px);padding:6px 0}
+.msg.voice{padding-top:17px}
+.byline{display:flex;flex-wrap:wrap;gap:0 9px;align-items:baseline;align-content:start;white-space:nowrap;min-width:0;padding-right:12px}
+.byline small{order:1;flex-basis:100%;overflow:hidden;text-overflow:ellipsis}
+.byline strong{max-width:100%;overflow:hidden;text-overflow:ellipsis}
 time{color:var(--meio);font-size:14px;font-variant-numeric:tabular-nums}
+.msg:not(.voice) time{opacity:0}
+.msg:is(:hover,:focus-within) time{opacity:1}
+.msg p{white-space:pre-line;text-wrap:pretty}
+.tie{display:flex;flex-wrap:wrap;gap:0 14px;font-size:14px;line-height:20px;color:var(--meio);margin-top:2px}
+.tie span .act{color:var(--texto);font-weight:500}
+.tie .now{color:var(--maracuja)}
+.quote{display:block;max-width:100%;font-size:14px;line-height:20px;color:var(--meio);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.quote:hover{text-decoration:underline;text-underline-offset:3px}
+.tools{position:absolute;right:0;top:-12px;display:flex;gap:16px;background:var(--r3);padding:5px 12px 6px;border-radius:4px;font-size:14px;line-height:20px;opacity:0;pointer-events:none}
+.msg:is(.on,:has(:focus-visible)) .tools{opacity:1;pointer-events:auto}
+dialog .tools{position:static;opacity:1;pointer-events:auto;background:none;padding:2px 0 0}
 .day{display:flex;gap:16px;align-items:center;font-size:14px;line-height:20px;color:var(--meio);padding:20px 0 4px}
 .day::after{content:"";flex:1;height:1px;background:var(--linha)}
+#send{flex:none;position:relative;margin:16px 32px 0 0;border-top:1px solid #ffffff38}
+#send .line{border:0;align-items:flex-start;gap:16px;padding:17px 0 19px}
+#send textarea{flex:1;min-width:0;field-sizing:content;max-height:132px;resize:none;outline:0}
+#send .keys{display:flex;gap:4px;color:var(--meio)}
+#send .keys button{width:24px;text-align:center}
+#send .send{font-weight:600}
+#send ::placeholder{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#replying{display:flex;gap:16px;padding-top:14px;font-size:14px;line-height:20px;color:var(--meio)}
+#replying span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pop{position:absolute;left:0;bottom:100%;width:min(420px,100%);max-height:34dvh;overflow:auto;background:var(--r3);border-radius:4px;padding:6px 0;z-index:3}
+.pop button{padding:7px 16px 8px}
+.pop small{color:#cbc8bb}
+.pop :is([aria-selected=true],button:hover){background:#ffffff17}
+#commandResult{flex:none;background:var(--r2);margin:14px 32px 0 0;padding:14px 20px 18px;max-height:44%;overflow:auto;scrollbar-width:none;border-radius:4px}
+#commandResult .bar{gap:14px;align-items:baseline;margin-bottom:12px}
+.mini{display:flex;gap:2px;margin:2px 0 14px}
+.mini div{flex:1 1 0;min-width:max-content;padding:9px 12px 10px;background:var(--r3);font-size:14px;line-height:18px}
+.mini strong{display:block;font-size:20px;line-height:24px}
+.mini .wait{background:var(--maracuja);color:var(--semente)}
+.shortcutRow{display:flex;gap:12px;width:100%;overflow-wrap:anywhere}
+#commandResult .shortcutRow{padding:7px 0 8px;border-top:1px solid var(--linha)}
+.shortcutRow small{flex:none}
+#commandResult .shortcutRow small:last-child{margin-left:auto}
+.locked{border-top:1px solid #ffffff38;margin:16px 32px 0 0;padding:17px 0 19px;color:var(--meio)}
 [data-view=chat] #board{flex:0 0 auto}
 [data-view=chat] #board :is(.column:not(.review),.empty){display:none}
 dialog{display:none;margin:0;padding:0;border:0;width:auto;height:auto;max-width:none;max-height:none;overflow:hidden}
@@ -166,6 +206,7 @@ dialog .main:hover{background:#000}
 .note{color:var(--meio);font-size:14px;line-height:20px;text-wrap:pretty}
 .after{margin-top:12px}
 dialog.form{position:fixed;inset:0 0 0 auto;width:min(560px,100vw)}
+.fields{max-width:480px;display:grid;gap:24px}
 dialog::backdrop{background:#0009}
 
 .open #board{flex:0 0 clamp(360px,30.6vw,480px);flex-direction:column;overflow:auto;scrollbar-width:none;background:var(--chao)}
@@ -209,8 +250,8 @@ dialog::backdrop{background:#0009}
  #shell{grid-template:52px auto minmax(0,1fr) auto 60px/minmax(0,1fr);--topo:var(--chao)}
  aside{display:none}
  .act{padding-block:11px!important;margin-block:-11px}
- .actions .act,.decide .act,.row .act,.history .act,aside .act,.top .act,.head .act{margin-block:0}
- .history .act{padding-block:4px!important;margin-block:-4px}
+ .actions .act,.decide .act,.row .act,.tie .act,.history .act,p .act,aside .act,.top .act,.head .act{margin-block:0}
+ .tie .act,.history .act,p .act{padding-block:4px!important;margin-block:-4px}
  #new textarea{height:44px;padding:11px 0}#new{padding-bottom:4px;margin-top:-10px}#new.on textarea{height:88px}
  .top,.tabs,.dock{display:flex}
  .top{align-items:center;gap:10px;padding:0 20px;font-weight:600;background:var(--topo)}
@@ -257,6 +298,23 @@ dialog::backdrop{background:#0009}
  #chat{padding:0}
  #chat .head{display:none}
  #messages{padding:0 20px}
+ .msg{grid-template-columns:minmax(0,1fr)}
+ .msg:not(.voice) .byline{display:none}
+ .byline{padding:0}.byline small{order:0;flex-basis:auto}.byline time{order:1}
+ .quote{padding:6px 0;margin:-6px 0 0}
+ .msg.on .tools{position:static;background:none;padding:0;gap:20px}
+ .tools button{padding:12px 0}
+ #send,.locked{margin:8px 0 0;padding:0 20px}
+ #send .line{padding:0;align-items:center;gap:8px}
+ #send textarea{padding:15px 0;max-height:162px}
+ #send .line button{height:52px}
+ #send .keys{gap:0}#send .keys button{width:32px}
+ #replying{padding-top:12px}
+ #commandResult{margin:8px 20px 0;padding:14px 16px 16px;max-height:55%}
+ .mini{flex-wrap:wrap}.mini div{flex-basis:40%}
+ .pop{left:12px;width:calc(100% - 24px)}
+ .pop button{padding:11px 16px 12px}
+ .locked{padding:15px 20px}
  dialog[open],dialog.form{position:fixed;inset:0;width:auto;z-index:6}
  dialog .head{min-height:56px;padding:0 20px}
  .body{padding:0 20px 28px}
@@ -266,7 +324,7 @@ dialog::backdrop{background:#0009}
  #problem{padding:12px 20px}
  .decide{flex-wrap:wrap;padding:14px 20px;min-height:0}
  .decide p{flex-basis:100%;order:-2}
- .decide .main{order:-1}
+ .decide .main{order:-1}.decide .grow{display:none}
  .decide form{flex-wrap:wrap;gap:10px 22px}.decide textarea{flex-basis:100%;height:70px}
  .decide .actions{flex-direction:row;gap:22px}
  .row{gap:0 18px}
@@ -281,57 +339,37 @@ dialog::backdrop{background:#0009}
  #connection{grid-row:4}
  #toast{bottom:76px;width:max-content;max-width:calc(100% - 40px)}
 }
+@media(min-width:861px){.msg:hover .tools{opacity:1;pointer-events:auto}}
 @media(max-width:380px){dialog .head{gap:12px;font-size:14px}}
 @media(prefers-reduced-motion:no-preference){.review{transition:flex-basis .18s ease-out,padding .18s ease-out}}
 
-.symbols{position:absolute}
-.icon{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;flex:none}
-.avatar{display:none}
 .primary{background:var(--texto);color:var(--semente);font-weight:600;padding:8px 18px 9px;border-radius:4px}
 .bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-width:0}
 .bar>.grow{min-width:0;overflow-wrap:anywhere}
 #settings,#landing,#noProject{flex:1;min-width:0;overflow:auto;padding:24px 32px}
 #landing{max-width:460px;margin:auto}
-#landing .splash{display:none}
 #login label,#detail label{display:block;margin:14px 0}
 :is(#login,#settings,.form #detail) :is(input,select,textarea){width:100%;border-bottom:1px solid currentColor;padding:7px 0}
 :is(#login,#settings,.form #detail) [type=checkbox]{width:auto;margin-right:9px}
-:is(#login,#settings,.form #detail,#noProject,#send,#commandResult) button:not(.primary),:is(#settings,.form #detail) summary{text-decoration:underline;text-underline-offset:3px;padding-block:5px}
+:is(#login,#settings,.form #detail,#noProject) button:not(.primary),:is(#settings,.form #detail) summary{text-decoration:underline;text-underline-offset:3px;padding-block:5px}
 .form textarea{min-height:88px}
 .form .primary{color:var(--papel)}
 .form h3{border:0;padding:0}
-:is(#login,#settings,.form #detail,#messages) :is(p,h2,h3,pre,a){overflow-wrap:anywhere}
+:is(#login,#settings,.form #detail) :is(p,h2,h3,pre,a){overflow-wrap:anywhere}
 :is(#settings,.form #detail) :is(p,h2,h3){margin:10px 0}
 :is(#settings,.form #detail) :is(h2,h3){font-weight:600}
 :is(#login,#settings,.form #detail) :is(h1,h2){font-size:20px;line-height:24px}
-:is(#settings,.form #detail) :is(strong+small,strong+span,strong small,small+small),.summaryGrid strong,.projectHead button+button,#join{margin-left:10px}
+:is(#settings,.form #detail) :is(strong+small,strong+span,strong small,small+small),.projectHead button+button,#join{margin-left:10px}
 .botRow,.person,.repoCard,.hubCard,.audit,.line,.gitOption{padding:12px 0;border-bottom:1px solid var(--linha)}
 .line{display:flex;gap:14px;width:100%}
 .gitRequest{width:100%}
 pre{font:14px/22px ui-monospace,monospace;white-space:pre-wrap}
 small{font-size:14px;line-height:20px;color:var(--meio)}
 .error{color:var(--erro)}
-#messages article{padding:8px 0;flex:none}
-.bubble,.replyRef span{min-width:0}
-.byline,.messageActions{display:flex;flex-wrap:wrap;gap:0 14px;align-items:baseline}
-.messageActions button,.replyRef{font-size:14px;line-height:20px;color:var(--meio);padding:2px 0}
-.replyRef{display:flex;gap:6px;max-width:100%}
-.replyRef span,#replyText{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bubble p{white-space:pre-line}
-#send{flex:none;position:relative;margin:12px 32px 16px 0;border-top:1px solid #ffffff38;padding-top:12px}
-#send textarea{display:block;width:100%;height:44px;resize:none;outline:0}
-#replyText{display:block}
-#suggestions{position:absolute;left:0;bottom:100%;width:min(420px,100%);max-height:34dvh;overflow:auto;background:var(--r3);padding:6px 16px;z-index:3}
-#suggestions button,.shortcutRow{display:flex;gap:12px;width:100%}
-#suggestions [aria-selected=true]{background:#ffffff17}
-#commandResult{flex:none;max-height:44%;overflow:auto;background:var(--r2);margin:12px 32px 0 0;padding:12px 16px}
-.shortcutRow span{min-width:0;overflow-wrap:anywhere}
-.shortcutRow small{margin-left:auto}
-.summaryGrid{display:flex;flex-wrap:wrap;gap:12px 24px}
-#commandResult :is(.queued,.working,.review,.done){flex:none;background:none;color:inherit;padding:5px 0}
+.conversation>.msg:first-child{padding-top:0}
+.form #detail :is(.msg,.fields) :is(p,small,label){margin:0}
+.copyLine{flex-wrap:nowrap;border-bottom:1.5px solid var(--texto)}
+#detail .copyLine input{border:0}
 @media(max-width:860px){
  #settings,#landing{padding:16px 20px}
- #send{margin:8px 20px 10px}
- #send .bar small{display:none}
- #commandResult{margin:8px 20px 0}
 }
