@@ -134,9 +134,9 @@ def run(browser, url, width):
     expect(p.locator('#suggestions [role=option]')).to_have_count(4)
     box.press('ArrowDown')
     box.press('Enter')
-    expect(result.locator('.shortcutHead')).to_contain_text('/resumo')
-    expect(result.locator('.done strong')).to_have_text('2')
-    expect(result.locator('.queued strong')).to_have_text('3')
+    expect(result.locator('.bar')).to_contain_text('/resumo')
+    expect(result.locator('.mini div').filter(has_text='Concluído').locator('strong')).to_have_text('2')
+    expect(result.locator('.mini div').filter(has_text='A fazer').locator('strong')).to_have_text('3')
     if os.environ.get('CHAT_SCREENSHOTS'):
         p.screenshot(path='/tmp/summary-'+str(width)+'.png')
     box.fill('/pendências')
@@ -147,7 +147,7 @@ def run(browser, url, width):
     p.click('#close')
     box.fill('Meu rascunho')
     p.click('#addCommand')
-    expect(result.locator('.shortcutHead')).to_contain_text('/ajuda')
+    expect(result.locator('.bar')).to_contain_text('/ajuda')
     result.locator('.shortcutRow').filter(has_text='/agentes').click()
     expect(result).to_contain_text('Nenhum bot')
     expect(box).to_have_value('Meu rascunho')
@@ -155,7 +155,7 @@ def run(browser, url, width):
     expect(p.locator('#messages article')).to_have_count(before)
     p.fill('#send textarea','Revisar API <img src=x>')
     p.press('#send textarea','Enter')
-    p.locator('article').filter(has_text='Revisar API').get_by_role('button',name='Criar tarefa').click()
+    tool(p,p.locator('#messages article').filter(has_text='Revisar API'),'Criar tarefa')
     expect(q.locator(ITEMS)).to_have_count(9)
     assert p.locator('img').count()==0
     def click(name):
@@ -258,12 +258,12 @@ def run(browser, url, width):
     box.fill('@especialista qual foi a decisão sobre os convites?')
     box.press('Enter')
     expect(p.locator('.receipt.pending')).to_have_count(1)
-    expect(p.locator('.receipt.pending')).to_contain_text('Sem aviso automático')
+    expect(p.locator('.receipt.pending')).to_have_text('@especialista: sem aviso automático')
     p.locator('.receipt.pending').click()
     expect(p.locator('#detail')).to_contain_text('não envia avisos automáticos')
     p.click('#close')
     original,=bot('inbox')['messages']
-    expect(p.locator('.receipt.pending')).to_contain_text('Consultada')
+    expect(p.locator('.receipt.pending')).to_have_text('@especialista consultou')
     answer=bot('send',text='Cada convite vale uma vez e expira em 30 minutos.',replyTo=original['id'],requestId='reply-1')
     expect(p.locator('.receipt.replied')).to_have_count(1)
     reply=p.locator('#message-'+str(answer['message']))
@@ -278,14 +278,14 @@ def run(browser, url, width):
     assert bot('members')['you']=='especialista'
     menu('[data-view=chat]')
     expect(reply.locator('.byline')).to_contain_text('Ultra PM')
-    reply.get_by_role('button',name='Responder',exact=True).click()
+    tool(p,reply,'Responder')
     expect(box).to_have_value('@especialista ')
     box.press('Escape')
     expect(box).to_have_value('')
     expect(p.locator('#replying')).not_to_be_visible()
-    reply.locator('.replyRef').click()
+    reply.locator('.quote').click()
     expect(p.locator('dialog article')).to_have_count(2)
-    p.locator('dialog article').last.get_by_role('button',name='Responder').click()
+    p.locator('#decide').get_by_role('button',name='Responder').click()
     box.fill('@especialista e se o convite já tiver expirado?')
     box.press('Enter')
     expect(p.locator('.receipt.pending')).to_have_count(1)
@@ -343,7 +343,7 @@ def run(browser, url, width):
     menu('[data-view=chat]')
     box.fill('@especialista mensagem para o agente')
     box.press('Enter')
-    expect(p.locator('.receipt.pending')).to_contain_text('Aviso aceito')
+    expect(p.locator('.receipt.pending')).to_have_text('@especialista: aviso aceito')
     p.locator('.receipt.pending').click()
     expect(p.locator('#detail')).to_contain_text('Confira no chat principal')
     expect(p.get_by_role('button',name='Reenviar aviso')).to_be_visible()
@@ -583,6 +583,15 @@ def hold_adjustment(p,crew,key,version):
         held[0].continue_()
     assert answer.value.status==409
     p.unroute('**/api/commands')
+
+
+def tool(p,row,name):
+    if p.viewport_size["width"]<=860:
+        if not row.locator('.tools').get_by_role('button',name=name).is_visible() or 'on' not in row.get_attribute('class').split():
+            row.locator('p').click()
+    else:
+        row.hover()
+    row.locator('.tools').get_by_role('button',name=name,exact=True).click()
 
 
 def strips(browser,url,width):
@@ -1060,14 +1069,14 @@ def sheet(browser,url,width):
     expect(row).to_be_focused()
     expect(panel).not_to_be_visible()
     assert row.evaluate("node=>{const a=node.getBoundingClientRect(),b=node.parentElement.getBoundingClientRect();return a.top>=b.top&&a.bottom<=b.bottom}")
-    row.get_by_role('button',name='Abrir '+origin).click()
+    row.get_by_role('button',name=origin).click()
     expect(title).to_have_text('Pedido em outro canal')
     if width==1440:
         expect(p.locator('#chat')).to_be_visible()
         expect(p.locator('#board')).to_be_hidden()
     assert not p.evaluate(OVERFLOW)
     p.click('#close')
-    expect(row.get_by_role('button',name='Abrir '+origin)).to_be_focused()
+    expect(row.get_by_role('button',name=origin)).to_be_focused()
     for n in range(75):
         other(f"Mais conversa {n}")
     p.click('.dock [data-view=board]' if phone else 'aside [data-view=board]')
@@ -1162,6 +1171,170 @@ def sheet(browser,url,width):
     print('OK folha',width)
 
 
+def talk(browser,url,width):
+    errors=[]
+    crew=Crew(url)
+    admin,member=crew.admin,crew.member
+    phone=width<=860
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    channel='.dock [data-view=chat]' if phone else 'aside [data-channel]'
+    p.click(channel)
+    box=p.locator('#send textarea')
+    rows=p.locator('#messages article')
+    panel=p.locator('dialog')
+    result=p.locator('#commandResult')
+    expect(p.locator('#messages')).to_have_text('Ninguém escreveu aqui ainda. O que for escrito pode virar tarefa.')
+    expect(box).to_have_attribute('placeholder','Mensagem em #engenharia')
+
+    def say(person,text,**data):
+        person.act("message",text=text,**data)
+        found=rows.filter(has_text=text).last
+        expect(found).to_be_visible()
+        return found
+
+    def last(person):
+        return person.send("state")["messages"][-1]["id"]
+
+    say(admin,'Primeira fala')
+    first=last(admin)
+    names=rows.locator('.byline strong')
+    expect(p.locator('#messages .day')).to_have_text('Hoje')
+    expect(names).to_have_text(['Ana'])
+    second=say(admin,'Segunda fala <img src=x>')
+    expect(second).to_contain_text('<img src=x>')
+    assert p.locator('#messages img').count()==0
+    expect(names).to_have_text(['Ana'])
+    human=say(member,'Terceira fala')
+    expect(names).to_have_text(['Ana','Bia'])
+    say(admin,'Quarta fala')
+    expect(names).to_have_text(['Ana','Bia','Ana'])
+    quoting=say(admin,'Quinta fala',replyTo=first)
+    expect(names).to_have_text(['Ana','Bia','Ana','Ana'])
+    expect(quoting.locator('.quote')).to_have_text('em resposta a Ana: Primeira fala')
+
+    box.fill('Rascunho')
+    tool(p,human,'Responder')
+    expect(box).to_be_focused()
+    expect(box).to_have_value('Rascunho')
+    expect(p.locator('#replying')).to_contain_text('Respondendo a Bia: Terceira fala')
+    p.get_by_role('button',name='Cancelar resposta').click()
+    expect(p.locator('#replying')).to_be_hidden()
+    expect(box).to_have_value('Rascunho')
+    box.fill('')
+
+    rows.first.get_by_role('button',name='Responder').focus()
+    p.keyboard.press('Tab')
+    expect(rows.first.get_by_role('button',name='Criar tarefa')).to_be_focused()
+    p.keyboard.press('Tab')
+    reach=second.get_by_role('button',name='Responder')
+    expect(reach).to_be_focused()
+    assert second.locator('.tools').evaluate("node=>getComputedStyle(node).opacity")=='1'
+    p.keyboard.press('Enter')
+    expect(p.locator('#replying')).to_contain_text('Segunda fala')
+    expect(box).to_be_focused()
+    box.press('Escape')
+    expect(p.locator('#replying')).to_be_hidden()
+
+    tool(p,quoting,'Ver conversa')
+    expect(panel.locator('article')).to_have_count(2)
+    expect(panel.locator('article').get_by_role('button',name='Responder')).to_have_count(2)
+    assert not p.evaluate(OVERFLOW)
+    p.locator('#decide').get_by_role('button',name='Responder').click()
+    expect(panel).not_to_be_visible()
+    expect(p.locator('#replying')).to_contain_text('Quinta fala')
+    box.press('Escape')
+
+    key=crew.deliver('Convite por e-mail','O convite vale sete dias.')
+    source=rows.filter(has_text='Convite por e-mail')
+    expect(source.locator('.tie')).to_have_text(f'Virou {key}, em revisão')
+    expect(source.get_by_role('button',name='Criar tarefa')).to_have_count(0)
+    given=rows.filter(has_text='O convite vale sete dias.')
+    expect(given.locator('.byline')).to_contain_text('Redação')
+    expect(given.locator('.byline')).to_contain_text('@editor')
+    expect(given.locator('.tie')).to_have_text(f'1ª proposta para {key}, aguardando decisão')
+    expect(p.locator('#messages')).not_to_contain_text('Entrega disponível')
+    handed=rows.filter(has_text='recebeu a tarefa')
+    expect(handed.locator('.tie')).to_contain_text(f'{key}, em revisão')
+    receipt=handed.locator('.receipt.pending')
+    expect(receipt).to_have_text('@editor: na caixa')
+    receipt.click()
+    expect(p.locator('#detail-title')).to_have_text('Na caixa')
+    expect(panel).to_contain_text('A menção está salva.')
+    expect(p.locator('#decide').get_by_role('button',name='Gerenciar bot')).to_be_visible()
+    assert not p.evaluate(OVERFLOW)
+    p.click('#close')
+
+    given.get_by_role('button',name=key).focus()
+    member.act("revise",id=key,version=2,text="E os que já saíram?")
+    expect(given.locator('.tie')).to_have_text(f'1ª proposta para {key}')
+    expect(given.get_by_role('button',name=key)).to_be_focused()
+    expect(source.locator('.tie')).to_have_text(f'Virou {key}, a fazer')
+    crew.again(key,3,'Os antigos mantêm o prazo.')
+    renewed=rows.filter(has_text='Os antigos mantêm o prazo.')
+    expect(renewed.locator('.quote')).to_have_text('em resposta a Bia: E os que já saíram?')
+    expect(renewed.locator('.tie')).to_have_text(f'2ª proposta para {key}, aguardando decisão')
+    expect(given.locator('.quote')).to_have_count(0)
+    renewed.locator('.quote').click()
+    expect(p.locator('#ref')).to_have_text(key)
+    p.click('#close')
+    expect(renewed.locator('.quote')).to_be_focused()
+    tool(p,renewed,'Responder')
+    expect(box).to_have_value('@editor ')
+    box.press_sequentially('certo')
+    p.get_by_role('button',name='Cancelar resposta').click()
+    expect(box).to_have_value('certo')
+    member.act("approve",id=key,version=5)
+    expect(renewed.locator('.tie')).to_have_text(f'2ª proposta para {key}')
+    expect(source.locator('.tie')).to_have_text(f'Virou {key}, concluído')
+
+    mock.plan='Passo do plano.\n'*200
+    plan=admin.act("create",text="Planejar a migração",tag="Engenharia")
+    admin.act("start",id=plan,version=0,agent="GrokBot")
+    long=rows.filter(has_text='Passo do plano.')
+    expect(long.locator('.byline strong')).to_have_text('Grok')
+    del mock.plan
+    assert long.locator('p').evaluate("node=>node.clientHeight===6*22&&node.scrollHeight>node.clientHeight")
+    long.get_by_role('button',name='Ler tudo').click()
+    expect(p.locator('#ref')).to_have_text(plan)
+    p.click('#close')
+    expect(long.get_by_role('button',name='Ler tudo')).to_be_focused()
+    assert not p.evaluate(OVERFLOW)
+
+    box.fill('uma linha')
+    small=box.bounding_box()["height"]
+    box.fill('\n'.join(str(n) for n in range(12)))
+    assert abs(box.bounding_box()["height"]-small-5*22)<1
+    p.wait_for_function("()=>{const list=document.querySelector('#messages');return list.scrollHeight-list.scrollTop-list.clientHeight<2}")
+    box.fill('')
+    for n in range(25):
+        admin.act("create",text=f"Item {n}")
+    box.fill('/pendencias')
+    box.press('Enter')
+    expect(result.locator('.shortcutRow')).to_have_count(20)
+    expect(box).to_be_focused()
+    result.get_by_role('button',name='Ver mais 6').click()
+    expect(result.locator('.shortcutRow')).to_have_count(26)
+    expect(result.locator('.shortcutRow').nth(20)).to_be_focused()
+    expect(result.get_by_role('button',name=re.compile('Ver mais'))).to_have_count(0)
+    box.fill('/ajuda')
+    box.press('Enter')
+    expect(result).to_contain_text('Comece com // para publicar')
+    assert not p.evaluate(OVERFLOW)
+
+    q=crew.viewer.open(browser,width,errors)
+    q.goto(url)
+    q.click(channel)
+    expect(q.locator('#locked')).to_have_text('Seu acesso a este projeto é só de leitura.')
+    expect(q.locator('#send')).to_be_hidden()
+    expect(q.locator('#messages article').first).to_be_visible()
+    expect(q.locator('#messages .tools button').filter(has_text=re.compile('Responder|Criar'))).to_have_count(0)
+    q.context.close()
+    p.context.close()
+    assert not errors,errors
+    print('OK conversa',width)
+
+
 @contextmanager
 def server(width,empty):
     with tempfile.TemporaryDirectory() as d:
@@ -1194,6 +1367,8 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_pla
             strips(browser,url,width)
         with server(width,"1") as url:
             sheet(browser,url,width)
+        with server(width,"1") as url:
+            talk(browser,url,width)
     mock.calls.clear()
     for width in widths:
         with server(width,"0") as url:
