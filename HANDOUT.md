@@ -76,10 +76,10 @@ Um executável Rust reúne **Axum, Tokio, SQLite em WAL e os arquivos da interfa
 | [bots.rs](src/bots.rs) e [bots/](src/bots/) | Identidades, ferramentas MCP, caixa, avisos e webhook. |
 | [agents.rs](src/agents.rs) | Adaptadores opcionais de planejamento. Ver [Integrações](docs/integrations.md). |
 | [github.rs](src/github.rs) e [github/](src/github/) | Autorizações, credenciais, cliente MCP e eventos do GitHub. |
-| [web/](web/) | Estrutura em `index.html`, comportamento em `app.mjs` e estilos em `style.css`. |
+| [web/](web/) | Estrutura em `index.html`, comportamento em `app.mjs`, animações do maracujá em `maracujas.mjs` e estilos em `style.css`. |
 | [deploy/](deploy/) e [tests/](tests/) | Instalação, atualização, testes de API, navegador, Caddy e recuperação. |
 
-O SSE sinaliza mudanças e o cliente consulta `/api/state` com a sessão do usuário. O servidor valida o projeto a cada operação. As transações protegem o histórico das tarefas. Uma versão desatualizada pode receber HTTP 409. Evitar manter o banco bloqueado durante chamadas externas.
+O SSE sinaliza mudanças e o cliente consulta `/api/state` com a sessão do usuário. O aviso de quem está escrevendo passa pelo mesmo canal, depois de conferir a sessão de quem recebe, e não é gravado. O servidor valida o projeto a cada operação. As transações protegem o histórico das tarefas. Uma versão desatualizada pode receber HTTP 409. Evitar manter o banco bloqueado durante chamadas externas.
 
 **Desempenho e design** são requisitos do produto. Preservar inicialização rápida, baixo consumo de RAM e navegação fluida no celular. A interface usa a fonte Gabarito local e não tem ícones: as ações são texto. O fundo é quase preto, em faixas lado a lado. O amarelo-maracujá marca só o que espera decisão, e as folhas de tarefa e formulário são claras. Manter hierarquia clara, foco visível e estados de espera e falha compreensíveis. O [plano técnico](docs/plan.md) inclui medições históricas da migração para Rust. Medir novamente antes de estimar o consumo da versão atual.
 
