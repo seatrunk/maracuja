@@ -197,6 +197,7 @@ pub async fn typing(
     h: HeaderMap,
     Json(input): Json<Typing>,
 ) -> Result<StatusCode> {
+    let at = board::now();
     let channel = input.channel_id;
     let u = app
         .sql(move |db| {
@@ -208,7 +209,7 @@ pub async fn typing(
             Ok(u)
         })
         .await?;
-    let data = json!({"channelId":channel,"name":u.name}).to_string();
+    let data = json!({"channelId":channel,"name":u.name,"at":at}).to_string();
     let _ = app.typing.send((u.pid, data));
     Ok(StatusCode::NO_CONTENT)
 }

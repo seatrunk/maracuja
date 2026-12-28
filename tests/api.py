@@ -261,10 +261,13 @@ class Workspace(unittest.TestCase):
                 break
         return found
 
-    def typed(self, events):
+    def typed(self, events, timeless=True):
         kind, data = events.get(timeout=3)
         self.assertEqual(kind, "typing")
-        return json.loads(data)
+        notice = json.loads(data)
+        if timeless:
+            self.assertIsInstance(notice.pop("at"), int)
+        return notice
 
     def login(self, name, invite=None, status=200):
         self.req("session", dict(name=name, invite=invite, password="exemplo-local-1234"), status)
@@ -801,10 +804,15 @@ class Workspace(unittest.TestCase):
         self.cookie=admin
         here,there=self.listen(),self.listen(pid)
         self.cookie=member
+        began=int(time.time()*1000)
         self.req("typing",dict(channelId=channel),204)
-        notice=dict(channelId=channel,name="lia")
-        for events in (here,watching):
-            self.assertEqual(self.typed(events),notice)
+        ended=int(time.time()*1000)
+        notices=[self.typed(events,False) for events in (here,watching)]
+        self.assertEqual(notices[0],notices[1])
+        at=notices[0].pop("at")
+        self.assertIs(type(at),int)
+        self.assertTrue(began<=at<=ended,(began,at,ended))
+        self.assertEqual(notices[0],dict(channelId=channel,name="lia"))
         self.assertEqual(self.heard(here)+self.heard(watching,.1)+self.heard(there,.1),[])
         self.assertEqual(self.req()["revision"],before)
         for refused in (foreign,old,999):

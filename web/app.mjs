@@ -557,19 +557,17 @@ function watchBots(){
   if(busy.size)botTimer=setTimeout(watchBots,Math.min(...busy.values())-Date.now())
 }
 let writers=[],typingTimer,typedAt=-3000
-function hush(channel,messages,fresh){
-  writers=writers.filter(w=>w.channel!==channel||!messages.some(m=>m.author===w.name&&fresh(m,w)))
-}
-function heard({channelId:channel,name}){
+const spoke=w=>w.channel===state.channelId&&state.messages.some(m=>m.author===w.name&&m.created>=w.at)
+function heard({channelId:channel,name,at}){
   if(name===state.name)return
   const until=Date.now()+6000,known=writers.find(w=>w.channel===channel&&w.name===name)
   if(known)known.until=until
-  else writers.push({channel,name,until,since:Date.now()})
+  else writers.push({channel,name,until,at})
   drawTyping()
 }
 function drawTyping(){
   const now=Date.now()
-  writers=writers.filter(w=>w.until>now)
+  writers=writers.filter(w=>w.until>now&&!spoke(w))
   clearTimeout(typingTimer)
   if(writers.length)typingTimer=setTimeout(drawTyping,Math.min(...writers.map(w=>w.until))-now)
   const drawing=name=>['fruit-'+name,String(variety(name)),()=>mark(name,true)]
@@ -581,13 +579,6 @@ function drawTyping(){
     const writer=(view!=='chat'||id!==state.channelId)&&writers.find(w=>w.channel===id)
     fill($('#channels [data-channel="'+id+'"]'),writer?[drawing(writer.name)]:[])
   }
-}
-function checkOthers(){
-  for(const id of new Set(writers.map(w=>w.channel)))if(id!==state.channelId)
-    api('state?channel='+id).then(({channelId,messages})=>{
-      hush(channelId,messages,(m,w)=>m.created>=w.since)
-      drawTyping()
-    }).catch(()=>{})
 }
 function tellTyping(){
   if(readOnly()||!input.value.trim()||/^\s*\/(?!\/)/.test(input.value)||performance.now()-typedAt<3000)return
@@ -658,9 +649,6 @@ async function refresh(){
     closeShortcut()
     $('#messages').replaceChildren()
     tones.clear()
-  }else if(state){
-    const last=state.messages.at(-1)?.id||0
-    hush(data.channelId,data.messages,m=>m.id>last)
   }
   channelId=data.channelId
   state=data
@@ -2595,7 +2583,7 @@ async function boot(){
   events.onopen=()=>connected(true)
   events.onmessage=()=>{
     connected(true)
-    refresh().then(checkOthers).catch(e=>showError(e.message))
+    refresh().catch(e=>showError(e.message))
   }
   events.addEventListener('typing',e=>heard(JSON.parse(e.data)))
   events.onerror=()=>{
