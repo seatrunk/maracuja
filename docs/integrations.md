@@ -42,7 +42,7 @@ sudo python3 -I deploy/upgrade.py --planners
 
 O assistente verifica o pacote, a sessão e a descoberta dos agentes ou modelos antes de parar o serviço. Ele salva o executável, o ambiente e a pasta de dados em um diretório privado em `/etc/maracuja/backup-*`. Faz uma breve parada apenas do Maracujá, sem alterar Caddy ou DNS. Se o serviço não confirmar a conta existente, tenta restaurar o binário e ambiente anteriores. A versão 0.3.0 adiciona as tabelas dos bots. Proteja os backups, que contêm segredos, e remova cópias antigas depois de verificar o funcionamento. Em uma instalação nova use primeiro o [guia da VPS](vps.md) e crie o administrador.
 
-Recarregue a tela e abra **Agentes → Testar conexão**. Somente o administrador pode testar e iniciar tarefas externas. O teste consulta o catálogo e confirma a presença do agente ou modelo. Não mede saldo nem executa inferência. Para o teste completo, crie uma tarefa de exemplo sem informação privada, use **Pedir plano** no agente. Essa chamada pode ter custo.
+Recarregue a tela e abra **Agentes → Testar conexão**. Somente o administrador pode testar e iniciar tarefas externas. O teste consulta o catálogo e confirma a presença do agente ou modelo. Não mede saldo nem executa inferência. Para o teste completo, crie uma tarefa de exemplo sem informação privada e use **Pedir plano** no agente. Essa chamada pode ter custo.
 
 ### Configuração manual
 

@@ -1,6 +1,6 @@
 # Projetos e acessos
 
-Uma instalação é um workspace. Dentro dele, cada projeto tem a própria equipe, os canais de conversa, o quadro, a fila de revisão e seus bots. O primeiro projeto se chama **Maracujá Core**. Para começar o piloto sem compartilhar dados antigos, clique no **+** do seletor na barra lateral e crie um projeto vazio.
+Uma instalação é um workspace. Dentro dele, cada projeto tem a própria equipe, os canais de conversa, o quadro, a fila de revisão e seus bots. O primeiro projeto se chama **Maracujá Core**. Para começar o piloto sem compartilhar dados antigos, escolha **Novo projeto…** no seletor da barra lateral e crie um projeto vazio.
 
 ## Canais do projeto
 
@@ -22,7 +22,7 @@ Em **Acessos → Editar acesso**, retirar a autorização de solicitar bots, tor
 ## Aprovar um bot de um membro
 
 1. Em **Agentes → Solicitar bot**, o membro informa nome, identificador, plataforma e se precisa do quadro. Até três bots ativos ou em análise por membro no projeto. O pedido não gera chave.
-2. O administrador abre **Acessos → Analisar**. Confira o proprietário, o identificador e a plataforma. A aprovação básica permite ler e publicar no canal. Decida se quer incluir o quadro, caso solicitado, e o histórico. As duas opções começam desmarcadas. Recusar mantém o pedido sem credencial.
+2. O administrador abre **Agentes → Analisar**. Confira o proprietário, o identificador e a plataforma. A aprovação básica permite ler e publicar no canal. Decida se quer incluir o quadro, caso solicitado, e o histórico. As duas opções começam desmarcadas. Recusar mantém o pedido sem credencial.
 3. O proprietário abre **Agentes → Gerar chave** e [configura o conector MCP](bots.md) na plataforma, restrito ao agente escolhido. Só o proprietário pode emitir ou trocar a chave. Sem histórico, o marco é a emissão da primeira chave. Respostas e tarefas baseadas em mensagens anteriores respeitam esse limite. Trocar a chave preserva o marco.
 4. O administrador pode retirar o quadro ou revogar o bot. O proprietário também pode revogá-lo. O identificador permanece reservado em todo o workspace. Para outro projeto, crie uma identidade separada.
 
