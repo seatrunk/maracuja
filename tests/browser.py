@@ -15,8 +15,7 @@ from api import Provider
 from playwright.sync_api import sync_playwright, expect
 
 
-ITEMS='.card, .review article'
-OVERFLOW="""() => [document.documentElement,...document.querySelectorAll('main,.column,#messages,#settings,dialog,dialog .body,aside,.door,.gate,.pop,#commandResult')]
+OVERFLOW="""() => [document.documentElement,...document.querySelectorAll('main,.column,.card,#messages,#settings,dialog,dialog .body,aside,.door,.gate,.pop,#commandResult')]
  .filter(e=>getComputedStyle(e).display!=='none'&&e.clientWidth>20&&e.scrollWidth>e.clientWidth+1)
  .map(e=>(e.id||e.className||e.tagName)+' '+e.scrollWidth+'>'+e.clientWidth)"""
 
@@ -44,7 +43,7 @@ def run(browser, url, width):
     p.fill('#username','Ricardo')
     p.fill('#password','test-account-only')
     p.click('#enter')
-    expect(p.locator(ITEMS)).to_have_count(8)
+    expect(p.locator('#board .card')).to_have_count(8)
     assert not p.evaluate(OVERFLOW)
     def menu(selector):
         if width <= 860 and selector in ('[data-view=board]','[data-view=chat]'):
@@ -156,7 +155,7 @@ def run(browser, url, width):
     p.fill('#send textarea','Revisar API <img src=x>')
     p.press('#send textarea','Enter')
     tool(p,p.locator('#messages article').filter(has_text='Revisar API'),'Criar tarefa')
-    expect(q.locator(ITEMS)).to_have_count(9)
+    expect(q.locator('#board .card')).to_have_count(9)
     assert p.locator('img').count()==0
     def click(name):
         p.get_by_role('button',name=name,exact=True).click()
@@ -175,7 +174,7 @@ def run(browser, url, width):
     menu('[data-view=board]')
     search('Revisar API')
     tab('queued')
-    expect(p.locator(ITEMS)).to_have_count(1)
+    expect(p.locator('#board .card')).to_have_count(1)
     p.click('.card')
     click('Pedir plano ao OpenBot')
     expect(p.locator('dialog')).to_contain_text('Proposta de OpenBot')
@@ -386,7 +385,7 @@ def run(browser, url, width):
     p.get_by_label('Nome do projeto').fill('CaixaKM')
     click('Criar projeto')
     expect(p.locator('#currentProject')).to_have_text('CaixaKM')
-    expect(p.locator(ITEMS)).to_have_count(0)
+    expect(p.locator('#board .card')).to_have_count(0)
     expect(q.locator('#workspace option')).to_have_count(1)
     menu('[data-view=access]')
     click('Incluir alguém que já tem conta')
@@ -620,8 +619,15 @@ def strips(browser,url,width):
     p=admin.open(browser,width,errors)
     p.goto(url)
 
+    panel,bar,problem=p.locator('dialog'),p.locator('#decide'),p.locator('#problem')
+
     def article(key):
-        return p.locator('.review article').filter(has_text=key)
+        return p.locator('.review .card').filter(has_text=key)
+
+    def show(key):
+        article(key).click()
+        expect(p.locator('#ref')).to_have_text(key)
+        return bar.get_by_role('button',name='Pedir ajuste')
 
     def tab(status):
         if phone:
@@ -636,39 +642,45 @@ def strips(browser,url,width):
         after_update(p,action)
 
     review=p.locator('.column.review')
-    expect(review).to_have_class(re.compile(r"\bempty\b"))
-    expect(p.locator('.working .none')).to_have_text('Ninguém pegou nada ainda.')
-    expect(p.locator('.done .none')).to_have_text('Nada concluído ainda.')
+    yellow='rgb(255, 209, 46)'
+    expect(review).to_have_css('background-color',yellow)
+    expect(p.locator('.queued .vazia')).to_have_text('Escreva aqui em cima ou transforme uma mensagem em tarefa.')
+    expect(p.locator('.working .vazia')).to_have_text('Ninguém pegou nada ainda.')
+    expect(p.locator('.done .vazia')).to_have_text('Nada concluído ainda.')
+    expect(p.locator('.vazia .fruit')).to_have_count(4)
     if phone:
         expect(p.locator('[role=tab][data-tab=queued]')).to_have_attribute('aria-selected','true')
         expect(p.locator('[role=tab][data-tab=review]')).to_have_text('Revisão 0')
         tab('review')
-        expect(review.locator('.none')).to_have_text('Nada para revisar.')
-    else:
-        expect(p.locator('.working h2 small')).to_be_visible()
+        expect(p.locator('.top')).to_have_css('background-color',yellow)
+    expect(review.locator('.vazia')).to_have_text('Nada para revisar.')
+    expect(review.locator('.vazia')).to_be_visible()
     lower=deliver('Exportação em CSV','Incluí a marca no começo do arquivo.','Engenharia')
     upper=deliver('Convite por e-mail','O convite vale sete dias.')
-    expect(p.locator('.review article')).to_have_count(2)
-    expect(review).not_to_have_class(re.compile(r"\bempty\b"))
-    expect(p.locator('.working h2 small')).to_be_hidden()
-    expect(article(upper)).to_contain_text('1ª tentativa')
+    expect(review.locator('.card')).to_have_count(2)
+    expect(review.locator('.vazia')).to_have_count(0)
+    expect(article(upper)).to_contain_text('1ª proposta')
+    show(upper)
+    approve=bar.get_by_role('button',name='Aprovar e concluir')
+    expect(approve).to_be_visible()
     p.wait_for_timeout(700)
-    box=article(upper).locator('.main').bounding_box()
-    height=article(upper).bounding_box()["height"]
+    box=approve.bounding_box()
     spot=(box["x"]+box["width"]/2,box["y"]+box["height"]/2)
     p.mouse.click(*spot)
-    gone=p.locator('.review article.gone')
-    expect(gone).to_have_text('Aprovada e concluída: Convite por e-mail')
-    assert abs(gone.bounding_box()["height"]-height)<1
     p.mouse.click(*spot)
-    p.wait_for_function("()=>!document.querySelector('.review .gone')",polling=20,timeout=6000)
+    expect(bar.get_by_role('button',name='Próxima em revisão').or_(p.locator('#ref').get_by_text(lower))).to_be_visible()
+    if p.locator('#ref').inner_text()==upper:
+        expect(bar).to_contain_text('Aprovada e concluída agora')
+        expect(bar.locator('.scene')).to_have_count(1)
+        bar.get_by_role('button',name='Próxima em revisão').click()
     p.mouse.click(*spot)
-    p.locator('.review .main').press('Enter')
+    approve.press('Enter')
     p.wait_for_timeout(300)
     assert admin.task(upper)["status"]=="done"
     assert admin.task(lower)["status"]=="review"
+    p.click('#close')
 
-    article(lower).get_by_role('button',name='Pedir ajuste').click()
+    show(lower).click()
     field=p.get_by_label('Ajuste para '+lower)
     expect(field).to_be_focused()
     p.get_by_role('button',name='Enviar ajuste').click()
@@ -676,7 +688,8 @@ def strips(browser,url,width):
     assert admin.task(lower)["status"]=="review"
     field.press('Escape')
     expect(field).to_have_count(0)
-    article(lower).get_by_role('button',name='Pedir ajuste').click()
+    expect(panel).to_be_visible()
+    bar.get_by_role('button',name='Pedir ajuste').click()
     field.fill('Conferir no Excel')
     field.evaluate("node=>node.setSelectionRange(2,5)")
     live(lambda:member.act("message",text="Mensagem de outra pessoa"))
@@ -686,31 +699,36 @@ def strips(browser,url,width):
     live(lambda:member.act("revise",id=lower,version=2,text="Outro pedido"))
     expect(field).to_have_value('Conferir no Excel')
     p.get_by_role('button',name='Enviar ajuste').click()
-    expect(p.locator('#toast')).to_contain_text('A tarefa mudou')
+    expect(problem).to_contain_text('A tarefa mudou. Confira')
     expect(field).to_have_value('Conferir no Excel')
     p.get_by_role('button',name='Cancelar').click()
-    expect(p.locator('.review article')).to_have_count(0)
+    expect(panel).to_contain_text('Ajuste pedido por Bia')
+    p.click('#close')
+    expect(review.locator('.card')).to_have_count(0)
     admin.act("delegate",id=lower,version=3,agent="@editor")
     submit(lower,4,'Conferido no Excel.')
-    expect(article(lower)).to_contain_text('Bia pediu ajuste: “Outro pedido”')
-    expect(article(lower)).to_contain_text('2ª tentativa')
-    article(lower).get_by_role('button',name='Pedir ajuste').click()
+    expect(article(lower)).to_contain_text('2ª proposta')
+    adjust=show(lower)
+    expect(panel.locator('.asked')).to_have_text('Bia pediu ajuste: “Outro pedido”')
+    adjust.click()
     field.fill('Falta o teste')
     p.get_by_role('button',name='Enviar ajuste').click()
-    expect(p.locator('.review article')).to_have_count(0)
+    expect(review.locator('.card')).to_have_count(0)
     assert admin.task(lower)["history"][-1]["note"]=="Falta o teste"
+    p.click('#close')
     admin.act("delegate",id=lower,version=6,agent="@editor")
     submit(lower,7,'Com o teste.')
     raced=deliver('Envio cruzado','Primeira versão.')
-    article(raced).get_by_role('button',name='Pedir ajuste').click()
+    show(raced).click()
     field=p.get_by_label('Ajuste para '+raced)
     field.fill('Texto que não pode sumir')
     hold_adjustment(p,crew,raced,2)
-    expect(p.locator('#toast')).to_contain_text('A tarefa mudou')
+    expect(problem).to_contain_text('A tarefa mudou')
     expect(field).to_be_visible()
     expect(field).to_have_value('Texto que não pode sumir')
     p.get_by_role('button',name='Cancelar').click()
-    expect(p.locator('.review article')).to_have_count(1)
+    p.click('#close')
+    expect(review.locator('.card')).to_have_count(1)
     member.act("take",id=raced,version=3)
     member.act("complete",id=raced,version=4)
     expect(p.locator('.queued .card')).to_have_count(0)
@@ -734,25 +752,23 @@ def strips(browser,url,width):
     expect(draft).to_have_value('')
     expect(p.locator('dialog')).not_to_be_visible()
 
-    mock.plan='Passo do plano. '*60
+    mock.plan='Passo do plano.\n'*100
     plan=admin.act("create",text="Planejar a migração",tag="Engenharia")
     admin.act("start",id=plan,version=0,agent="GrokBot")
     tab('review')
     expect(article(plan)).to_contain_text('Grok')
     del mock.plan
-    expect(article(plan).get_by_role('button',name='Aprovar e concluir')).to_have_count(0)
-    expect(article(plan).get_by_role('button',name='Pedir ajuste')).to_have_count(0)
-    clip=article(plan).locator('.prop')
-    assert clip.evaluate("node=>node.clientHeight===6*22&&node.scrollHeight>node.clientHeight")
-    article(plan).get_by_role('button',name='Ler tudo').click()
-    expect(p.locator('dialog')).to_be_visible()
+    expect(article(plan).get_by_role('button')).to_have_count(0)
+    show(plan)
+    expect(bar.get_by_role('button',name='Ver restante')).to_be_visible()
+    expect(bar.get_by_role('button',name='Aprovar e concluir')).to_have_count(0)
     p.click('#close')
 
     def found(text,*keys):
         search(text)
-        expect(p.locator(ITEMS)).to_have_count(len(keys))
+        expect(p.locator('#board .card')).to_have_count(len(keys))
         for key in keys:
-            expect(p.locator(ITEMS).filter(has_text=key)).to_have_count(1)
+            expect(p.locator('#board .card').filter(has_text=key)).to_have_count(1)
 
     found('redacao',lower,upper)
     found('@editor exportacao',lower)
@@ -787,7 +803,7 @@ def strips(browser,url,width):
         expect(p.locator('#topChannel')).to_have_text('#engenharia')
         p.click('#waiting')
         expect(first).to_have_attribute('aria-selected','true')
-        expect(p.locator('.review article:visible')).to_have_count(2)
+        expect(p.locator('.review .card:visible')).to_have_count(2)
         p.click('.dock [data-view=board]')
         expect(first).to_have_attribute('aria-selected','true')
     else:
@@ -798,9 +814,9 @@ def strips(browser,url,width):
         p.fill('#search','migracao')
         expect(p.locator('#chat')).to_be_hidden()
         expect(p.locator('#search')).to_be_focused()
-        expect(p.locator('.review article')).to_have_count(1)
+        expect(p.locator('.review .card')).to_have_count(1)
         p.press('#search','Escape')
-        p.locator('.review h3 button').first.focus()
+        p.locator('.review .card').first.focus()
         p.keyboard.press('/')
         expect(p.locator('#search')).to_be_focused()
     for n in range(6):
@@ -815,7 +831,7 @@ def strips(browser,url,width):
 
     q=viewer.open(browser,width,errors)
     q.goto(url)
-    expect(q.locator('.review article')).to_have_count(2)
+    expect(q.locator('.review .card')).to_have_count(2)
     expect(q.locator('.review').get_by_role('button')).to_have_count(2)
     expect(q.locator('#new')).to_have_count(0)
     expect(q.locator('#team button:visible')).to_have_count(0)
@@ -846,6 +862,372 @@ def strips(browser,url,width):
     p.context.close()
     assert not errors,errors
     print('OK faixas',width)
+
+
+STATES=('queued','working','review','done')
+LANES={1920:424,1440:304,1366:288,1024:288}
+COLORS=['rgb(29, 28, 23)','rgb(40, 39, 32)','rgb(255, 209, 46)','rgb(20, 19, 15)']
+MOVED="""async ms=>{
+  const seen=new Set(),watch=new MutationObserver(list=>{for(const item of list){const drawing=item.target.closest('svg');if(drawing)seen.add(drawing)}})
+  watch.observe(document.body,{subtree:true,attributes:true,attributeFilter:['d','transform']})
+  await new Promise(done=>setTimeout(done,ms))
+  watch.disconnect()
+  return [...seen].map(node=>node.closest('dialog')?'modal':node.closest('.card')?.dataset.open||'fora')
+}"""
+
+
+def lanes(browser,url,width):
+    errors=[]
+    crew=Crew(url)
+    admin,member=crew.admin,crew.member
+    phone=width<=860
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    panel=p.locator('dialog')
+
+    def tab(status):
+        if phone:
+            p.click(f'[role=tab][data-tab={status}]')
+
+    def even(place):
+        if phone:
+            return fits(p)
+        before=p.viewport_size
+        for size,lane in LANES.items():
+            p.set_viewport_size(dict(width=size,height=850))
+            found=p.evaluate("()=>[...document.querySelectorAll('#board>.column')].map(node=>node.getBoundingClientRect().width)")
+            assert found==[lane]*4,(place,size,found)
+        p.set_viewport_size(before)
+        fits(p)
+
+    expect(p.locator('#board .vazia')).to_have_count(4)
+    even('vazio')
+    long='Quando o fornecedor troca de conta no meio do mês os boletos continuam com a conta antiga '*9
+    keys=dict(queued=admin.act("create",text=long[:700]),review=crew.deliver('Exportação em CSV','Incluí a marca.'))
+    for status in ('working','done'):
+        keys[status]=admin.act("create",text='Tarefa em '+status)
+    member.act("take",id=keys['working'],version=0)
+    member.act("complete",id=keys['done'],version=0)
+    for status,key in keys.items():
+        expect(p.locator(f'.column.{status} [data-open="{key}"]')).to_have_count(1)
+        expect(p.locator(f'.column.{status} .card')).to_have_count(1)
+    even('com cards')
+    looks=p.evaluate("()=>[...document.querySelectorAll('#board>.column')].map(node=>[getComputedStyle(node).backgroundColor,getComputedStyle(node.querySelector('.card')).backgroundColor])")
+    assert [look[0] for look in looks]==COLORS and {look[1] for look in looks}=={'rgb(52, 50, 42)'},looks
+    tab('queued')
+    clip=p.locator('.queued .card b')
+    assert clip.evaluate("node=>node.clientHeight===5*22&&node.scrollHeight>node.clientHeight")
+
+    for status,key in keys.items():
+        tab(status)
+        card=p.locator(f'.column.{status} .card')
+        card.scroll_into_view_if_needed()
+        spots=[card.locator('b'),card.locator('.pill')] if status!='queued' else [card.locator('b')]
+        actions=[spot.click for spot in spots]+[lambda:card.click(position=dict(x=3,y=3)),lambda:card.press('Enter'),lambda:card.press('Space')]
+        for action in actions:
+            action()
+            expect(panel).to_be_visible()
+            expect(p.locator('#ref')).to_have_text(key)
+            p.click('#close')
+            expect(card).to_be_focused()
+    if not phone:
+        p.keyboard.press('Shift+Tab')
+        p.locator('.review .card').focus()
+        expect(p.locator('.review .card')).to_have_css('outline-color','rgb(23, 21, 14)')
+        p.locator('.working .card').click()
+        even('com tarefa aberta')
+        p.click('#close')
+        p.fill('#search','exportacao')
+        expect(p.locator('#board .card')).to_have_count(1)
+        even('com busca')
+        p.fill('#search','')
+        head=p.locator('.queued h2')
+        for n in range(12):
+            admin.act("create",text=f"Item {n}")
+        expect(p.locator('.queued .card')).to_have_count(13)
+        p.locator('.column.queued').evaluate("node=>node.scrollTop=200")
+        assert p.locator('.column.queued').evaluate("node=>node.scrollTop")==200 and head.bounding_box()["y"]==0
+        p.set_viewport_size(dict(width=1024,height=850))
+        assert p.locator('#board').evaluate("node=>{node.scrollLeft=9999;return node.scrollLeft}")==196+4*288-1024
+        p.set_viewport_size(dict(width=width,height=850))
+        p.click('aside [data-channel]')
+        yellow=p.locator('.column.review')
+        assert yellow.bounding_box()["width"]==304
+        member.act("revise",id=keys['review'],version=2,text="Falta o acento")
+        expect(yellow).to_be_hidden()
+        expect(p.locator('#board')).to_be_hidden()
+        p.click('aside [data-view=board]')
+        expect(yellow).to_be_visible()
+        card=p.locator('.working .card')
+        card.focus()
+        after_update(p,lambda:member.act("complete",id=keys['working'],version=1))
+        moved=p.locator(f'.done [data-open="{keys["working"]}"]')
+        expect(moved).to_be_focused()
+        assert moved.evaluate("node=>node.tabIndex")==0
+    p.context.close()
+    assert not errors,errors
+    print('OK colunas',width)
+
+
+def holders(browser,url,width):
+    errors=[]
+    crew=Crew(url)
+    admin,member=crew.admin,crew.member
+    phone=width<=860
+    limit=Person(url,"W"*32,admin.post("invite")["code"])
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    panel=p.locator('dialog')
+
+    def tab(status):
+        if phone:
+            p.click(f'[role=tab][data-tab={status}]')
+
+    def holds(key,status,name,peel):
+        tab(status)
+        card=p.locator(f'.column.{status} [data-open="{key}"]')
+        expect(card).to_be_visible()
+        text=name+(' escrevendo o plano' if admin.task(key)["status"]=="running" else '') if name else None
+        for place,label in ((card,text),(panel.locator('.head'),name)):
+            if place!=card:
+                card.click()
+            mark=place.locator('.pill')
+            expect(mark).to_have_count(1 if name else 0)
+            if name:
+                expect(mark).to_have_text(label)
+                expect(mark.locator('.fruit')).to_have_class(f'fruit v{peel}')
+        p.click('#close')
+
+    key=admin.act("create",text="Trocar de mãos")
+    holds(key,'queued',None,0)
+    member.act("take",id=key,version=0)
+    holds(key,'working','Bia',1)
+    member.act("return",id=key,version=1)
+    holds(key,'queued',None,0)
+    limit.act("take",id=key,version=2)
+    holds(key,'working',limit.name,3)
+    tab('working')
+    mark=p.locator('.working .pill')
+    if width!=820:
+        assert mark.evaluate("node=>{const text=node.lastChild,card=node.closest('.card');return text.scrollWidth>text.clientWidth&&node.getBoundingClientRect().right<=card.getBoundingClientRect().right-13}")
+    fits(p)
+    limit.act("return",id=key,version=3)
+    admin.act("delegate",id=key,version=4,agent="@editor")
+    holds(key,'working','@editor',4)
+    tab('working')
+    assert key not in p.evaluate(MOVED,700)
+    crew.submit(key,5,'Pronto.')
+    holds(key,'review','@editor',4)
+    member.act("approve",id=key,version=6)
+    holds(key,'done','@editor',4)
+
+    plan=admin.act("create",text="Planejar a migração")
+    mock.outcome='running'
+    try:
+        admin.act("start",id=plan,version=0,agent="GrokBot")
+        tab('working')
+        writing=p.locator(f'.working [data-open="{plan}"] .pill')
+        expect(writing).to_have_text('Grok escrevendo o plano')
+        assert plan in p.evaluate(MOVED,700)
+        holds(plan,'working','Grok',0)
+        p.locator(f'.working [data-open="{plan}"]').click()
+        expect(panel.locator('.preparo')).to_have_text('Grok está escrevendo o plano.')
+        assert panel.locator('.preparo .scene').bounding_box()["width"]==180
+        assert set(p.evaluate(MOVED,900))=={'modal'}
+    finally:
+        mock.outcome='completed'
+    expect(panel.locator('.preparo')).to_have_count(0,timeout=9000)
+    expect(p.locator('#decide')).to_contain_text('Aguardando decisão')
+    p.click('#close')
+    holds(plan,'review','Grok',0)
+    tab('review')
+    assert plan not in p.evaluate(MOVED,700)
+    p.context.close()
+    assert not errors,errors
+    print('OK responsáveis',width)
+
+
+def window(browser,url,width):
+    errors=[]
+    crew=Crew(url)
+    admin,member=crew.admin,crew.member
+    phone=width<=860
+    key=crew.deliver('Convite por e-mail','O convite vale sete dias.')
+    member.act("revise",id=key,version=2,text="E os antigos?")
+    crew.again(key,3,'Os antigos mantêm o prazo.')
+    right=[admin.act("create",text=f"Concluída {n}") for n in range(9)]
+    for done in right:
+        admin.act("complete",id=done,version=0)
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    panel,bar,problem=p.locator('dialog'),p.locator('#decide'),p.locator('#problem')
+    field=bar.locator('textarea')
+    card=p.locator(f'#board [data-open="{key}"]')
+    size=dict(x=0,y=0,width=width,height=850) if phone else dict(x=220,y=65,width=1000,height=720)
+
+    def tab(status):
+        if phone:
+            p.click(f'[role=tab][data-tab={status}]')
+
+    def show():
+        card.click()
+        expect(panel).to_be_visible()
+
+    tab('review')
+    show()
+    assert panel.evaluate("node=>node.matches(':modal')&&node.getAttribute('aria-labelledby')==='detail-title'")
+    assert panel.evaluate("node=>getComputedStyle(node,'::backdrop').backgroundColor")=='rgba(11, 10, 7, 0.72)'
+    assert panel.bounding_box()==size
+    panel.get_by_role('button',name='1ª tentativa').click()
+    expect(panel.locator('.text')).to_have_text('O convite vale sete dias.')
+    assert panel.bounding_box()==size
+    bar.get_by_role('button',name='Ver a 2ª proposta').click()
+    bar.get_by_role('button',name='Pedir ajuste').click()
+    expect(field).to_be_focused()
+    assert panel.bounding_box()==size
+    for _ in range(14):
+        p.keyboard.press('Tab')
+        assert p.evaluate("()=>document.activeElement===document.body||!!document.activeElement.closest('dialog')")
+    p.locator('#detail-title').focus()
+    p.keyboard.press('/')
+    expect(p.locator('#detail-title')).to_be_focused()
+    expect(p.locator('#clearSearch')).to_be_hidden()
+    fits(p)
+
+    field.fill('Falta avisar')
+    if not phone:
+        for spot in ((100,400),(1300,400),(700,20),(700,830)):
+            p.mouse.click(*spot)
+            p.wait_for_timeout(50)
+            expect(field).to_have_value('Falta avisar')
+    p.keyboard.press('Escape')
+    p.keyboard.press('Escape')
+    expect(panel).not_to_be_visible()
+    expect(card).to_be_focused()
+    show()
+    expect(field).to_have_count(0)
+    bar.get_by_role('button',name='Pedir ajuste').click()
+    p.keyboard.press('Escape')
+    expect(field).to_have_count(0)
+    expect(panel).to_be_visible()
+    held=[]
+    p.route('**/api/commands',lambda route:held.append(route))
+    bar.get_by_role('button',name='Pedir ajuste').click()
+    field.fill('Enviando devagar')
+    bar.get_by_role('button',name='Enviar ajuste').click()
+    for _ in range(3):
+        p.keyboard.press('Escape')
+        if not phone:
+            p.mouse.click(100,400)
+    expect(field).to_have_value('Enviando devagar')
+    held[0].abort()
+    expect(problem).not_to_be_empty()
+    expect(p.locator('#toast')).to_be_hidden()
+    p.unroute('**/api/commands')
+    expect(field).to_have_value('Enviando devagar')
+    bar.get_by_role('button',name='Cancelar').click()
+    p.keyboard.press('Escape')
+    expect(panel).not_to_be_visible()
+
+    if not phone:
+        for spot in ((100,400),(1300,400),(700,20),(700,830)):
+            show()
+            p.mouse.move(600,400)
+            p.mouse.down()
+            p.mouse.move(*spot)
+            p.mouse.up()
+            p.mouse.move(*spot)
+            p.mouse.down()
+            p.mouse.move(600,400)
+            p.mouse.up()
+            p.wait_for_timeout(50)
+            expect(panel).to_be_visible()
+            p.mouse.click(*spot)
+            expect(panel).not_to_be_visible()
+            expect(card).to_be_focused()
+        edge=p.locator('.done .card').first
+        box=edge.bounding_box()
+        p.mouse.dblclick(box["x"]+box["width"]-20,box["y"]+20)
+        p.wait_for_timeout(200)
+        expect(panel).to_be_visible()
+        p.click('#close')
+
+    tab('done')
+    p.get_by_role('button',name='Ver as outras 4').click()
+    column=p.locator('.column.done')
+    last=column.locator('.card').last
+    last.focus()
+    column.evaluate("node=>node.scrollTop=150")
+    place=column.evaluate("node=>node.scrollTop")
+    assert place>0
+    for close in (lambda:p.click('#close'),lambda:p.keyboard.press('Escape')):
+        last.evaluate("node=>node.focus({preventScroll:true})")
+        p.keyboard.press('Enter')
+        expect(panel).to_be_visible()
+        after_update(p,lambda:member.act("message",text="Conversa em paralelo"))
+        close()
+        expect(last).to_be_focused()
+        assert column.evaluate("node=>node.scrollTop")==place
+
+    tab('review')
+    show()
+    after_update(p,lambda:member.act("approve",id=key,version=5))
+    expect(bar).to_have_text('Concluída hoje')
+    expect(p.locator('.review .card')).to_have_count(0)
+    p.click('#close')
+    if phone:
+        expect(p.locator('main')).to_be_focused()
+        tab('done')
+    else:
+        expect(p.locator('.done .card').first).to_be_focused()
+        expect(p.locator('.done .card').first).to_have_attribute('data-open',key)
+    p.reload()
+    tab('done')
+    oldest=p.locator(f'.done [data-open="{right[0]}"]')
+    expect(oldest).to_have_count(0)
+    if phone:
+        p.click('#openSearch')
+    p.fill('#search','Concluída 0')
+    oldest.click()
+    expect(panel).to_be_visible()
+    p.evaluate("()=>{const box=document.querySelector('#search');box.value='';box.dispatchEvent(new Event('input'))}")
+    expect(oldest).to_have_count(0)
+    p.click('#close')
+    expect(p.locator('main')).to_be_focused()
+
+    other=crew.deliver('Boleto em segunda via','Sai em PDF.')
+    for n in range(30):
+        member.act("message",text=f"Conversa {n}")
+    p.click('.dock [data-view=chat]' if phone else 'aside [data-channel]')
+    row=p.locator('#messages article').filter(has_text='Sai em PDF.')
+    link=row.get_by_role('button',name=other)
+    link.focus()
+    messages=p.locator('#messages')
+    messages.evaluate("node=>node.scrollTop+=7")
+    place=messages.evaluate("node=>node.scrollTop")
+    closes=[lambda:p.click('#close'),lambda:p.keyboard.press('Escape')]+([] if phone else [lambda:p.mouse.click(100,400)])
+    for number,close in enumerate(closes):
+        link.evaluate("node=>node.focus({preventScroll:true})")
+        p.keyboard.press('Enter')
+        expect(panel).to_be_visible()
+        expect(p.locator('#shell')).to_have_attribute('data-view','chat')
+        if not number:
+            member.act("revise",id=other,version=2,text="Falta o código")
+            expect(bar).to_contain_text('Na fila')
+        close()
+        expect(panel).not_to_be_visible()
+        expect(link).to_be_focused()
+        assert messages.evaluate("node=>node.scrollTop")==place
+
+    link.evaluate("node=>node.click()")
+    p.route('**/api/state**',lambda route:route.fulfill(status=500,json=dict(error='O servidor está ocupado.')))
+    member.act("message",text="Aviso que falha")
+    expect(problem).to_have_text('O servidor está ocupado.')
+    expect(p.locator('#toast')).to_be_hidden()
+    p.unroute('**/api/state**')
+    p.context.close()
+    assert not errors,errors
+    print('OK modal',width)
 
 
 def sheet(browser,url,width):
@@ -885,8 +1267,7 @@ def sheet(browser,url,width):
     plan=admin.act("create",text="Planejar a migração",tag="Engenharia")
     admin.act("start",id=plan,version=0,agent="GrokBot")
     tab('review')
-    article=p.locator('.review article').filter(has_text=plan)
-    article.get_by_role('button',name='Ler tudo').click()
+    p.locator('.review .card').filter(has_text=plan).click()
     del mock.plan
     expect(title).to_be_focused()
     expect(panel).to_contain_text('Proposta de Grok')
@@ -895,11 +1276,8 @@ def sheet(browser,url,width):
     expect(approve).to_have_count(0)
     expect(adjust).to_be_visible()
     assert not p.evaluate(OVERFLOW)
-    if width==1440:
-        assert p.evaluate("()=>document.querySelector('#board').getBoundingClientRect().right<=document.querySelector('dialog').getBoundingClientRect().left+1")
-        expect(p.locator('#board [aria-current=true]')).to_have_count(1)
-    else:
-        assert panel.bounding_box()["x"]==(0 if phone else 196) and panel.bounding_box()["height"]==850
+    assert panel.evaluate("node=>node.matches(':modal')")
+    assert panel.bounding_box()==(dict(x=0,y=0,width=width,height=850) if phone else dict(x=220,y=65,width=1000,height=720))
     bar.get_by_role('button',name='Ver restante').click()
     moved=body.evaluate("node=>[node.scrollTop,node.clientHeight]")
     assert abs(moved[0]-(moved[1]-60))<=1,moved
@@ -981,7 +1359,7 @@ def sheet(browser,url,width):
     expect(text).to_have_text('Os antigos mantêm o prazo.')
     assert not p.evaluate(OVERFLOW)
     live(lambda:crew.again(first,6,'Aviso incluído.'))
-    expect(p.locator('.review article').filter(has_text='Aviso incluído.')).to_have_count(1)
+    expect(opening(first).filter(has_text='3ª proposta')).to_have_count(1)
     bar.get_by_role('button',name='Enviar ajuste').click()
     expect(problem).to_contain_text('Confira o histórico')
     expect(field).to_have_value('Falta avisar')
@@ -1089,7 +1467,8 @@ def sheet(browser,url,width):
     expect(title).to_have_text('Pedido em outro canal')
     if width==1440:
         expect(p.locator('#chat')).to_be_visible()
-        expect(p.locator('#board')).to_be_hidden()
+        expect(p.locator('#shell')).to_have_attribute('data-view','chat')
+        expect(p.locator('.review .card').first).to_be_visible()
     assert not p.evaluate(OVERFLOW)
     p.click('#close')
     expect(row.get_by_role('button',name=origin)).to_be_focused()
@@ -1107,18 +1486,13 @@ def sheet(browser,url,width):
     show(origin,'queued')
     expect(panel.locator('.history li').first).to_have_text(re.compile(r'^Bia pediu, \d\d:\d\d$'))
     expect(panel.locator('.history button')).to_have_count(0)
-    if not phone:
-        p.click('aside [data-view=agents]')
-        expect(panel).not_to_be_visible()
-        expect(p.locator('#settings')).to_be_visible()
 
     late=crew.deliver('Resposta atrasada','O texto que tem de ficar na tela.')
     def visit(view):
         if phone and view!='board':
             p.click('#menu')
         p.click(('.dock' if phone and view=='board' else 'aside')+f' [data-view={view}]')
-    if panel.is_visible():
-        p.click('#close')
+    p.click('#close')
     visit('agents')
     p.get_by_role('button',name='Gerenciar',exact=True).click()
     p.get_by_role('button',name='Permissões',exact=True).click()
@@ -1141,12 +1515,16 @@ def sheet(browser,url,width):
     visit('board')
     if width==1440:
         p.click('aside [data-channel]')
-        article=p.locator('.review article').filter(has_text=late)
-        article.get_by_role('button',name='Pedir ajuste').click()
-        article.locator('textarea').fill('Ajuste ao lado da conversa')
+        opening(late).click()
+        adjust.click()
+        field.fill('Ajuste ao lado da conversa')
+        p.click('#close')
         p.locator('#send textarea').press('Escape')
-        expect(article.locator('textarea')).to_have_value('Ajuste ao lado da conversa')
-        article.get_by_role('button',name='Cancelar').click()
+        opening(late).click()
+        expect(field).to_have_value('Ajuste ao lado da conversa')
+        bar.get_by_role('button',name='Cancelar').click()
+        expect(field).to_have_count(0)
+        p.click('#close')
         visit('board')
 
     def linked(route):
@@ -1165,9 +1543,11 @@ def sheet(browser,url,width):
       const range=document.createRange()
       range.selectNodeContents(node)
       const box=node.getBoundingClientRect(),text=range.getBoundingClientRect()
-      return [Math.min(box.left,text.left),Math.max(box.right,text.right)]
+      return [Math.min(box.left,text.left),Math.max(box.right,text.right),box.top,box.bottom]
     })""")
-    assert all(a[1]<=b[0] for a,b in zip(edges,edges[1:])) and edges[-1][1]<=360,edges
+    apart=lambda a,b:a[1]<=b[0] or b[1]<=a[0] or a[3]<=b[2] or b[3]<=a[2]
+    assert len(edges)==5 and all(apart(a,b) for n,a in enumerate(edges) for b in edges[:n]) and max(edge[1] for edge in edges)<=360,edges
+    expect(p.locator('dialog .head .pill')).to_be_visible()
     p.unroute('**/api/state**')
 
     for person,actions in ((member,2),(crew.viewer,0)):
@@ -1238,7 +1618,7 @@ def decision(browser,url,width):
         version+=2
     crew.again(key,version,'Segunda versão.')
     version+=2
-    expect(p.locator('.review article')).to_contain_text('Segunda versão.')
+    expect(p.locator('.review .card')).to_contain_text('2ª proposta')
     show(key)
     expect(approve).to_be_visible()
     finish()
@@ -1296,7 +1676,7 @@ def decision(browser,url,width):
     member.act("revise",id=key,version=2,text="Falta a fonte")
     crew.again(key,3,long('Segunda'))
     version=5
-    expect(p.locator('.review article').filter(has_text='Leitura sem salto')).to_contain_text('Segunda')
+    expect(p.locator('.review .card').filter(has_text='Leitura sem salto')).to_contain_text('2ª proposta')
     show(key)
     first.click()
     expect(text).to_contain_text('Primeira 0')
@@ -1355,21 +1735,23 @@ def decision(browser,url,width):
         expect(panel.locator('.history li')).to_have_count(2 if status=='working' else 1)
     p.click('#close')
 
-    if phone:
-        single=crew.deliver('Convite por e-mail','O convite vale sete dias.')
-        expect(p.locator('.review article')).to_have_count(2)
-        tab('queued')
-        p.wait_for_timeout(700)
-        p.evaluate("""key=>{
-          document.querySelector('[role=tab][data-tab=review]').click()
-          document.querySelector(`.review [data-key="${key}"] .main`).click()
-        }""",single)
-        p.wait_for_timeout(300)
-        assert admin.task(single)["status"]=="review"
-        p.wait_for_timeout(400)
-        p.locator(f'.review [data-key="{single}"] .main').click()
-        expect(p.locator('.review .gone')).to_be_visible()
-        assert admin.task(single)["status"]=="done"
+    single=crew.deliver('Convite por e-mail','O convite vale sete dias.')
+    expect(p.locator('.review .card')).to_have_count(2)
+    tab('queued')
+    p.wait_for_timeout(700)
+    p.evaluate("""key=>{
+      document.querySelector('[role=tab][data-tab=review]').click()
+      document.querySelector(`.review [data-open="${key}"]`).click()
+    }""",single)
+    expect(approve).to_be_visible()
+    approve.evaluate("node=>node.click()")
+    p.wait_for_timeout(300)
+    assert admin.task(single)["status"]=="review"
+    p.wait_for_timeout(400)
+    approve.click()
+    expect(bar).to_contain_text('Aprovada e concluída agora')
+    assert admin.task(single)["status"]=="done"
+    p.click('#close')
 
     plan=admin.act("create",text="Planejar a migração",tag="Engenharia")
     for version,opening in ((0,'Primeiro plano. '),(3,'Segundo plano. ')):
@@ -2261,7 +2643,7 @@ def server(width,empty):
             process.wait()
 
 
-scenes={scene.__name__:scene for scene in (strips,sheet,decision,talk,pages,details,github,entrance,run)}
+scenes={scene.__name__:scene for scene in (strips,lanes,holders,window,sheet,decision,talk,pages,details,github,entrance,run)}
 widths=[int(arg) for arg in sys.argv[1:] if arg.isdigit()] or [1440,820,390]
 chosen=[scenes[arg] for arg in sys.argv[1:] if not arg.isdigit()] or list(scenes.values())
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:
