@@ -1,4 +1,4 @@
-import {fruit,scene} from './maracujas.mjs'
+import {fruit,scene,juice} from './maracujas.mjs'
 const $ = s => document.querySelector(s)
 const all = s => [...document.querySelectorAll(s)]
 const el = (tag, text='', cls='') => Object.assign(document.createElement(tag),{textContent:text,className:cls})
@@ -9,6 +9,9 @@ const svg = (tag, attrs, parent) => {
   return node
 }
 
+const splash=el('div','','splash')
+splash.append(fruit(true))
+document.body.prepend(splash)
 const dialog=$('dialog')
 const statuses={queued:'A fazer',working:'Em andamento',review:'Em revisão',done:'Concluído'}
 const tags=['Design','Engenharia','Produto','Pesquisa']
@@ -62,6 +65,12 @@ function setOptions(select,rows,value){
   }
   select.value=value
 }
+function loading(node,text){
+  const drawing=fruit(true)
+  drawing.classList.add('loading')
+  node.replaceChildren(drawing,text)
+  return node
+}
 function showError(message){
   if(dialog.open)$('#problem').textContent=message
   else showToast(message)
@@ -73,8 +82,9 @@ function showToast(message){
   clearTimeout(toastTimer)
   toastTimer=setTimeout(()=>$('#toast').hidden=true,5000)
 }
+const request=(route,body,method)=>fetch('/api/'+route,{method,headers:{'Content-Type':'application/json',...(projectId?{'X-Maracuja-Project':String(projectId)}:{})},body:body?JSON.stringify(body):undefined})
 async function api(route,body,method=body?'POST':'GET'){
-  const res=await fetch('/api/'+route,{method,headers:{'Content-Type':'application/json',...(projectId?{'X-Maracuja-Project':String(projectId)}:{})},body:body?JSON.stringify(body):undefined})
+  const res=await request(route,body,method)
   if(res.status===403&&route.split('?')[0]==='state'){location.replace('/');throw Error('Projeto indisponível.')}
   if(res.status===401 && route!=='session'){location.reload();throw Error('Sessão expirada')}
   if(!res.ok)throw Object.assign(Error((await res.json().catch(()=>null))?.error || 'Não foi possível concluir a ação.'),{status:res.status})
@@ -83,8 +93,15 @@ async function api(route,body,method=body?'POST':'GET'){
 let emailInvites=false
 const inviteToken=location.hash.match(/^#invite=([a-f0-9]{64})$/)?.[1]
 if(inviteToken)history.replaceState(null,'',location.pathname+location.search)
-function porta(title,hint,enter,join){
+function openDoor(){
+  splash.remove()
   $('#landing').hidden=false
+  if($('.brand .fruit'))return
+  $('.brand').prepend(fruit(true))
+  $('.brand').after(juice())
+}
+function porta(title,hint,enter,join){
+  openDoor()
   $('#welcome').textContent=title
   $('#hint').textContent=hint
   $('#enter').textContent=enter
@@ -290,6 +307,7 @@ function squadForm(squad){
 function heading(title,count,action,cls=''){
   return ['head-'+title,JSON.stringify([count,action?.textContent]),()=>{
     const head=el('h2',title+' ',cls)
+    if(!cls)head.prepend(fruit())
     if(count!=null)head.append(el('span',count))
     if(action)head.append(action)
     return head
@@ -299,11 +317,21 @@ function strip(id,title,count,action,...items){
   const root=$('#'+id)||el('section','','column'+(['requests','approvals'].includes(id)?' review':''))
   root.id=id
   root.ariaLabel=title
+  root.onpointerenter=root.onpointerleave=e=>{
+    root.over=e.type==='pointerenter'&&e.pointerType==='mouse'
+    root.querySelector('h2 .fruit').spin(root.over)
+  }
   fill(root,[heading(title,count,action),...items.filter(Boolean)])
+  root.querySelector('h2 .fruit').spin(!!root.over)
   return root
 }
 const breakable=text=>text.split(/(?=@)/).flatMap((part,index)=>index?[el('wbr'),part]:part)
 const none=text=>['none',text,()=>el('p',text,'none')]
+const nothing=text=>['none',text,()=>{
+  const line=el('p','','none')
+  line.append(fruit(),el('span',text))
+  return line
+}]
 function listRow(title,lines,...actions){
   const [name,extra='']=[title].flat()
   const row=el('div','','row'),text=el('span'),strong=el('b'),ops=el('span','','ops'),info=el('div','','metas')
@@ -381,14 +409,14 @@ function accessPage(){
       }]),
     strip('invites','Convites',invitations.length,null,
       ...invitations.map(row=>line('invite-'+row.id,row,row.email,[[memberRole(row),'até '+dayMonth(new Date(row.expires*1000))]],cancel(row))),
-      !invitations.length&&none('Nenhum convite pendente.')),
+      !invitations.length&&nothing('Nenhum convite pendente.')),
     strip('project','Projeto',null,button('Renomear',()=>projectForm(true)),
       ['name',projectName(),()=>el('p',projectName())],heading('Mudanças de acesso',null,null,'sub'),
       ...log.map((entry,index)=>['log-'+(log.length-index),JSON.stringify(entry),()=>{
         const row=el('div','','log'),at=new Date(entry.created)
         row.append(...breakable(entry.actor+' '+entry.action[0].toLowerCase()+entry.action.slice(1)+' '+entry.subject.replaceAll(' · ',', ')),details(dayMonth(at)+' '+clock.format(at)))
         return row
-      }]),!log.length&&none('As alterações de acesso aparecerão aqui.'))
+      }]),!log.length&&nothing('As alterações de acesso aparecerão aqui.'))
   ]
 }
 let formKey,holding
@@ -487,21 +515,84 @@ function renderChannels(){
   setOptions($('#switchChannel'),state.channels.map(c=>[c.id,'#'+c.name]),state.channelId)
   const name='#'+currentChannel().name
   for(const node of [$('#channelName'),$('#topChannel')])setText(node,name)
-  input.placeholder='Mensagem em '+name
-  input.ariaLabel=input.placeholder
+  input.ariaLabel='Mensagem em '+name
 }
 function renderTeam(){
   const invite=$('#invite')
   invite.hidden=!state.admin
-  fill($('#team'),[...state.people.map(name=>['person-'+name,'',()=>el('div',name,'teamLine')]),
-    ...state.bots.map(bot=>['bot-'+bot.handle,JSON.stringify([bot.displayName,bot.pending,readOnly()]),()=>{
+  fill($('#team'),[...state.people.map(name=>['person-'+name,String(variety(name)),()=>{
+    const row=el('div','','teamLine')
+    row.append(mark(name),name)
+    return row
+  }]),
+    ...state.bots.map(bot=>['bot-'+bot.handle,JSON.stringify([bot.displayName,bot.pending,readOnly(),variety('@'+bot.handle)]),()=>{
       const row=readOnly()?el('div','','teamLine'):button('',()=>mention(bot.handle),'teamLine')
+      row.append(mark('@'+bot.handle))
       if(bot.displayName)row.append(bot.displayName+' ',el('small','@'+bot.handle))
       else row.append('@'+bot.handle)
       if(bot.pending)row.append(' ',el('small',bot.pending+' na caixa'))
       if(!readOnly())row.title='Mencionar @'+bot.handle
       return row
     }]),invite])
+  watchBots()
+}
+const patience=6e5
+function busyUntil(m,handle){
+  const notice=m.notices?.[handle]
+  const at=m.receipts?.[handle]==='pending'&&(m.fetched?.[handle]||notice?.status==='sending'&&notice.at)
+  const t=taskOf(m)
+  if(!at||t&&proposalsOf(t).some(e=>e.actor==='@'+handle&&e.created>=m.created))return 0
+  return at+patience>Date.now()?at+patience:0
+}
+let botTimer
+function watchBots(){
+  const busy=new Map()
+  for(const m of state.messages)for(const handle of Object.keys(m.receipts||{})){
+    const until=busyUntil(m,handle)
+    if(until)busy.set(handle,Math.min(until,busy.get(handle)||until))
+  }
+  for(const bot of state.bots)$('#team [data-key="bot-'+bot.handle+'"] .fruit').spin(busy.has(bot.handle))
+  for(const drawing of all('.receipt .fruit'))if(drawing.dataset.until<=Date.now())drawing.remove()
+  clearTimeout(botTimer)
+  if(busy.size)botTimer=setTimeout(watchBots,Math.min(...busy.values())-Date.now())
+}
+let writers=[],typingTimer,typedAt=-3000
+function hush(channel,messages,fresh){
+  writers=writers.filter(w=>w.channel!==channel||!messages.some(m=>m.author===w.name&&fresh(m,w)))
+}
+function heard({channelId:channel,name}){
+  if(name===state.name)return
+  const until=Date.now()+6000,known=writers.find(w=>w.channel===channel&&w.name===name)
+  if(known)known.until=until
+  else writers.push({channel,name,until,since:Date.now()})
+  drawTyping()
+}
+function drawTyping(){
+  const now=Date.now()
+  writers=writers.filter(w=>w.until>now)
+  clearTimeout(typingTimer)
+  if(writers.length)typingTimer=setTimeout(drawTyping,Math.min(...writers.map(w=>w.until))-now)
+  const drawing=name=>['fruit-'+name,String(variety(name)),()=>mark(name,true)]
+  const names=writers.filter(w=>w.channel===state.channelId).map(w=>w.name)
+  const text=names.length>2?names[0]+', '+names[1]+' e mais '+(names.length-2):names.join(' e ')
+  fill($('#typing'),names.length?[drawing(names[0]),['names',text,()=>el('span',text)],
+    ['verb',String(names.length>1),()=>el('span',names.length>1?' estão escrevendo':' está escrevendo')]]:[])
+  for(const {id} of state.channels){
+    const writer=(view!=='chat'||id!==state.channelId)&&writers.find(w=>w.channel===id)
+    fill($('#channels [data-channel="'+id+'"]'),writer?[drawing(writer.name)]:[])
+  }
+}
+function checkOthers(){
+  for(const id of new Set(writers.map(w=>w.channel)))if(id!==state.channelId)
+    api('state?channel='+id).then(({channelId,messages})=>{
+      hush(channelId,messages,(m,w)=>m.created>=w.since)
+      drawTyping()
+    }).catch(()=>{})
+}
+function tellTyping(){
+  if(readOnly()||!input.value.trim()||/^\s*\/(?!\/)/.test(input.value)||performance.now()-typedAt<3000)return
+  typedAt=performance.now()
+  request('typing',{channelId:state.channelId},'POST').catch(()=>{})
 }
 async function openChannel(id){
   channelId=id
@@ -566,6 +657,10 @@ async function refresh(){
     hidePicker()
     closeShortcut()
     $('#messages').replaceChildren()
+    tones.clear()
+  }else if(state){
+    const last=state.messages.at(-1)?.id||0
+    hush(data.channelId,data.messages,m=>m.id>last)
   }
   channelId=data.channelId
   state=data
@@ -612,10 +707,14 @@ const holder=t=>plan(t.agent||t.owner||'Local')
 const variety=name=>Math.max(0,[...state.people,...state.bots.map(b=>'@'+b.handle)].indexOf(name))%6
 const holderStamp=t=>[holder(t),variety(holder(t)),t.status]
 const assigned=t=>t.status!=='queued'&&holder(t)!=='Local'
+function mark(name,spinning=false){
+  const drawing=fruit(spinning)
+  drawing.classList.add('v'+variety(name))
+  return drawing
+}
 function pill(t,text=holder(t)){
-  const root=el('span','','pill'),drawing=fruit(t.status==='running')
-  drawing.classList.add('v'+variety(holder(t)))
-  root.append(drawing,el('span',text))
+  const root=el('span','','pill')
+  root.append(mark(holder(t),t.status==='running'),el('span',text))
   return root
 }
 const lastEvent=(t,...actions)=>t.history.findLast(e=>actions.includes(e.action))
@@ -1257,7 +1356,7 @@ function deliveryHint(bot){
 function checkOpenBot(bot){
   const check=button('Verificar conexão salva',async()=>{
     check.disabled=true
-    const result=el('p','Consultando o OpenBot…')
+    const result=loading(el('p'),'Consultando o OpenBot…')
     check.after(result)
     try{
       const {name,busy}=await api('bots/openbot',{action:'check',handle:bot.handle})
@@ -1351,8 +1450,14 @@ function tieLine(m){
     const fetched=status==='pending'&&m.fetched?.[handle]
     const manual=!m.bot&&state.bots.some(b=>b.handle===handle&&b.platform==='OpenBot'&&b.wakeConfigured===false)
     const label='@'+handle+({replied:' respondeu',ack:' confirmou'}[status]||(fetched?' consultou':': '+(noticeLabels[m.notices?.[handle]?.status]||(manual?'sem aviso automático':'na caixa'))))
-    line.append(status==='replied'?el('span',label,'receipt replied'):
-      button(label,()=>deliveryDetails(handle,status,fetched,m),'act receipt '+status))
+    const receipt=status==='replied'?el('span',label,'receipt replied'):
+      button(label,()=>deliveryDetails(handle,status,fetched,m),'act receipt '+status)
+    const until=busyUntil(m,handle)
+    if(until){
+      receipt.prepend(mark('@'+handle,true))
+      receipt.firstChild.dataset.until=until
+    }
+    line.append(receipt)
   }
   return line
 }
@@ -1377,7 +1482,7 @@ function messageLine(m,voice=true,compact=false){
   time.title=new Date(m.created).toLocaleString('pt-BR')
   const displayName=botNames.get(m.author)
   item.ariaLabel=displayName||plan(m.author)
-  if(voice)author.append(el('strong',displayName||plan(m.author)))
+  if(voice)author.append(mark(plan(m.author)),el('strong',displayName||plan(m.author)))
   if(voice&&displayName)author.append(el('small',m.author))
   author.append(time)
   const quote=compact?null:quoteLine(m),tie=compact?null:tieLine(m)
@@ -1406,7 +1511,7 @@ function replyFrom(m){
 }
 async function showContext(id,from){
   modal('#'+currentChannel().name,'Conversa')
-  const panel=el('div','Carregando…','conversation')
+  const panel=loading(el('div','','conversation'),'Carregando…')
   $('#detail').append(panel)
   try{
     const {messages}=await api('messages/'+id+'/context')
@@ -1426,12 +1531,17 @@ function dayLabel(date){
   if(date.toDateString()===new Date(today.getFullYear(),today.getMonth(),today.getDate()-1).toDateString())return 'Ontem'
   return capital(date.toLocaleDateString('pt-BR',{weekday:'long'}).split('-')[0])+', '+dayMonth(date)
 }
+const tones=new Map()
 function renderMessages(scroll=true){
   const list=$('#messages')
   const end=list.scrollHeight-list.scrollTop-list.clientHeight<60
   const rows=[]
-  if(!state.messages.length)rows.push(['intro','',()=>el('p','Ninguém escreveu aqui ainda. O que for escrito pode virar tarefa.','none')])
-  let day='',author
+  if(!state.messages.length)rows.push(['intro','',()=>{
+    const empty=el('div','','vazia')
+    empty.append(juice(),'Ninguém escreveu aqui ainda. O que for escrito pode virar tarefa.')
+    return empty
+  }])
+  let day='',author,speaker,tone=false
   for(const m of state.messages){
     const date=new Date(m.created)
     if(date.toDateString()!==day){
@@ -1443,15 +1553,21 @@ function renderMessages(scroll=true){
     const t=taskOf(m),delivery=deliveryOf(m)
     const voice=author!==m.author||!!m.replyTo||!!(delivery&&askedBefore(t,delivery))
     author=m.author
+    if(tones.has(m.id))tone=tones.get(m.id)
+    else tones.set(m.id,tone=speaker===m.author?tone:!tone)
+    speaker=m.author
+    const alternate=tone
     const key='message-'+m.id
-    const stamp=JSON.stringify([voice,m.related,t&&[t.status,proposalsOf(t).length],m.receipts,m.fetched,m.notices,m.receipts&&state.bots.map(b=>b.wakeConfigured),m.replyTo&&m.replyTo>=state.messages[0].id,namesVersion])
+    const stamp=JSON.stringify([voice&&variety(plan(m.author)),m.related,t&&[t.status,proposalsOf(t).length],m.receipts,m.fetched,m.notices,m.receipts&&state.bots.map(b=>b.wakeConfigured),m.replyTo&&m.replyTo>=state.messages[0].id,namesVersion])
     rows.push([key,stamp,()=>{
       const row=messageLine(m,voice)
       row.id=key
+      row.classList.toggle('b',alternate)
       return row
     }])
   }
   fill(list,rows)
+  for(const id of tones.keys())if(id<state.messages[0].id)tones.delete(id)
   if(scroll&&end)list.scrollTop=list.scrollHeight
   if(!picker.hidden&&document.activeElement===input)suggest()
 }
@@ -1552,7 +1668,15 @@ function suggest(){
   }),'Mencionar bot')
 }
 input.onclick=suggest
-input.oninput=()=>{resize();suggest()}
+$('#channelName').before(fruit())
+const pressed=fruit()
+$('#send .line').prepend(pressed)
+input.oninput=()=>{
+  resize()
+  suggest()
+  pressed.nudge()
+  tellTyping()
+}
 input.onblur=e=>{if(!picker.contains(e.relatedTarget))hidePicker()}
 input.onkeydown=e=>{
   if(e.isComposing)return
@@ -1729,7 +1853,7 @@ function outboundPanel(bot,bar){
     const controls=[check,url.input,key.input]
     const lock=on=>controls.forEach(c=>c.disabled=on)
     lock(true)
-    check.textContent='Verificando…'
+    loading(check,'Verificando…')
     clearProblem()
     result.replaceChildren()
     try{
@@ -1772,7 +1896,7 @@ function outboundPanel(bot,bar){
   return box
 }
 function connection(handle,platform,token){
-  const status=el('p','Aguardando contato do conector…')
+  const status=loading(el('p'),'Aguardando contato do conector…')
   status.id='botContact'
   status.dataset.handle=handle
   status.role='status'
@@ -1872,7 +1996,7 @@ function plannerLine(name){
   const check=button('Testar conexão',async()=>{
     check.disabled=true
     result.className=''
-    result.textContent='Verificando acesso…'
+    loading(result,'Verificando acesso…')
     try{
       const info=await api('agents/check',{agent:name})
       result.textContent=(info.via==='MCP'?'Agente autorizado, ':'Modelo disponível, ')+info.name+(info.busy?', ocupado':'')
@@ -1890,13 +2014,13 @@ function agentsPage(){
   const rows=[...bots.map(botLine),...requests.filter(b=>!waiting.includes(b)).map(requestLine)]
   return [
     strip('agents','Agentes',bots.length,proposals&&button(admin?'Conectar bot':'Solicitar bot',()=>addBot()),...rows,
-      !rows.length&&none(proposals?'Conecte um bot do OpenBot ou do Grok Bot para conversar nos canais usando @menções.':'Nenhum bot conectado a este projeto.')),
+      !rows.length&&nothing(proposals?'Conecte um bot do OpenBot ou do Grok Bot para conversar nos canais usando @menções.':'Nenhum bot conectado a este projeto.')),
     (admin||squads.length)&&strip('squads','Equipes',squads.length,admin&&bots.length&&button('Nova equipe',()=>squadForm()),
       ...squads.map(squad=>{
         const call=button('Mencionar',()=>mentionSquad(squad))
         call.ariaLabel='Mencionar equipe '+squad.name
         return line('squad-'+squad.name,squad,squad.name,[squad.handles.map(h=>'@'+h)],!readOnly()&&call,admin&&button('Editar',()=>squadForm(squad)))
-      }),!squads.length&&none('Nenhuma equipe ainda.'),
+      }),!squads.length&&nothing('Nenhuma equipe ainda.'),
       ...(admin&&projectId===1?[heading('Planejamento',null,null,'sub'),...['OpenBot','GrokBot','LLM'].map(plannerLine),
         ['planning','',()=>el('p','Estes só escrevem planos. Para pedir um, abra uma tarefa em A fazer.','note after')]]:[])),
     waiting.length&&strip('requests','Pedidos de acesso',waiting.length,null,...waiting.map(requestItem))
@@ -1988,21 +2112,21 @@ function gitManage(){
   }))
 }
 async function pickGit(ticket,account=null,page=1,selected=new Map(),back=1){
-  const loading=el('p','Consultando o GitHub…')
-  loading.role='status'
-  modal(account?'@'+account.name+' no GitHub':'GitHub',account?'Escolher repositórios':'Escolher conta',loading)
+  const wait=loading(el('p'),'Consultando o GitHub…')
+  wait.role='status'
+  modal(account?'@'+account.name+' no GitHub':'GitHub',account?'Escolher repositórios':'Escolher conta',wait)
   holding=()=>selected.size>0
   const root=$('#fields'),reload=(to=page)=>pickGit(ticket,account,to,selected,back)
   try{
     const data=await api('repos',{ticket,installation:account?.id,page,action:'browse'})
-    if(!loading.isConnected)return
+    if(!wait.isConnected)return
     const items=data.repositories||data.installations
     if(!account&&items.length===1&&!data.more&&page===1)return pickGit(ticket,items[0],1,selected,0)
-    loading.remove()
+    wait.remove()
     const connect=async e=>{
       const b=e.currentTarget
       const controls=[...dialog.querySelectorAll('#detail :is(button,input),#decide button')].filter(c=>!c.disabled)
-      b.textContent='Verificando acesso…'
+      loading(b,'Verificando acesso…')
       clearProblem()
       for(const c of controls)c.disabled=true
       try{
@@ -2065,8 +2189,8 @@ async function pickGit(ticket,account=null,page=1,selected=new Map(),back=1){
     if(account)root.append(note('Os bots começam sem acesso.'))
     if(account||selected.size)update()
   }catch(e){
-    if(!loading.isConnected)return
-    loading.remove()
+    if(!wait.isConnected)return
+    wait.remove()
     formBar(gitButton('Renovar autorização','authorize_shared'),gitButton('Reabrir lista','pick','main'))
     showError(e.message)
   }
@@ -2177,7 +2301,7 @@ function repoView(repo){
     form.elements[0].focus()
   }
   const ask=async(target,data,draw)=>{
-    const wait=el('p','Consultando o GitHub…')
+    const wait=loading(el('p'),'Consultando o GitHub…')
     wait.role='status'
     target.replaceChildren(wait)
     let nodes
@@ -2301,7 +2425,7 @@ function approvalItem(item){
   }]
 }
 async function serverPulls(){
-  const list=el('div','Consultando o GitHub…')
+  const list=loading(el('div'),'Consultando o GitHub…')
   modal('Somente leitura','Pull requests',list)
   try{
     const {repo,items}=await api('github',{})
@@ -2336,7 +2460,7 @@ function gitPage(){
         card.append(el('b',repo.name),details(repo.hook?'webhook ativo':'sem webhook',handles?handles+' com acesso':'nenhum bot com acesso'))
         return card
       }]
-    }),!repos.length&&none(fresh?'Configure o login pelo GitHub uma vez para este servidor. Depois, escolha os repositórios em cada projeto.':
+    }),!repos.length&&nothing(fresh?'Configure o login pelo GitHub uma vez para este servidor. Depois, escolha os repositórios em cada projeto.':
       account?'Vincule novos repositórios a este projeto. Você decide o acesso de cada bot.':'Escolha os repositórios que o projeto pode consultar. Os bots começam sem acesso.')),
     queue.length&&strip('approvals','Aprovações',queue.length,null,...queue.map(approvalItem))
   ].filter(Boolean)
@@ -2345,6 +2469,7 @@ function gitPage(){
 function settings(){
   fill($('#settings'),view==='github'?gitPage():view==='access'?accessPage():agentsPage())
 }
+const brand=fruit(true)
 const places={board:'Quadro',agents:'Agentes',access:'Acessos',github:'Integrações'}
 function renderFrame(){
   const small=phone.matches
@@ -2357,6 +2482,9 @@ function renderFrame(){
     home.prepend(picker,find)
     if(picker.contains(focused)||find.contains(focused))focused.focus()
   }
+  const holds=small?home:picker
+  if(brand.parentElement!==holds)holds.prepend(brand)
+  input.placeholder=small?'Mensagem':input.ariaLabel
   const onBoard=view==='board'&&!menu,onChat=view==='chat'&&!menu
   picker.hidden=small&&(!onBoard||finding)
   find.hidden=small&&!(onBoard&&finding)
@@ -2376,6 +2504,7 @@ function renderFrame(){
   else $('#menu').removeAttribute('aria-current')
   $('#menu').ariaExpanded=menu
   selectTab(tab)
+  drawTyping()
   document.title=(view==='chat'?'#'+currentChannel().name:places[view])+', '+projectName()
 }
 phone.onchange=()=>{if(state)renderFrame()}
@@ -2416,8 +2545,9 @@ function connected(on){
   const warning=$('#connection'),problem=$('#problem')
   warning.hidden=on
   if(on&&problem.textContent===warning.textContent)clearProblem()
-  else if(!on&&dialog.open&&!problem.textContent)problem.textContent=warning.textContent
+  else if(!on&&dialog.open&&!problem.textContent)loading(problem,warning.textContent)
 }
+loading($('#connection'),$('#connection').textContent)
 async function boot(){
   const session=await api('session')
   shortcuts=session.shortcuts||[]
@@ -2427,7 +2557,8 @@ async function boot(){
   if(inviteToken&&!first)return openInvitation(session)
   if(!session.name)return loginForm()
   if(!session.projects.length){
-    $('#landing').hidden=$('#noProject').hidden=false
+    openDoor()
+    $('#noProject').hidden=false
     $('#login').hidden=true
     $('#retry').onclick=()=>location.reload()
     $('#leave').onclick=$('#exit').onclick
@@ -2439,6 +2570,7 @@ async function boot(){
   projectId=session.projects.find(p=>p.id===selectedId)?.id||session.projects[0].id
   if(callback||projectId!==selectedId)history.replaceState(null,'','/?project='+projectId)
   await refresh()
+  splash.remove()
   shell.hidden=false
   go(callback?'github':'board')
   if(callback){
@@ -2459,11 +2591,15 @@ async function boot(){
   events.onopen=()=>connected(true)
   events.onmessage=()=>{
     connected(true)
-    refresh().catch(e=>showError(e.message))
+    refresh().then(checkOthers).catch(e=>showError(e.message))
   }
+  events.addEventListener('typing',e=>heard(JSON.parse(e.data)))
   events.onerror=()=>{
     connected(false)
     api('session').then(s=>{if(!s.name||!s.projects.some(p=>p.id===projectId))location.reload()}).catch(()=>{})
   }
 }
-boot().catch(e=>showError(e.message))
+boot().catch(e=>{
+  splash.remove()
+  showError(e.message)
+})

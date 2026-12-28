@@ -12,7 +12,7 @@
 </head>
 <body>
 <section id="landing" class="door" hidden>
- <p class="brand"><svg class="fruit" width="26" height="26" viewBox="0 0 40 40" aria-hidden="true"><g id="fruit"><circle cx="20" cy="20" r="19"/><g><ellipse id="seed" cx="20" cy="10" rx="2.4" ry="4.1"/><use href="#seed" transform="rotate(45 20 20)"/><use href="#seed" transform="rotate(90 20 20)"/><use href="#seed" transform="rotate(135 20 20)"/><use href="#seed" transform="rotate(180 20 20)"/><use href="#seed" transform="rotate(225 20 20)"/><use href="#seed" transform="rotate(270 20 20)"/><use href="#seed" transform="rotate(315 20 20)"/><circle cx="20" cy="20" r="3"/></g></g></svg>maracujá</p><div></div><div></div>
+ <p class="brand">maracujá</p>
  <form class="gate" id="login">
   <h1 id="welcome"></h1>
   <div class="fields">
@@ -32,7 +32,7 @@
 </section>
 <div id="shell" hidden>
  <aside>
-  <div class="projectPicker" id="projectPicker"><svg class="fruit" width="26" height="26" viewBox="0 0 40 40" aria-hidden="true"><use href="#fruit"/></svg><span id="currentProject"></span><select id="workspace" aria-label="Projeto atual"></select></div>
+  <div class="projectPicker" id="projectPicker"><span id="currentProject"></span><select id="workspace" aria-label="Projeto atual"></select></div>
   <div class="find" id="find"><input type="search" id="search" placeholder="Buscar" aria-label="Buscar tarefas" autocomplete="off"><kbd>/</kbd><button type="button" class="act" id="clearSearch" hidden>Limpar</button></div>
   <nav aria-label="Projeto">
    <button data-view="board">Quadro</button>
@@ -65,6 +65,7 @@
    <button class="waiting" id="waiting" hidden></button>
     <div id="messages" aria-live="polite"></div>
     <section id="commandResult" aria-label="Resultado do comando" aria-live="polite" hidden></section>
+    <p id="typing"></p>
     <form id="send">
      <div class="pop" id="suggestions" role="listbox" aria-label="Mencionar bot" hidden></div>
      <div id="replying" hidden><span id="replyText"></span><button type="button" class="act" id="cancelReply" aria-label="Cancelar resposta">Cancelar</button></div>
