@@ -374,8 +374,11 @@ function drawFruit(fruit, t) {
 
 const STILL = [0.93, 3.35, 5.1, 7.05]
 const FRAMES = ['96 84 572 548', '790 202 380 380', '1300 172 430 456', '1866 100 530 530']
-const ACTS = [[0, 2.7], [2.1, 4.6], [4.1, 6.4], [5.6, 8]]
 const SEEDS = [1, 761, 1161, 1521]
+const ACTS = [[[0.1, 2.7, 2.6]], [[2.1, 4.6, 2.5]], [[4.15, 6.4, 2.25]], [[0.3, 4.6, 0.7], [5.6, 8, 2.4]]]
+const PAUSE = 0.4
+const lasting = acts => acts.reduce((sum, [, , time]) => sum + time, 0)
+const ROUND = lasting(ACTS.flat())
 const calm = matchMedia('(prefers-reduced-motion:reduce)')
 const live = new Map()
 const PACE = 1000 / 24
@@ -384,19 +387,20 @@ const watcher = new IntersectionObserver(entries => {
   for (const {target, isIntersecting} of entries) if (live.has(target)) live.get(target).seen = isIntersecting
   wake()
 })
+function moving() {
+  const front = document.querySelector('dialog[open]')
+  return [...live].filter(([svg, item]) => item.seen && (!front || front.contains(svg)))
+}
 function tick(now) {
   pending = false
-  clock = (clock + Math.min(0.1, (now - last) / 1000)) % 8
+  clock += Math.min(0.1, (now - last) / 1000)
   last = now
-  for (const [svg, item] of live) {
-    if (svg.isConnected) item.placed = true
-    else if (item.placed) forget(svg)
-    if (item.seen) item.draw(clock)
-  }
+  tidy()
+  for (const [, item] of moving()) item.draw(clock)
   wake()
 }
 function wake() {
-  if (pending || calm.matches || ![...live.values()].some(item => item.seen)) return
+  if (pending || calm.matches || !moving().length) return
   pending = true
   setTimeout(() => requestAnimationFrame(tick), PACE - 8)
 }
@@ -404,15 +408,22 @@ calm.addEventListener('change', () => {
   for (const item of live.values()) item.rest()
   wake()
 })
+document.addEventListener('close', wake, true)
 function canvas(name, box) {
   const svg = document.createElementNS(NS, 'svg')
   for (const [key, value] of Object.entries({class: name, viewBox: box, 'aria-hidden': 'true'})) svg.setAttribute(key, value)
   return svg
 }
 function animate(svg, draw, rest) {
-  for (const [node, item] of live) if (item.placed && !node.isConnected) forget(node)
+  tidy()
   live.set(svg, {draw, rest, seen: false, placed: false})
   watcher.observe(svg)
+}
+function tidy() {
+  for (const [svg, item] of live) {
+    if (svg.isConnected) item.placed = true
+    else if (item.placed) forget(svg)
+  }
 }
 function forget(svg) {
   live.delete(svg)
@@ -420,8 +431,10 @@ function forget(svg) {
 }
 export function fruit(spinning = false) {
   const svg = canvas('fruit', '334 338 584 584'), parts = fruitParts()
+  let nudged = 0
   svg.append(parts.g)
   svg.turn = t => drawFruit(parts, t)
+  svg.nudge = () => { if (!calm.matches) svg.turn(nudged += 0.09) }
   svg.spin = on => {
     if (on === live.has(svg)) return
     if (on) animate(svg, svg.turn, () => svg.turn(0))
@@ -435,7 +448,7 @@ export function fruit(spinning = false) {
   return svg
 }
 const builders = [build1, build2, build3, build4]
-function scenes(name, box, picked) {
+function drawing(name, box, picked) {
   const svg = canvas(name, box), drawings = []
   let shown = -1
   boiling = []
@@ -443,25 +456,35 @@ function scenes(name, box, picked) {
   serial++
   for (const n of picked) { seedCount = SEEDS[n]; drawings.push([builders[n](), STILL[n]]) }
   const inked = boiling
-  const paint = t => {
-    const v = t === undefined ? 0 : Math.floor(t * BOIL_FPS) % VARIANTS
+  svg.seek = (t, beat = t ?? 0) => {
+    const v = Math.floor(beat * BOIL_FPS) % VARIANTS
     if (v !== shown) {
       for (const [node, variants] of inked) node.setAttribute('d', variants[v])
       shown = v
     }
     for (const [draw, still] of drawings) draw(t ?? still, v)
   }
-  const [n] = picked, [from, to] = picked.length > 1 ? [0, LOOP] : ACTS[n]
-  let beat = -1
-  paint()
-  animate(svg, t => {
-    if (t >= from && t < to) return paint(t)
-    const next = n === 3 && t < 4.7 ? Math.floor(t * BOIL_FPS) : -1
-    if (next >= 0 && next !== beat) paint(t)
-    beat = next
-  }, () => paint())
-  svg.seek = paint
+  svg.seek()
   return svg
 }
-export const scene = n => scenes('scene', FRAMES[n], [n])
-export const juice = () => scenes('scene juice', '0 0 2490 724', [0, 1, 2, 3])
+export function scene(n, mode) {
+  const svg = drawing('scene', FRAMES[n], [n]), acts = mode === 'once' ? ACTS[n].slice(-1) : ACTS[n]
+  const before = mode ? 0 : lasting(ACTS.slice(0, n).flat()), round = mode ? lasting(acts) + PAUSE : ROUND
+  let begun, acting = false
+  animate(svg, t => {
+    begun ??= mode ? t : 0
+    let time = (mode === 'once' ? t - begun : (t - begun) % round) - before
+    const act = time < 0 ? undefined : acts.find(([, , lasts]) => time < lasts || (time -= lasts, false))
+    if (act) svg.seek(act[0] + (act[1] - act[0]) * time / act[2], t)
+    else if (acting) svg.seek(acts.at(-1)[1], t)
+    if (acting && !act && mode === 'once') forget(svg)
+    acting = !!act
+  }, () => svg.seek())
+  if (!calm.matches) svg.seek(mode ? acts[0][0] : acts.at(-1)[1])
+  return svg
+}
+export function juice() {
+  const svg = drawing('scene juice', '0 0 2490 724', [0, 1, 2, 3])
+  animate(svg, t => svg.seek(t % LOOP), () => svg.seek())
+  return svg
+}
