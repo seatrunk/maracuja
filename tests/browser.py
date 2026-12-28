@@ -338,7 +338,7 @@ def run(browser, url, width):
     expect(p.locator('#detail')).to_contain_text('Ativas · Editor')
     expect(p.get_by_label('Chave do OpenBot')).to_have_value('')
     click('Verificar conexão salva')
-    expect(p.locator('#detail')).to_contain_text('OpenBot acessível · Editor')
+    expect(p.locator('#detail')).to_contain_text('OpenBot acessível, Editor')
     p.click('#close')
     menu('[data-view=chat]')
     box.fill('@especialista mensagem para o agente')
