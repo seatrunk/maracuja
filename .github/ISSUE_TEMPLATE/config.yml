@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Reportar vulnerabilidade de segurança / Report a security vulnerability
+    url: https://github.com/seatrunk/maracuja/blob/main/SECURITY.md
+    about: Nunca publique falhas de segurança em issues abertas. Envie para oi@maracuja.cc.
+  - name: Suporte do Maracujá Hospedado / Hosted Cloud Support
+    url: https://maracuja.cc/
+    about: Dúvidas sobre workspaces hospedados em *.maracuja.cc, cobrança ou LGPD (oi@maracuja.cc).

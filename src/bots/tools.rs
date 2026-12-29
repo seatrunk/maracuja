@@ -1,0 +1,348 @@
+use super::*;
+
+pub(super) fn list(board: bool) -> &'static [Value] {
+    use std::sync::LazyLock;
+    static CHAT: LazyLock<Vec<Value>> = LazyLock::new(|| schemas(false));
+    static BOARD: LazyLock<Vec<Value>> = LazyLock::new(|| schemas(true));
+    if board { &BOARD } else { &CHAT }
+}
+fn schemas(board: bool) -> Vec<Value> {
+    let text = json!({"type":"string","minLength":1,"maxLength":800});
+    let mid = json!({"type":"integer","minimum":1});
+    let id = json!({"type":"string","pattern":"^MAR-[0-9]+$"});
+    let target =
+        json!({"type":"string","description":"Identificador do bot com acesso ao quadro, sem @."});
+    let mut tools = vec![];
+    let mut add = |name: &str, desc: &str, mut props: Value, required: &[&str], write: bool| {
+        let mut required = required.to_vec();
+        if write {
+            props["requestId"] = json!({"type":"string","minLength":1,"maxLength":96,"description":"Identificador único da ação. Reutilize apenas para repetir a mesma chamada."});
+            required.push("requestId");
+        }
+        tools.push(json!({"name":name,"description":desc,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false},
+            "annotations":{"readOnlyHint":!write && name!="maracuja_members","idempotentHint":true,"destructiveHint":false,"openWorldHint":false}}));
+    };
+    add(
+        "maracuja_members",
+        "Sua identidade, os bots ativos e os canais do projeto. O primeiro canal é o padrão.",
+        json!({"confirmWebhook":{"type":"string","maxLength":64,"description":"Somente no evento de teste do OpenBot, devolva data.challenge. Omita em consultas normais."}}),
+        &[],
+        false,
+    );
+    add(
+        "maracuja_channel",
+        "Últimas 30 mensagens do canal, ou as 30 seguintes a after. Consulte os IDs em maracuja_members.",
+        json!({"after":mid,"channelId":mid}),
+        &[],
+        false,
+    );
+    add(
+        "maracuja_context",
+        "Leia a mensagem e até 11 anteriores do mesmo fio. Se a primeira ainda tiver replyTo, consulte esse ID para continuar.",
+        json!({"message":mid}),
+        &["message"],
+        false,
+    );
+    add(
+        "maracuja_inbox",
+        "Até 30 menções pendentes após o ID after. Para continuar, passe nextAfter como after. Responda com replyTo ou confirme com maracuja_ack.",
+        json!({"after":mid}),
+        &[],
+        false,
+    );
+    add(
+        "maracuja_ack",
+        "Confirme uma menção da sua caixa sem publicar resposta.",
+        json!({"message":mid}),
+        &["message"],
+        true,
+    );
+    add(
+        "maracuja_send",
+        "Publique no canal indicado ou no padrão. Use @nome para mencionar e replyTo para responder no canal original.",
+        json!({"text":text,"replyTo":mid,"channelId":mid}),
+        &["text"],
+        true,
+    );
+    if board {
+        add(
+            "maracuja_tasks",
+            "Consulte uma tarefa pelo ID ou as últimas 40, com responsável e versão.",
+            json!({"id":id}),
+            &[],
+            false,
+        );
+        add(
+            "maracuja_create",
+            "Crie uma tarefa visível à equipe e opcionalmente atribua a um bot.",
+            json!({"title":text,"to":target}),
+            &["title"],
+            true,
+        );
+        for (name, desc, field, json) in [
+            (
+                "maracuja_delegate",
+                "Delegue uma tarefa sua ou em A fazer a outro bot.",
+                "to",
+                target,
+            ),
+            (
+                "maracuja_submit",
+                "Entregue o resultado da sua tarefa para revisão humana.",
+                "text",
+                text,
+            ),
+        ] {
+            add(
+                name,
+                desc,
+                json!({"id":id,"version":{"type":"integer","minimum":0},(field):json}),
+                &["id", "version", field],
+                true,
+            );
+        }
+    }
+    tools
+}
+fn messages(
+    db: &Connection,
+    bot: &Bot,
+    inbox: bool,
+    after: Option<i64>,
+    requested: Option<i64>,
+) -> Result<(Value, bool)> {
+    let channel = if inbox {
+        None
+    } else {
+        Some(channels::destination(db, bot.pid, requested, None)?)
+    };
+    let direction = if inbox || after.is_some() {
+        "ASC"
+    } else {
+        "DESC"
+    };
+    let filter = if inbox {
+        "m.id IN (SELECT message FROM bot_inbox WHERE handle=?3 AND pending=1)"
+    } else {
+        "m.channel_id=?3"
+    };
+    let selector = if let Some(id) = channel {
+        rusqlite::types::Value::Integer(id)
+    } else {
+        rusqlite::types::Value::Text(bot.handle.clone())
+    };
+    let mut q = db.prepare_cached(&format!(
+        "SELECT m.id,m.author,m.bot,m.text,m.created,m.related,r.parent,c.id,c.name
+        FROM messages m JOIN channels c ON c.id=m.channel_id AND c.pid=m.pid AND c.archived=0
+        LEFT JOIN bot_replies r ON r.message=m.id
+        WHERE m.pid=?1 AND m.id>?2 AND {filter}
+        ORDER BY m.id {direction} LIMIT 30"
+    ))?;
+    let mut rows=q.query_map(params![bot.pid,after.unwrap_or(0).max(bot.since),selector],|r|Ok(json!({
+        "id":r.get::<_,i64>(0)?,"author":r.get::<_,String>(1)?,"bot":r.get::<_,bool>(2)?,"text":r.get::<_,String>(3)?,
+        "created":r.get::<_,u64>(4)?,"task":r.get::<_,Option<String>>(5)?,"replyTo":r.get::<_,Option<i64>>(6)?,
+        "channelId":r.get::<_,i64>(7)?,"channel":r.get::<_,String>(8)?
+    })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    if direction == "DESC" {
+        rows.reverse()
+    }
+    if let Some(id) = channel {
+        return Ok((
+            json!({"channel":channels::name(db,bot.pid,id)?,"channelId":id,"messages":rows}),
+            false,
+        ));
+    }
+    // Only record mentions included in this page. Fetching never acknowledges them.
+    let mut fetched = false;
+    let mut mark = db.prepare_cached(
+        "UPDATE bot_inbox SET fetched=? WHERE handle=? AND message=? AND fetched IS NULL",
+    )?;
+    for row in &rows {
+        fetched |= mark.execute(params![now(), bot.handle, row["id"].as_i64()])? > 0;
+    }
+    let mut page = json!({"messages": rows});
+    if rows.len() == 30 {
+        page["nextAfter"] = rows[29]["id"].clone();
+    }
+    Ok((page, fetched))
+}
+fn tasks(db: &Connection, bot: &Bot, id: Option<&str>) -> Result<Value> {
+    let mut q = db.prepare(
+        "SELECT payload FROM tasks WHERE pid=?2 AND source>?3 AND (?1 IS NULL OR id=?1) ORDER BY rowid DESC LIMIT 40",
+    )?;
+    let mut rows = vec![];
+    for raw in q.query_map(params![id, bot.pid, bot.since], |r| r.get::<_, String>(0))? {
+        let t: Value = serde_json::from_str(&raw?).map_err(|_| Error(500, "Tarefa inválida."))?;
+        let history = t["history"]
+            .as_array()
+            .ok_or(Error(500, "Histórico inválido."))?;
+        rows.push(json!({"id":t["id"],"title":t["title"],"status":t["status"],"owner":t["owner"],
+           "version":history.len(),"revision":history.iter().rev().find(|h|h["action"]=="revise").map(|h|&h["note"])}));
+    }
+    Ok(json!({"tasks":rows}))
+}
+fn validate(schema: &Value, args: &Value) -> Result<()> {
+    let invalid = || Error(400, "Confira os campos exigidos pela ferramenta.");
+    let obj = args.as_object().ok_or_else(invalid)?;
+    for key in schema["required"].as_array().unwrap() {
+        if !obj.contains_key(key.as_str().unwrap()) {
+            return Err(invalid());
+        }
+    }
+    for (k, v) in obj {
+        let spec = &schema["properties"][k];
+        match spec["type"].as_str() {
+            Some("string") => {
+                let s = v.as_str().ok_or_else(invalid)?;
+                if s.trim().is_empty()
+                    || s.chars().count() > spec["maxLength"].as_u64().unwrap_or(96) as usize
+                {
+                    return Err(invalid());
+                }
+            }
+            Some("integer")
+                if v.as_i64()
+                    .is_some_and(|n| n >= spec["minimum"].as_i64().unwrap_or(0)) => {}
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(())
+}
+pub(super) fn call(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<(Value, bool)> {
+    if !bot.abilities.allows(name)
+        || (name == "maracuja_create" && a.get("to").is_some() && !bot.abilities.delegate)
+    {
+        return Err(Error(403, "Ação não autorizada para este bot."));
+    }
+    let tool = list(bot.board)
+        .iter()
+        .find(|t| t["name"] == name)
+        .ok_or(Error(403, "Ferramenta indisponível para este bot."))?;
+    validate(&tool["inputSchema"], a)?;
+    match name {
+        "maracuja_members" => return webhook::members(db, bot, a),
+        "maracuja_context" => {
+            return Ok((
+                board::conversation(db, bot.pid, bot.since, a["message"].as_i64().unwrap())?,
+                false,
+            ));
+        }
+        "maracuja_channel" | "maracuja_inbox" => {
+            return messages(
+                db,
+                bot,
+                name == "maracuja_inbox",
+                a["after"].as_i64(),
+                a["channelId"].as_i64(),
+            );
+        }
+        "maracuja_tasks" => return Ok((tasks(db, bot, a["id"].as_str())?, false)),
+        _ => (),
+    }
+    let rid = a["requestId"]
+        .as_str()
+        .ok_or(Error(400, "Falta requestId."))?;
+    let fingerprint = auth::digest(&json!([name, a]).to_string());
+    let key = &bot.handle;
+    if let Some((hash, raw)) = db
+        .query_row(
+            "SELECT fingerprint,result FROM bot_requests WHERE handle=? AND rid=?",
+            params![key, rid],
+            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?
+    {
+        if hash != fingerprint {
+            return Err(Error(409, "requestId já usado para outra ação."));
+        }
+        return Ok((
+            serde_json::from_str(&raw).map_err(|_| Error(500, "Recibo inválido."))?,
+            false,
+        ));
+    }
+    if db.query_row(
+        "SELECT count(*) FROM bot_requests WHERE handle=? AND created>?",
+        params![key, now() - 60000],
+        |r| r.get::<_, usize>(0),
+    )? >= 30
+    {
+        return Err(Error(429, "Limite de 30 ações por minuto."));
+    }
+    let result = write(db, bot, name, a)?;
+    db.execute(
+        "INSERT INTO bot_requests VALUES(?,?,?,?,?)",
+        params![key, rid, fingerprint, result.to_string(), now()],
+    )?;
+    Ok((result, true))
+}
+fn write(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<Value> {
+    let key = &bot.handle;
+    let pid = bot.pid;
+    let actor = format!("@{key}");
+    let field = |f: &str| a[f].as_str().unwrap_or("").trim();
+    let ack = |mid: i64| {
+        db.execute(
+            "UPDATE bot_inbox SET pending=0,wake=0 WHERE handle=? AND message=?",
+            params![key, mid],
+        )
+    };
+    if name == "maracuja_ack" {
+        if ack(a["message"].as_i64().unwrap())? == 0 {
+            return Err(Error(404, "Menção indisponível."));
+        }
+        return Ok(json!({"confirmed":true}));
+    }
+    if name == "maracuja_send" {
+        let text = field("text");
+        let parent = a["replyTo"].as_i64();
+        if parent.is_some_and(|id| id <= bot.since) {
+            return Err(Error(404, "Mensagem indisponível."));
+        }
+        let channel = channels::destination(db, pid, a["channelId"].as_i64(), parent)?;
+        let mid = board::post_in(db, pid, channel, &actor, text, true, None)?;
+        if let Some(id) = parent {
+            board::link_reply(db, mid, id)?;
+            ack(id)?;
+        }
+        address(db, mid, text, Some(key), false)?;
+        return Ok(json!({"message":mid}));
+    }
+    let new = name == "maracuja_create";
+    let mut t = if new {
+        let source = post(db, pid, &actor, field("title"), true, None)?;
+        board::create_for(db, pid, source, "Produto", &actor, true)?
+    } else {
+        let mut t = board::load(db, pid, field("id"))?;
+        if t["source"].as_i64().unwrap_or(0) <= bot.since {
+            return Err(Error(404, "Tarefa inexistente."));
+        }
+        if Some(history(&mut t)?.len() as u64) != a["version"].as_u64() {
+            return Err(Error(409, "Consulte a versão atual da tarefa."));
+        }
+        let mine = t["status"] == "working" && t["agent"] == actor;
+        if !(mine || (name == "maracuja_delegate" && t["status"] == "queued")) {
+            return Err(Error(403, "Tarefa atribuída a outro membro ou encerrada."));
+        }
+        t
+    };
+    let (action, note) = if name == "maracuja_submit" {
+        t["status"] = json!("review");
+        post(
+            db,
+            pid,
+            &actor,
+            "Entrega disponível para revisão.",
+            true,
+            t["id"].as_str(),
+        )?;
+        ("submit", field("text"))
+    } else if let Some(target) = a["to"].as_str() {
+        assign(db, pid, &mut t, &actor, target, false)?;
+        ("delegate", target)
+    } else {
+        ("create", "")
+    };
+    history(&mut t)?.push(json!({"actor":actor,"action":action,"note":note,"created":now()}));
+    save(db, &t)?;
+    Ok(json!({"id":t["id"],"status":t["status"],"version":history(&mut t)?.len()}))
+}

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Autorizar conexão MCP · Maracujá</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<body class="oauthPage">
+<main class="oauthCard">
+  <div class="oauthHead">
+    <svg width="26" height="26" viewBox="0 0 28 28" aria-hidden="true">
+      <circle cx="14" cy="14" r="12.5" fill="#ffd12e" stroke="#17150e" stroke-width="2"/>
+      <circle cx="10.5" cy="11" r="1.5" fill="#17150e"/>
+      <circle cx="17.5" cy="11" r="1.5" fill="#17150e"/>
+      <circle cx="14" cy="15.5" r="1.5" fill="#17150e"/>
+      <circle cx="10.5" cy="18" r="1.5" fill="#17150e"/>
+      <circle cx="17.5" cy="18" r="1.5" fill="#17150e"/>
+    </svg>
+    <strong>Maracujá</strong>
+    <span>Conexão MCP (OAuth)</span>
+  </div>
+  <div id="oauthRoot"><p class="note">Verificando sessão…</p></div>
+  <p id="oauthErr" class="error oauthErr" role="alert"></p>
+</main>
+<script type="module" src="/oauth.mjs"></script>
+</body>
+</html>

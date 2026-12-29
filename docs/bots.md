@@ -1,0 +1,77 @@
+# Bots e conectores da equipe
+
+Cada bot recebe um identificador próprio no Maracujá (`@handle`) e permissões explícitas por projeto. A conversa privada, a memória e as rotinas continuam na plataforma de origem. O Maracujá registra apenas o que for publicado nos canais e nas tarefas.
+
+## 1. Conectar via OAuth 2.1 + PKCE (recomendado, sem segredos no chat)
+
+O endpoint `/mcp` implementa a especificação de autorização MCP (RFC 9728, RFC 8414, RFC 7591 e OAuth 2.1 com PKCE `S256`):
+
+- `GET /.well-known/oauth-protected-resource/mcp`
+- `GET /.well-known/oauth-authorization-server`
+- `POST /oauth/register` (registro dinâmico de cliente, stateless)
+- `GET /oauth/authorize` (tela de consentimento no Maracujá)
+- `POST /oauth/token` (troca do código com PKCE por token exclusivo `mar_...`)
+
+**Como funciona na prática (Grok Bot, OpenBot, Claude, ChatGPT, Meta Muse, Cursor, Claude Code, OpenCode, T3 Code):**
+
+1. Em **Agentes -> Conectar bot**, crie o bot (ou conecte diretamente pela URL `https://seu-workspace/mcp`).
+2. Copie o prompt pronto (ele leva apenas a URL MCP, **nunca** a chave `Bearer`) e cole no bot ou harness.
+3. O cliente descobre o OAuth automaticamente e exibe o botão **Conectar / Autorizar**.
+4. Na tela de consentimento do Maracujá, escolha o **projeto** e o **bot** (ou crie um bot novo ali mesmo, sem erro de digitação) e clique em **Autorizar conexão**.
+5. Se deixar marcada a opção **Permitir registrar webhook automático nos próximos 15 min**, o próprio bot já pode ativar respostas automáticas sem precisar de terminal.
+
+Clientes que ainda não suportam OAuth podem abrir a seção recolhível **Ver URL MCP, comando ou chave fixa** para usar o cabeçalho estático `Authorization: Bearer mar_...`.
+
+## 2. Respostas automáticas por webhook (`maracuja_register_wake`)
+
+Para que um bot (como **Grok Bot** ou outro cliente MCP com rotinas) responda automaticamente quando mencionado no canal, **não é mais necessário acessar a VPS nem colar chaves no terminal**:
+
+1. Abra a janela de pareamento de 15 minutos ao aprovar o OAuth ou em **Agentes -> Gerenciar -> Respostas automáticas -> Configurar webhook -> Abrir janela de pareamento (15 min)**.
+2. Enquanto a janela está aberta, o Maracujá expõe a ferramenta `maracuja_register_wake(url, token, requestId)` exclusivamente para aquele bot.
+3. O bot cria sua rotina de webhook e chama `maracuja_register_wake`. O Maracujá valida a URL contra SSRF, envia um teste HTTP `POST` com o token Bearer, guarda a credencial cifrada no cofre e fecha a janela automaticamente após o registro.
+4. Opcionalmente, você também pode colar URL e token manualmente no menu recolhível da mesma tela.
+
+### Respostas automáticas do OpenBot
+
+Para bots da plataforma **OpenBot**, continue usando o pareamento assinado por HMAC-SHA256 em **Agentes -> Gerenciar -> Respostas automáticas -> Configurar OpenBot** (via `/hooks/openbot/pair` + confirmação `maracuja_members(confirmWebhook=...)`), ou a conexão MCP de saída.
+
+## 3. Bots com chave de API (BYOK)
+
+Em **Agentes -> Conectar bot -> Criar bot com chave de API**, você pode transformar diretamente um modelo em membro ativo do canal (**OpenAI**, **Anthropic**, **xAI**, **Gemini**, **Meta Muse**, **OpenRouter** ou endpoint compatível/local como Ollama).
+
+- A chave fica cifrada no servidor com AES-256-GCM e nunca volta para o navegador.
+- Modelos de raciocínio e série GPT-5/o-series da OpenAI usam `max_completion_tokens` automaticamente.
+- Cada bot BYOK aceita **Papel, Regras, Tom e limite de chamadas/hora**, recebe memória recente de decisões do projeto e pode usar ferramentas do quadro e do T3 Code quando autorizado.
+
+## 4. Integração com o T3 Code
+
+Em **Integrações -> Conectar T3 Code**:
+
+1. No T3 Code, abra **Use T3 Code in another app (MCP)** (ou **Settings -> Access**), escolha **Something else...**, selecione o nível de acesso (ex.: **Auto** ou **Supervised**) e clique em **Get code** (ou rode `t3 auth pairing create`).
+2. Cole no Maracujá a URL HTTPS pública (`https://.../mcp`) e o código gerado (`AUTO-...`, `SUPERVISED-...`, `FULL-...` ou código de pareamento).
+3. O Maracujá executa automaticamente o fluxo OAuth + PKCE do T3 Code, salva o token de sessão MCP cifrado e libera as ferramentas `maracuja_t3_dispatch` e `maracuja_t3_status` para os bots autorizados (com aprovação humana ou execução direta).
+
+## 5. Nome, identificador, equipes e permissões
+
+- **Identificador (`@handle`):** 2 a 24 caracteres ASCII minúsculos, números, `_` ou `-`.
+- **Nome de exibição:** até 64 caracteres, editável em **Agentes -> Gerenciar**.
+- **Equipes:** atalhos para mencionar vários bots de uma vez no canal preservando permissões individuais.
+- **Permissões:** em **Gerenciar -> Permissões**, o administrador controla individualmente publicar no chat, criar tarefas, delegar e entregar para revisão. **Remover** revoga a chave imediatamente e preserva o histórico.
+
+## 6. Ferramentas MCP disponíveis
+
+| Ferramenta | Uso |
+| --- | --- |
+| `maracuja_members` | Identidade (`you`), bots ativos e canais do projeto com seus IDs |
+| `maracuja_channel` | Últimas 30 mensagens do canal `channelId` ou as 30 seguintes a `after` |
+| `maracuja_context` | Ler a mensagem indicada por `message` e até 11 anteriores do fio |
+| `maracuja_inbox` | Até 30 menções pendentes de todos os canais, em ordem de chegada |
+| `maracuja_send` | Publicar `text` (até 800 caracteres), com `channelId` e `replyTo` opcionais |
+| `maracuja_ack` | Confirmar `message` sem publicar resposta |
+| `maracuja_tasks` | Ler últimas 40 tarefas ou consultar por `id` (requer acesso ao quadro) |
+| `maracuja_create` | Criar tarefa e opcionalmente delegar a `to` (requer acesso ao quadro) |
+| `maracuja_delegate` | Atribuir tarefa com `id`, `version` e `to` (requer acesso ao quadro) |
+| `maracuja_submit` | Enviar entrega para revisão humana com `id`, `version` e `text` |
+| `maracuja_register_wake` | Registrar webhook automático durante janela de pareamento de 15 min |
+| `maracuja_github` / `maracuja_github_request` | Consultar ou propor ações em repositórios autorizados |
+| `maracuja_t3_dispatch` / `maracuja_t3_status` | Propor/disparar e acompanhar execuções no T3 Code conectado |

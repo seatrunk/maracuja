@@ -1,0 +1,2203 @@
+"""Integration tests of the release binary with isolated SQLite and local protocol fixtures."""
+from contextlib import closing
+import base64
+import http.client
+import hashlib
+import hmac
+import http.server
+import json
+import os
+import queue
+import re
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+import urllib.parse
+
+
+class Provider(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, obj, status=200, event=False):
+        self.send_response(status)
+        self.send_header("Content-Type", "text/event-stream" if event else "application/json")
+        self.send_header("Mcp-Session-Id", "session-123")
+        self.end_headers()
+        if event:
+            self.wfile.write(b"event: message\ndata: ")
+        self.wfile.write(json.dumps(obj).encode() + b"\n\n")
+
+    def do_POST(self):
+        body=self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/oauth/mcp/token":
+            form = {k: v[0] for k, v in urllib.parse.parse_qs(body.decode()).items()}
+            saved = getattr(self.server, "t3_auth", None) or {}
+            verifier = form.get("code_verifier", "")
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+            if (
+                form.get("grant_type") != "authorization_code"
+                or form.get("code") != "t3-auth-code-1"
+                or form.get("client_id") != saved.get("client_id")
+                or form.get("redirect_uri") != saved.get("redirect_uri")
+                or form.get("resource") != saved.get("resource")
+                or challenge != saved.get("code_challenge")
+            ):
+                return self.reply({"error": "invalid_grant", "error_description": "Invalid PKCE or code"}, 400)
+            self.server.calls.append(("t3:oauth_token", form))
+            return self.reply({
+                "access_token": "t3mcp-payload.signature",
+                "token_type": "Bearer",
+                "expires_in": 2592000,
+                "scope": "orchestration:read orchestration:operate",
+            })
+        if self.path == "/oauth/mcp/revoke":
+            form = {k: v[0] for k, v in urllib.parse.parse_qs(body.decode()).items()}
+            self.server.calls.append(("t3:revoke", form))
+            self.send_response(200)
+            self.end_headers()
+            return
+        data=json.loads(body)
+        if self.path == "/oauth/mcp/register":
+            self.server.calls.append(("t3:oauth_register", data))
+            return self.reply({
+                "client_id": "t3-client-1",
+                "client_name": data.get("client_name", "MCP"),
+                "redirect_uris": data.get("redirect_uris", []),
+                "grant_types": ["authorization_code"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none",
+            }, 201)
+        if self.path == "/oauth/mcp/decision":
+            dec = data.get("decision", {})
+            auth = data.get("authorization", {})
+            if dec.get("_tag") != "pairing-code" or dec.get("code") != "AUTO-Q8RZ3NWD5KTC" or dec.get("access") != "auto":
+                return self.reply({"message": "The code is invalid or expired."}, 400)
+            self.server.t3_auth = auth
+            self.server.calls.append(("t3:oauth_decision", dec))
+            qs = urllib.parse.urlencode({
+                "code": "t3-auth-code-1",
+                "state": auth.get("state", ""),
+                "iss": f"http://127.0.0.1:{self.server.server_port}",
+            })
+            return self.reply({"redirectTo": f"{auth['redirect_uri']}?{qs}"})
+        if self.path == "/t3code/mcp":
+            if self.headers.get("Authorization") != "Bearer t3mcp-payload.signature":
+                return self.reply({}, 401)
+            method = data["method"]
+            if method == "initialize":
+                if data["params"].get("protocolVersion") != "2025-06-18":
+                    return self.reply({}, 400)
+                return self.reply(dict(id=1, jsonrpc="2.0", result=dict(protocolVersion="2025-06-18")))
+            if self.headers.get("Mcp-Session-Id") != "session-123" or self.headers.get("Mcp-Protocol-Version") != "2025-06-18":
+                return self.reply({}, 400)
+            if method == "notifications/initialized":
+                return self.reply({}, 202)
+            if method == "tools/list":
+                return self.reply(dict(id=data["id"], jsonrpc="2.0", result=dict(tools=[
+                    dict(name="t3_project_list"),
+                    dict(name="t3_create_threads"),
+                    dict(name="t3_thread_send"),
+                    dict(name="t3_thread_interrupt"),
+                ])))
+            if method == "tools/call":
+                name = data["params"]["name"]
+                args = data["params"]["arguments"]
+                self.server.calls.append(("t3code:" + name, args))
+                if name == "t3_project_list":
+                    obj = dict(projects=[dict(id="proj-real-1", title="Maracujá", workspaceRoot="/srv/maracuja")], nextCursor=None)
+                elif name == "t3_create_threads":
+                    th = args["threads"][0]
+                    if th["target"].get("projectId") != "proj-real-1":
+                        return self.reply({}, 400)
+                    obj = dict(threads=[dict(threadId="thr-real-99", runId="run-1", status="running", title="Implementar cache")])
+                elif name == "t3_thread_send":
+                    if args.get("threadId") != "thr-real-99" or not args.get("message"):
+                        return self.reply({}, 400)
+                    obj = dict(threadId="thr-real-99", runId="run-2", status="running", delivery="started")
+                elif name == "t3_thread_interrupt":
+                    if args.get("threadId") != "thr-real-99" or args.get("stop") is not True:
+                        return self.reply({}, 400)
+                    obj = dict(threadId="thr-real-99", runId="run-2", status="interrupt_requested")
+                else:
+                    return self.reply({}, 400)
+                return self.reply(dict(id=data["id"], jsonrpc="2.0", result=dict(structuredContent=obj)))
+            return self.reply({}, 400)
+        if self.path=="/v1/webhooks/agent":
+            timestamp=self.headers["X-OpenBot-Timestamp"]
+            event=self.headers["X-OpenBot-Delivery-Id"]
+            signature=self.headers["X-OpenBot-Signature"]
+            key=b"whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+            expected=hmac.new(key,f"{timestamp}.{event}.".encode()+body,hashlib.sha256).hexdigest()
+            if not hmac.compare_digest("sha256="+expected,signature or ""):
+                return self.reply({"error":"PRIVATE-WEBHOOK-ERROR"},401)
+            if abs(int(timestamp)-time.time())>300 or not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,255}",event):
+                return self.reply({},400)
+            self.server.calls.append(("webhook",dict(event=event,body=data)))
+            if hasattr(self.server,"on_event"):
+                self.server.on_event(data)
+            return self.reply({},202)
+        if self.path == "/anthropic/messages":
+            if self.headers.get("x-api-key") != "test-provider" or self.headers.get("anthropic-version") != "2023-06-01":
+                return self.reply({}, 401)
+            self.server.calls.append(("anthropic", data))
+            return self.reply({
+                "content": [{"type": "text", "text": "Claude respondeu: " + data["model"]}],
+                "usage": {"input_tokens": 120, "output_tokens": 30},
+            })
+        if self.headers.get("Authorization") != "Bearer test-provider":
+            return self.reply({}, 401)
+        if self.path == "/grok-hook":
+            self.server.calls.append(("grok-hook", data))
+            return self.reply({"ok": True}, 202)
+        if self.path == "/openai/chat/completions":
+            self.server.calls.append(("openai", data))
+            msgs = data["messages"]
+            has_tool_reply = any(m.get("role") == "tool" for m in msgs)
+            if not has_tool_reply and data.get("tools") and any("criar tarefa" in str(m.get("content", "")).lower() for m in msgs):
+                return self.reply({
+                    "choices": [{
+                        "message": {
+                            "content": "",
+                            "tool_calls": [{
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "maracuja_create",
+                                    "arguments": json.dumps({"title": "Tarefa criada pelo bot BYOK", "requestId": "byok-tool-1"}),
+                                },
+                            }],
+                        }
+                    }],
+                    "usage": {"total_tokens": 90},
+                })
+            return self.reply({
+                "choices": [{"message": {"content": "OpenAI respondeu com " + data["model"]}}],
+                "usage": {"total_tokens": 110},
+            })
+        if self.path == "/t3/mcp":
+            method = data["method"]
+            if method == "initialize":
+                return self.reply(dict(id=1, jsonrpc="2.0", result=dict(protocolVersion="2025-11-25")))
+            if method == "notifications/initialized":
+                return self.reply({}, 202)
+            if method == "tools/list":
+                return self.reply(dict(id=data["id"], jsonrpc="2.0", result=dict(tools=[
+                    dict(name="list_projects"),
+                    dict(name="start_thread"),
+                    dict(name="message_thread"),
+                    dict(name="stop_thread"),
+                ])))
+            if method == "tools/call":
+                name = data["params"]["name"]
+                args = data["params"]["arguments"]
+                self.server.calls.append(("t3:" + name, args))
+                if name == "list_projects":
+                    obj = dict(projects=[dict(id="proj-1", name="maracuja")])
+                elif name == "start_thread":
+                    obj = dict(threadId="thr-42", summary="Thread iniciada no T3")
+                elif name == "message_thread":
+                    obj = dict(summary="Mensagem entregue na thread thr-42")
+                elif name == "stop_thread":
+                    obj = dict(summary="Thread thr-42 interrompida")
+                else:
+                    return self.reply({}, 400)
+                return self.reply(dict(id=data["id"], jsonrpc="2.0", result=dict(structuredContent=obj)))
+            return self.reply({}, 400)
+        if self.path == "/emails":
+            self.server.mail=data
+            if getattr(self.server,"fail_mail",False):
+                return self.reply({"error":"sensitive-remote-error"},422)
+            return self.reply({"id":"local-email"})
+        if self.path == "/hook":
+            self.server.calls.append(("hook",data))
+            return self.reply({},202)
+        if self.path == "/v1/mcp/team":
+            if self.headers.get("Origin") or "text/event-stream" not in self.headers.get("Accept",""):
+                return self.reply({},400)
+            if data["method"]=="initialize":
+                return self.reply(dict(id=1,jsonrpc="2.0",result=dict(protocolVersion="2025-11-25")))
+            if self.headers.get("Mcp-Session-Id")!="session-123" or self.headers.get("Mcp-Protocol-Version")!="2025-11-25":
+                return self.reply({},400)
+            if data["method"]=="notifications/initialized":
+                return self.reply({},202)
+            if data["method"]=="tools/list":
+                tools=[dict(name="list_agents")]
+                if not getattr(self.server,"no_chats",False):
+                    tools.append(dict(name="send_chat_message"))
+                return self.reply(dict(id=data["id"],jsonrpc="2.0",result=dict(tools=tools)))
+            if data["method"]!="tools/call":
+                return self.reply({},400)
+            name=data["params"]["name"]
+            args=data["params"]["arguments"]
+            self.server.calls.append((name,args))
+            if name=="list_agents":
+                result=dict(structuredContent=dict(agents=[
+                    dict(id="agent-editor",name="Editor",busy=False),
+                    dict(id="agent-grok",name="Grok",busy=True),
+                    dict(id="agent-old",name="Old",deleting=True)]))
+            elif name=="send_chat_message" and args["agentId"]=="agent-editor":
+                if getattr(self.server,"deny_chat",False):
+                    result=dict(isError=True,content=[dict(type="text",text="PRIVATE-REMOTE-ERROR")])
+                else:
+                    result=dict(structuredContent={"messageId":"chat-123"})
+            elif name=="start_task":
+                if not re.fullmatch("maracuja-[0-9a-f]{32}",args["requestId"]):
+                    return self.reply({},400)
+                self.server.awaiting=True
+                result=dict(content=[dict(type="text",text=json.dumps(dict(
+                    receipt="receipt-"+args["agentId"],taskRef="private-ref",state="queued")))])
+            elif name=="wait_for_task":
+                state="running" if self.server.awaiting else self.server.outcome
+                self.server.awaiting=False
+                result=dict(structuredContent=dict(state=state,receipt=args["receipt"] if state!="mismatch" else "other",
+                                answer=getattr(self.server,"plan","plano de "+args["receipt"][8:]) if state!="running" else None))
+            else:
+                return self.reply({},400)
+            return self.reply(dict(id=data["id"],jsonrpc="2.0",result=result),event=name=="start_task")
+        if self.path == "/mcp":
+            method = data["method"]
+            if method == "initialize":
+                return self.reply(dict(id=1, jsonrpc="2.0", result=dict(protocolVersion="2025-06-18")))
+            if self.headers.get("Mcp-Session-Id") != "session-123":
+                return self.reply({}, 400)
+            if method == "notifications/initialized":
+                self.server.ready = True
+                return self.reply({}, 202)
+            params = data["params"]
+            if (self.server.ready and method == "tools/call" and params["name"] == "list_pull_requests"
+                    and params["arguments"]["repo"] == "maracuja" and self.headers.get("X-MCP-Readonly") == "true"):
+                result = dict(content=[dict(type="text", text=json.dumps([dict(number=13, title="Port")]))])
+                return self.reply(dict(id=2, jsonrpc="2.0", result=result), event=True)
+            if method=="tools/list":
+                return self.reply(dict(id=2,jsonrpc="2.0",result=dict(tools=[
+                    dict(name="merge_pull_request",inputSchema=dict(properties={"expectedHeadSha":{}}))])))
+            name=params["name"]
+            args=params["arguments"]
+            writable=self.headers.get("X-MCP-Readonly")!="true"
+            if args.get("repo")=="ausente" and name=="list_pull_requests":
+                return self.reply(dict(id=data["id"],jsonrpc="2.0",result=dict(isError=True,
+                    content=[dict(type="text",text="404 Not Found")])))
+            if args.get("owner")!="seatrunk" or args.get("repo") not in ("maracuja","piloto"):
+                return self.reply({},403)
+            if name=="pull_request_read":
+                obj=dict(head=dict(sha="a"*40),state="open",draft=False)
+            elif writable:
+                self.server.calls.append((name,args))
+                obj=dict(success=True,merged=True)
+            elif name=="list_issues":
+                obj=dict(issues=[dict(number=72,title="Ajustar a busca")])
+            elif name=="list_pull_requests":
+                obj=dict(result=[dict(number=12,title="Revisar fila",head=dict(sha="a"*40),base=dict(ref="main"))])
+            elif name=="list_commits":
+                obj=[dict(sha="b"*40,commit=dict(message="Teste"))]
+            elif name=="list_branches":
+                obj=[dict(name="main")]
+            elif name=="list_releases":
+                obj=[dict(tag_name="v1")]
+            elif name=="actions_list":
+                obj=dict(workflow_runs=[dict(name="CI",id=13,conclusion="success")])
+            elif name=="get_file_contents":
+                obj=dict(content="texto do arquivo")
+            else:
+                return self.reply({},400)
+            return self.reply(dict(id=data["id"],jsonrpc="2.0",result=dict(structuredContent=obj)))
+        if self.path == "/v1/agents/test-bot/messages":
+            if self.headers.get("OpenBot-Protocol-Version") != "7" or data["attachmentDraftIds"]:
+                return self.reply({}, 400)
+            self.server.marker = re.search(r"\[maracuja-[0-9a-f]+\]", data["text"])[0]
+            return self.reply({"accepted": True}, 202)
+        if self.path in ["/grok", "/chat/completions"]:
+            if "rejeitar" in data["messages"][0]["content"]:
+                return self.reply({}, 403)
+            return self.reply({"choices": [{"message": {"content": data["model"] + " respondeu"}}]})
+        self.reply({}, 400)
+
+    def do_GET(self):
+        if self.path == "/v1/models" and self.headers.get("Authorization")=="Bearer test-provider":
+            return self.reply(dict(data=[dict(id="grok")]))
+        if self.path == "/v1/agents/test-bot/conversation":
+            return self.reply({"messages": [dict(role="assistant", text=self.server.marker+" plano"),
+                                            dict(role="assistant", text="Outra conversa")]})
+        self.reply({}, 404)
+
+
+class Workspace(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.db = temp.name + "/maracuja.sqlite"
+        mock = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+        threading.Thread(target=mock.serve_forever, daemon=True).start()
+        self.addCleanup(mock.server_close)
+        self.addCleanup(mock.shutdown)
+        base = "http://127.0.0.1:" + str(mock.server_port)
+        self.mock=mock
+        self.base=base
+        mock.calls=[]
+        mock.outcome="completed"
+        self.env = dict(os.environ, PORT="0", MARACUJA_DATA=temp.name, MARACUJA_EMPTY="1",
+                        OPENBOT_URL=base, OPENBOT_TOKEN="test-provider", OPENBOT_AGENT_ID="test-bot",
+                        LLM_KEY="test-provider", LLM_URL=base+"/chat/completions", LLM_MODEL="modelo",
+                        GROK_URL=base+"/grok", XAI_API_KEY="test-provider", GROK_MODEL="grok",
+                        GITHUB_MCP_URL=base+"/mcp", GITHUB_MCP_TOKEN="test-provider", GITHUB_REPO="seatrunk/maracuja")
+        self.start()
+        self.cookie = ""
+        self.login("admin")
+
+    def start(self,binary="target/release/maracuja"):
+        self.app = subprocess.Popen([binary], env=self.env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop, self.app)
+        self.port = int(self.app.stdout.readline().strip().split(":")[-1])
+
+    def stop(self, app):
+        app.terminate()
+        app.wait(timeout=5)
+        app.stdout.close()
+
+    def req(self, path="state", data=None, status=200, method=None, **headers):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=6)
+        try:
+            conn.request(method or ("POST" if data is not None else "GET"), "/api/"+path,
+                         json.dumps(data) if data is not None else None,
+                         {"Content-Type": "application/json", "Cookie": self.cookie, **headers})
+            r = conn.getresponse()
+            raw = r.read()
+            self.assertEqual(r.status, status, raw)
+            if r.getheader("Set-Cookie"):
+                self.assertIn("HttpOnly", r.getheader("Set-Cookie"))
+                self.cookie = r.getheader("Set-Cookie").split(";")[0]
+            return json.loads(raw) if raw and status < 400 else None
+        finally:
+            conn.close()
+
+    def listen(self, pid=1):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        conn.request("GET", f"/api/events?project={pid}", headers={"Cookie": self.cookie})
+        response = conn.getresponse()
+        self.assertEqual(response.status, 200)
+        events = queue.Queue()
+
+        def read():
+            event = {}
+            try:
+                while line := response.readline().decode():
+                    key, _, value = line.rstrip("\n").partition(": ")
+                    if key in ("event", "data"):
+                        event[key] = value
+                    elif not key and event:
+                        events.put((event.get("event", "message"), event["data"]))
+                        event = {}
+            except (OSError, http.client.HTTPException):
+                pass
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+
+        def close():
+            try:
+                conn.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            reader.join(timeout=3)
+            conn.close()
+
+        self.addCleanup(close)
+        self.assertEqual(events.get(timeout=3), ("message", "refresh"))
+        return events
+
+    def heard(self, events, wait=.6):
+        found = []
+        end = time.monotonic()+wait
+        while (left := end-time.monotonic()) > 0:
+            try:
+                found.append(events.get(timeout=left))
+            except queue.Empty:
+                break
+        return found
+
+    def typed(self, events, timeless=True):
+        kind, data = events.get(timeout=3)
+        self.assertEqual(kind, "typing")
+        notice = json.loads(data)
+        if timeless:
+            self.assertIsInstance(notice.pop("at"), int)
+        return notice
+
+    def login(self, name, invite=None, status=200):
+        self.req("session", dict(name=name, invite=invite, password="exemplo-local-1234"), status)
+
+    def command(self, action, status=200, **fields):
+        return self.req("commands", dict(action=action, **fields), status)
+
+    def task(self, provider, title="Testar API"):
+        task_id = self.command("create", text=title)["id"]
+        self.command("start", id=task_id, version=0, agent=provider)
+        for _ in range(80):
+            item = self.req()["tasks"][0]
+            if item["status"] != "running":
+                return item
+            time.sleep(.05)
+        self.fail("Sem resultado de "+provider)
+
+    def test_invite_email(self):
+        address="a+ultra@example.org"
+        self.assertFalse(self.req("session")["emailInvites"])
+        self.req("invite",dict(email=address),503)
+        self.stop(self.app)
+        directory=os.path.dirname(self.db)
+        with open(os.path.join(directory,"resend.key"),"w") as f:f.write("test-provider\n")
+        self.env.update(CREDENTIALS_DIRECTORY=directory,MARACUJA_MAIL_FROM="team@example.org",
+                        MARACUJA_TEST_MAIL_URL=self.base+"/emails")
+        self.start()
+        self.assertTrue(self.req("session")["emailInvites"])
+        for bad in ("a@example.org,b@example.org","a@example.org\r\nBcc: me@example.org",""):
+            self.req("invite",dict(email=bad),400)
+        self.assertFalse(hasattr(self.mock,"mail"))
+        self.req("projects",dict(action="rename",name="Ultra <alpha>"))
+        self.assertEqual(self.req("invite",dict(email=address,role="viewer")),{"sent":True})
+        message=self.mock.mail
+        self.assertEqual(message["to"],[address])
+        self.assertEqual(message["from"],"Maracujá <team@example.org>")
+        self.assertIn("Ultra &lt;alpha&gt;",message["html"])
+        self.assertNotIn("test-provider",str(message))
+        link=re.search(r"http://127.0.0.1:[0-9]+/#invite=([0-9a-f]{64})",message["text"])
+        self.assertIn(link[0],message["html"])
+        code=link[1]
+        self.assertNotIn(code,json.dumps(self.req()))
+        self.assertNotIn("test-provider",json.dumps(self.req("session")))
+        self.mock.fail_mail=True
+        self.req("invite",dict(email=address),502)
+        self.mock.fail_mail=False
+        self.req("invite/preview",dict(code=re.search(r"#invite=([0-9a-f]{64})",self.mock.mail["text"])[1]),404)
+        self.assertEqual(self.req("invite/preview",dict(code=code))["role"],"viewer")
+        admin=self.cookie
+        self.cookie=""
+        self.login("lia",code)
+        self.assertEqual(self.req()["project"]["role"],"viewer")
+        self.assertNotIn("invitations",self.req()["project"])
+        self.assertFalse(self.req("session")["emailInvites"])
+        self.req("invite",dict(email=address),403)
+        self.req("invite/preview",dict(code=code),404)
+        member=self.cookie
+        self.cookie=admin
+        self.assertEqual(self.req()["project"]["invitations"],[])
+        self.req("projects",dict(action="create",name="Outro"))
+        select={"X-Maracuja-Project":"2"}
+        self.req("invite",dict(email=address),**select)
+        first=re.search(r"#invite=([0-9a-f]{64})",self.mock.mail["text"])[1]
+        self.req("invite",dict(email=address,proposals=True),**select)
+        self.req("invite/preview",dict(code=first),404)
+        pending,=self.req(**select)["project"]["invitations"]
+        self.req("invite/cancel",dict(id=pending["id"]),404)
+        self.req("invite/cancel",dict(id=pending["id"]),**select)
+        self.assertEqual(self.req(**select)["project"]["invitations"],[])
+        fresh=self.req("invite",dict(proposals=True),**select)["code"]
+        self.cookie=member
+        self.assertEqual(self.req("invite/accept",dict(code=fresh))["project"],2)
+        self.assertTrue(self.req(**select)["project"]["proposals"])
+        self.req("invite/preview",dict(code=fresh),404)
+        self.cookie=admin
+        other=self.req("invite",{})["code"]
+        self.login("lia",other,409)
+        self.assertEqual(self.req("invite/preview",dict(code=other))["role"],"member")
+
+    def test_invite_permissions_session(self):
+        owner = self.cookie
+        code = self.req("invite", {})["code"]
+        self.cookie = ""
+        self.req(status=401)
+        self.login("outsider", status=401)
+        self.login("ana", code)
+        self.assertFalse(self.req()["admin"])
+        self.req("invite", {}, 403)
+        self.req("github", {}, 403)
+        self.req("agents/check", {"agent":"GrokBot"}, 403)
+        self.command("message", text="oi")
+        key = self.command("create", source=1)["id"]
+        self.command("start", 403, id=key, agent="LLM", version=0)
+        saved = self.cookie
+        self.req("session", method="DELETE")
+        self.cookie = saved
+        self.req(status=401)
+        self.login("bia", code, 401)
+        self.cookie = owner
+        self.assertEqual(self.req()["messages"][0]["author"], "ana")
+        self.req("commands", {}, 403, Origin="https://invalid.example")
+        self.req(status=403, Host="evil.example")
+        self.req("state?state=test",status=403,**{"Sec-Fetch-Site":"cross-site","Sec-Fetch-Mode":"navigate"})
+
+    def test_board(self):
+        self.command("message", 400, text=" ")
+        self.command("message", 422, actor="bot", text="fake")
+        self.command("create", 404, source=99)
+        item = self.task("LLM")
+        key = item["id"]
+        self.assertEqual(key, self.command("create", source=1)["id"])
+        self.assertEqual(item["status"], "review")
+        self.command("revise", id=key, version=2, text="incluir 403")
+        self.command("start", 400, id=key, version=3)
+        self.command("start", 403, id=key, version=3, agent="Atlas")
+        self.command("start", id=key, version=3, agent="LLM")
+        for _ in range(100):
+            if self.req()["tasks"][0]["status"] == "review":
+                break
+            time.sleep(.02)
+        self.command("approve", 409, id=key, version=2)
+        self.command("approve", id=key, version=5)
+        self.assertEqual(self.command("message", text="/resumo")["data"]["done"],1)
+        self.stop(self.app)
+        self.start()
+        snapshot = self.req()
+        self.assertEqual(snapshot["tasks"][0]["status"], "done")
+        self.assertIn("403", snapshot["tasks"][0]["history"][2]["note"])
+        self.assertEqual(snapshot["tasks"][0]["history"][4]["note"],"modelo respondeu")
+
+    def test_private_shortcuts(self):
+        self.assertEqual(self.req()["people"],["admin"])
+        self.assertNotIn("Atlas",self.req()["agents"])
+        self.assertEqual(self.command("message",text="/resumo")["data"],dict(queued=0,working=0,review=0,done=0))
+        self.assertEqual(self.command("message",text="/pendencias")["data"],[])
+        key=self.register("editor")
+        self.register("sem-contato")
+        self.assertEqual(self.command("message",text="/agentes")["data"],[])
+        self.tool(key,"members")
+        queued=self.command("create",text="Revisar")["id"]
+        working=self.command("create",text="Implementar")["id"]
+        self.command("take",id=working,version=0)
+        done=self.command("create",text="Concluída")["id"]
+        self.command("complete",id=done,version=0)
+        review=self.task("LLM")["id"]
+        prev=self.req()
+        self.assertEqual(self.command("message",text="/RESUMO")["data"],dict(queued=1,working=1,review=1,done=1))
+        self.assertEqual(self.command("message",text="/pendências")["data"],[review,working,queued])
+        self.assertEqual(self.command("message",text="/agentes")["data"],["editor"])
+        self.assertEqual({k for k,_ in self.command("message",text="/ajuda")["data"]},{"/resumo","/pendencias","/agentes","/ajuda"})
+        self.command("message",400,text="/desconhecido @editor")
+        self.assertEqual(self.req(),prev)
+        self.assertFalse(self.tool(key,"inbox")["messages"])
+        self.command("message",text="//ajuda")
+        self.assertEqual(self.req()["messages"][-1]["text"],"/ajuda")
+        self.req("bots",dict(action="revoke",handle="editor"))
+        self.assertEqual(self.command("message",text="/agentes")["data"],[])
+        self.login("ana",self.req("invite",{})["code"])
+        self.assertEqual(self.req()["agents"],[])
+        self.assertEqual(self.req()["people"],["admin","ana"])
+        self.assertEqual(self.command("message",text="/pendencias")["data"],[review,working,queued])
+        self.cookie=""
+        self.command("message",401,text="/resumo")
+
+    def test_connectors(self):
+        self.assertEqual(self.req("github", {})["items"][0]["number"], 13)
+        for provider, answer in [("LLM", "modelo respondeu"), ("GrokBot", "grok respondeu"), ("OpenBot", "plano")]:
+            self.assertEqual(self.task(provider)["history"][-1]["note"], answer)
+        self.assertEqual(self.task("LLM", "rejeitar")["status"], "queued")
+        self.assertNotIn("test-provider", json.dumps(self.req()))
+
+    def test_remote_mcp(self):
+        self.stop(self.app)
+        self.env.update(OPENBOT_MCP_URL=self.base+"/v1/mcp/team", OPENBOT_MCP_KEY="test-provider",
+                        OPENBOT_MCP_AGENT_ID="agent-editor", GROK_OPENBOT_AGENT_ID="agent-grok")
+        self.start()
+        self.assertEqual(self.req()["transports"],{"GrokBot":"MCP","OpenBot":"MCP"})
+        self.assertEqual(self.req("agents/check",dict(agent="OpenBot"))["name"],"Editor")
+        self.assertTrue(self.req("agents/check",dict(agent="GrokBot"))["busy"])
+        self.assertEqual([n for n,a in self.mock.calls],["list_agents"]*2)
+        self.assertEqual(self.task("OpenBot")["history"][-1]["note"],"plano de agent-editor")
+        self.assertEqual(self.task("GrokBot")["history"][-1]["note"],"plano de agent-grok")
+        for outcome in ["waiting_for_person","mismatch","failed"]:
+            self.mock.outcome=outcome
+            self.assertEqual(self.task("GrokBot")["status"],"queued")
+        starts=[a["requestId"] for n,a in self.mock.calls if n=="start_task"]
+        self.assertEqual(len(starts),5)
+        self.assertEqual(len(set(starts)),5)
+        snapshot=json.dumps(self.req())
+        for secret in ["test-provider","private-ref","receipt-agent","/v1/mcp/team"]:
+            self.assertNotIn(secret,snapshot)
+        self.stop(self.app)
+        self.env["GROK_OPENBOT_AGENT_ID"]="agent-old"
+        self.start()
+        self.req("agents/check",dict(agent="GrokBot"),502)
+        self.assertEqual(self.task("GrokBot")["status"],"queued")
+        self.assertEqual(self.mock.calls[-1][0],"list_agents")
+        self.stop(self.app)
+        self.env["OPENBOT_MCP_KEY"]="bad-key"
+        self.start()
+        self.req("agents/check",dict(agent="OpenBot"),502)
+        self.req("agents/check",dict(agent="GrokBot"),502)
+
+    def test_discovery(self):
+        self.stop(self.app)
+        self.env.update(OPENBOT_MCP_URL=self.base+"/v1/mcp/team",OPENBOT_MCP_KEY="test-provider",
+                        GROK_URL=self.base+"/v1/chat/completions")
+        def discover(flag):
+            return json.loads(subprocess.check_output(["target/release/maracuja",flag],env=self.env,timeout=5))
+        self.assertEqual([r["id"] for r in discover("--openbot-agents")],["agent-editor","agent-grok"])
+        self.assertEqual(discover("--grok-models"),["grok"])
+        self.start()
+        self.assertNotIn("OpenBot",self.req()["agents"])
+        self.assertEqual(self.req("agents/check",dict(agent="GrokBot")),dict(via="xAI",name="grok"))
+        self.req("agents/check",dict(agent="Atlas"),403)
+
+    def register(self,handle,board=True,platform="OpenBot"):
+        return self.req("bots",dict(action="add",handle=handle,board=board,platform=platform))["token"]
+
+    def mcp(self,token,method="tools/list",status=200,params=None,**headers):
+        c=http.client.HTTPConnection("127.0.0.1",self.port,timeout=3)
+        try:
+            body=dict(jsonrpc="2.0",method=method,params=params or {})
+            if not method.startswith("notifications/"):
+                body["id"]="one"
+            c.request("POST","/mcp",json.dumps(body),{"Content-Type":"application/json",
+                       "Authorization":"Bearer "+token,**headers})
+            r=c.getresponse()
+            raw=r.read()
+            self.assertEqual(r.status,status,raw)
+            if status==200:
+                obj=json.loads(raw)
+                self.assertEqual(obj["id"],"one")
+                return obj["result"]
+        finally:
+            c.close()
+
+    def tool(self,token,name,error=False,**args):
+        res=self.mcp(token,"tools/call",params={"name":"maracuja_"+name,"arguments":args})
+        self.assertEqual(res.get("isError",False),error,res)
+        if not error:
+            return res["structuredContent"]
+
+    def test_bot_members(self):
+        a=self.register("ana-bot")
+        b=self.register("bia-bot",platform="Grok Bot")
+        c=self.register("chat-only",False)
+        self.assertEqual(self.mcp(a,"initialize")["protocolVersion"],"2025-11-25")
+        self.mcp(a,"notifications/initialized",202)
+        self.assertEqual(len(self.mcp(c)["tools"]),6)
+        self.assertEqual(len(self.mcp(a)["tools"]),10)
+        self.assertIsNone(self.req()["bots"][0]["identityChecked"])
+        self.assertEqual(self.tool(a,"members")["you"],"ana-bot")
+        self.assertTrue(self.req()["bots"][0]["identityChecked"])
+        self.tool(c,"tasks",error=True)
+        self.tool(a,"send",error=True,author="impersonator",text="x",requestId="x")
+        self.mcp(a,status=403,Origin="https://other.example")
+        self.mcp(a,status=403,Cookie=self.cookie)
+        self.req("bots",dict(action="add",platform="MCP",handle="admin"),409)
+        self.req("bots",dict(action="add",platform="MCP",handle="ANA-bot"),409)
+        self.command("message",text="Teste @ANA-bot! @ana-bot conta uma vez. a@bia-bot")
+        inbox=self.tool(a,"inbox")["messages"]
+        self.assertEqual(len(inbox),1)
+        self.assertFalse(self.tool(b,"inbox")["messages"])
+        orig=inbox[0]["id"]
+        self.stop(self.app)
+        self.start()
+        self.assertEqual(self.tool(a,"inbox")["messages"],inbox)
+        args=dict(replyTo=orig,text="Olá @bia-bot",requestId="r1")
+        sent=self.tool(a,"send",**args)
+        self.assertEqual(sent,self.tool(a,"send",**args))
+        self.tool(a,"send",error=True,text="outra",requestId="r1")
+        self.assertFalse(self.tool(a,"inbox")["messages"])
+        reply,=self.tool(b,"inbox")["messages"]
+        self.assertEqual((reply["author"],reply["replyTo"]),("@ana-bot",orig))
+        self.assertEqual(self.tool(b,"channel",after=orig)["messages"],[reply])
+        self.tool(b,"ack",message=reply["id"],requestId="ack")
+        self.assertFalse(self.tool(b,"inbox")["messages"])
+        self.assertNotIn(a,json.dumps(self.req()))
+        with open(self.db,"rb") as f:
+            self.assertNotIn(a.encode(),f.read())
+        new=self.req("bots",dict(action="rotate",handle="ana-bot"))["token"]
+        self.mcp(a,status=401)
+        self.mcp(new)
+        self.assertIsNone(self.req()["bots"][0]["identityChecked"])
+        self.tool(b,"members")
+        self.req("bots",dict(action="revoke",handle="ana-bot"))
+        self.mcp(new,status=401)
+        self.assertEqual(len(self.req()["bots"]),2)
+        code=self.req("invite",{})["code"]
+        self.login("member",code)
+        self.req("bots",dict(action="revoke",handle="bia-bot"),403)
+        self.assertIsNone(self.req()["bots"][0]["seen"])
+        self.assertIsNone(self.req()["bots"][0]["identityChecked"])
+
+    def test_bot_display_names(self):
+        # Older installs have a bot, messages and an active key before names exist.
+        key=self.register("ultra-pm")
+        self.tool(key,"members")
+        self.tool(key,"send",text="Antes da mudança",requestId="before")
+        self.command("message",text="@ultra-pm conferir")
+        self.stop(self.app)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("DROP TABLE bot_display_names")
+        self.start()
+        prior=self.req()
+        self.assertIsNone(prior["bots"][0]["displayName"])
+        rename=dict(action="rename",handle="ultra-pm",displayName="  Ultra   PM  ")
+        self.assertEqual(self.req("bots",rename),dict(renamed=True,handle="ultra-pm"))
+        self.stop(self.app)
+        self.start()
+        current=self.req()
+        self.assertEqual(current["messages"],prior["messages"])
+        self.assertEqual(current["bots"][0],dict(prior["bots"][0],displayName="Ultra PM"))
+        info=self.tool(key,"members")
+        self.assertEqual(info["you"],"ultra-pm")
+        self.assertEqual(info["bots"][0]["displayName"],"Ultra PM")
+        mention,=self.tool(key,"inbox")["messages"]
+        self.tool(key,"send",text="Depois",replyTo=mention["id"],requestId="after")
+        self.assertEqual(self.req()["messages"][-1]["author"],"@ultra-pm")
+        self.assertFalse(self.tool(key,"inbox")["messages"])
+        for invalid in ["x"*65,"@alguem","a\nb","b\u202ec"]:
+            self.req("bots",dict(rename,displayName=invalid),400)
+        self.req("bots",dict(rename,handle="outro"),404)
+        self.req("bots",dict(action="rename",handle="ultra-pm"),400)
+        self.req("bots",dict(action="add",handle="teste",displayName="@admin",platform="OpenBot"),400)
+        self.req("bots",dict(action="add",handle="teste",displayName="Gestão de Produto",platform="OpenBot"))
+        self.assertEqual(self.req()["bots"][0]["displayName"],"Gestão de Produto")
+        self.req("bots",dict(rename,displayName=""))
+        self.assertIsNone(self.req()["bots"][1]["displayName"])
+        self.login("member",self.req("invite",{})["code"])
+        self.req("bots",rename,403)
+
+    def test_conversation_and_receipts(self):
+        a=self.register("editor",False)
+        b=self.register("pesquisa",False,"Grok Bot")
+        self.command("message",status=404,text="@editor",replyTo=1)
+        self.assertFalse(self.req()["messages"])
+        self.command("message",text="@editor @pesquisa revisem")
+        first=self.req()["messages"][0]
+        self.assertEqual(first["receipts"],dict(editor="pending",pesquisa="pending"))
+        self.assertEqual([x["pending"] for x in self.req()["bots"]],[1,1])
+        self.tool(a,"send",text="Minha resposta",requestId="send",replyTo=first["id"])
+        self.tool(b,"ack",message=first["id"],requestId="ack")
+        first,second=self.req()["messages"]
+        self.assertEqual(first["receipts"],dict(editor="replied",pesquisa="ack"))
+        self.command("message",text="nota sem menção",replyTo=second["id"])
+        self.assertFalse(self.tool(a,"inbox")["messages"])
+        self.command("message",text="@editor e o prazo?",replyTo=second["id"])
+        follow,=self.tool(a,"inbox")["messages"]
+        route="messages/%d/context"%follow["id"]
+        context=self.tool(a,"context",message=follow["id"])
+        self.assertEqual(self.req(route),context)
+        self.assertEqual([m["text"] for m in context["messages"]],["@editor @pesquisa revisem","Minha resposta","@editor e o prazo?"])
+        self.tool(a,"context",message=9999,error=True)
+        self.req("messages/9999/context",status=404)
+        cookie=self.cookie
+        self.cookie=""
+        self.req(route,status=401)
+        self.cookie=cookie
+        parent=follow["id"]
+        for n in range(14):
+            self.command("message",text=str(n),replyTo=parent)
+            parent=self.req()["messages"][-1]["id"]
+        self.stop(self.app)
+        self.start()
+        window=self.tool(b,"context",message=parent)["messages"]
+        self.assertEqual([m["text"] for m in window],list(map(str,range(2,14))))
+        self.assertIsNotNone(window[0]["replyTo"])
+
+    def test_bot_delegation(self):
+        a=self.register("editor")
+        b=self.register("revisor")
+        c=self.register("visitante",False)
+        self.tool(c,"create",error=True,title="n",requestId="n")
+        self.tool(a,"create",error=True,title="n",requestId="n",to="visitante")
+        self.assertFalse(self.req()["messages"])
+        self.assertFalse(self.req()["tasks"])
+        job=self.tool(a,"create",title="Conferir plano",requestId="new",to="editor")
+        key=job["id"]
+        self.tool(a,"delegate",id=key,to="revisor",version=job["version"],requestId="pass")
+        current,=self.tool(b,"tasks",id=key)["tasks"]
+        self.assertEqual(current["owner"],"@revisor")
+        self.assertEqual(self.tool(b,"inbox")["messages"][0]["task"],key)
+        self.tool(a,"submit",error=True,id=key,version=2,requestId="wrong",text="não")
+        self.tool(b,"submit",error=True,id=key,version=1,requestId="old",text="não")
+        result=self.tool(b,"submit",id=key,version=2,requestId="ok",text="Revisado")
+        self.assertEqual(result["status"],"review")
+        self.tool(b,"approve",error=True,id=key,version=3,requestId="a")
+        self.command("approve",id=key,version=3)
+        self.assertEqual(self.req()["tasks"][0]["status"],"done")
+        key=self.command("create",text="Uma tarefa")["id"]
+        self.command("delegate",id=key,version=0,agent="@editor")
+        self.assertEqual(self.req()["tasks"][0]["agent"],"@editor")
+        self.command("return",id=key,version=1)
+
+    def test_task_origin(self):
+        token=self.register("editor")
+        default=self.req()["channelId"]
+        channel=self.req("channels",dict(action="create",name="clientes"))["id"]
+        before=int(time.time()*1000)
+        board=self.command("create",text="Pelo quadro")["id"]
+        self.command("message",channelId=channel,text="Pela conversa")
+        message,=self.req(f"state?channel={channel}")["messages"]
+        chat=self.command("create",source=message["id"])["id"]
+        bot=self.tool(token,"create",title="Pelo bot",requestId="origin")["id"]
+        tasks=self.req()["tasks"]
+        self.assertEqual([t["id"] for t in tasks],[bot,chat,board])
+        self.assertEqual([(t["channel"],t["by"]) for t in tasks],
+                         [(default,"@editor"),(channel,message["author"]),(default,self.req()["name"])])
+        self.assertEqual(tasks[1]["created"],message["created"])
+        for t in tasks:
+            self.assertTrue(before<=t["created"]<=int(time.time()*1000))
+        self.command("take",id=chat,version=0)
+        self.assertEqual(self.req()["tasks"][1]["created"],message["created"])
+        with closing(sqlite3.connect(self.db)) as db, db:
+            stored=db.execute("SELECT payload FROM tasks WHERE id=?",(chat,)).fetchone()[0]
+            self.assertFalse({"created","channel","by"}&set(json.loads(stored)))
+            db.execute("PRAGMA foreign_keys=OFF")
+            db.execute("UPDATE tasks SET source=9999 WHERE id=?",(board,))
+            db.execute("UPDATE projects SET revision=revision+1")
+        orphan=self.req()["tasks"][2]
+        self.assertEqual((orphan["id"],orphan["created"],orphan["channel"],orphan["by"]),(board,None,None,None))
+
+    def test_channel_lifecycle_and_bot_delivery(self):
+        token=self.register("ultra-pm")
+        default=self.req()["channelId"]
+        self.assertFalse(self.req()["bots"][0]["wakeConfigured"])
+        self.req("channels",dict(action="remove",id=default),409)
+        for name in ("", "###", "produto!", "a"*41):
+            self.req("channels",dict(action="create",name=name),400)
+        channel=self.req("channels",dict(action="create",name="#Plano  de Ação"))["id"]
+        self.req("channels",dict(action="create",name="plano-de-ação"),409)
+        route=f"state?channel={channel}"
+        self.command("message",text="geral")
+        self.command("message",channelId=channel,text="@ultra-pm teste")
+        self.assertEqual([m["text"] for m in self.req()["messages"]],["geral"])
+        message,=self.req(route)["messages"]
+        mid=message["id"]
+        self.assertEqual(message["receipts"],{"ultra-pm":"pending"})
+        self.assertNotIn("fetched",message)
+        self.assertEqual(self.tool(token,"members")["channels"],self.req()["channels"])
+        self.assertNotIn("fetched",self.req(route)["messages"][0])
+        self.assertFalse(self.mock.calls)
+        mention,=self.tool(token,"inbox")["messages"]
+        self.assertEqual((mention["channelId"],mention["channel"]),(channel,"plano-de-ação"))
+        self.assertTrue(self.req(route)["messages"][0]["fetched"]["ultra-pm"])
+        self.assertEqual(self.req()["bots"][0]["pending"],1)
+        self.req("channels",dict(action="rename",id=channel,name="Equipe"))
+        self.assertEqual(self.tool(token,"context",message=mid)["channel"],"equipe")
+        self.command("message",409,text="errado",channelId=default,replyTo=mid)
+        self.tool(token,"send",error=True,text="errado",channelId=default,replyTo=mid,requestId="wrong")
+        self.tool(token,"send",text="certo",replyTo=mid,requestId="right")
+        self.tool(token,"send",text="outro",channelId=channel,requestId="second")
+        self.assertEqual([m["text"] for m in self.tool(token,"channel",channelId=channel)["messages"]],
+                         ["@ultra-pm teste","certo","outro"])
+        self.assertEqual(self.req(route)["messages"][0]["receipts"],{"ultra-pm":"replied"})
+        self.assertEqual(len(self.tool(token,"channel")["messages"]),1)
+        task=self.command("create",source=mid)["id"]
+        self.command("message",channelId=channel,text="@ultra-pm pendente")
+        self.stop(self.app)
+        self.start()
+        self.assertEqual(self.req(route)["channels"][1]["name"],"equipe")
+        self.req("channels",dict(action="remove",id=channel))
+        self.assertEqual(self.req(route)["channelId"],default)
+        self.assertEqual(self.req()["tasks"][0]["id"],task)
+        self.assertEqual(self.req()["bots"][0]["pending"],0)
+        self.assertFalse(self.tool(token,"inbox")["messages"])
+        self.req(f"messages/{mid}/context",status=404)
+        self.tool(token,"channel",channelId=channel,error=True)
+        self.tool(token,"send",error=True,text="tarde",replyTo=mid,requestId="late")
+        self.command("message",404,text="tarde",channelId=channel)
+        new=self.req("channels",dict(action="create",name="equipe"))["id"]
+        self.assertNotEqual(channel,new)
+        self.req("channels",dict(action="remove",id=default))
+        self.command("message",text="novo padrão")
+        self.assertEqual(self.req()["channelId"],new)
+        self.assertEqual([m["text"] for m in self.req()["messages"]],["novo padrão"])
+
+    def test_channel_upgrade_and_legacy_writes(self):
+        pid=self.req("projects",dict(action="create",name="Segundo"))["id"]
+        headers={"X-Maracuja-Project":str(pid)}
+        self.command("message",text="Primeiro")
+        self.req("commands",dict(action="message",text="Segundo"),**headers)
+        self.stop(self.app)
+        # Recreate the pre-channel schema with two populated projects.
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.executescript("""
+                DROP TRIGGER legacy_message_channel;
+                DROP TRIGGER project_channel;
+                DROP INDEX channel_messages;
+                ALTER TABLE messages DROP COLUMN channel_id;
+                ALTER TABLE bot_inbox DROP COLUMN fetched;
+                DROP TABLE channels;
+            """)
+        self.start()
+        self.assertEqual([m["text"] for m in self.req()["messages"]],["Primeiro"])
+        self.assertEqual([m["text"] for m in self.req(**headers)["messages"]],["Segundo"])
+        self.stop(self.app)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("INSERT INTO messages(text,bot,created,author,pid) VALUES('Antigo',0,1,'Admin',?)",(pid,))
+        self.start()
+        self.assertEqual([m["text"] for m in self.req(**headers)["messages"]],["Segundo","Antigo"])
+
+    def test_channel_permissions(self):
+        channel=self.req("channels",dict(action="create",name="restrito"))["id"]
+        pid=self.req("projects",dict(action="create",name="Segundo"))["id"]
+        headers={"X-Maracuja-Project":str(pid)}
+        self.assertEqual(self.req(**headers)["channels"][0]["name"],"engenharia")
+        self.req("commands",dict(action="message",text="fora",channelId=channel),404,**headers)
+        self.req("channels",dict(action="remove",id=channel),404,**headers)
+        self.req("channels",dict(action="rename",id=channel,name="x"),404,**headers)
+        self.login("membro",self.req("invite",{})["code"])
+        for action in ("create","rename","remove"):
+            self.req("channels",dict(action=action,id=channel,name="outro"),403)
+        self.command("message",channelId=channel,text="oi")
+
+    def test_typing_reaches_only_the_project(self):
+        admin=self.cookie
+        channel=self.req("channels",dict(action="create",name="produto"))["id"]
+        old=self.req("channels",dict(action="create",name="antigo"))["id"]
+        self.req("channels",dict(action="remove",id=old))
+        pid=self.req("projects",dict(action="create",name="Segundo"))["id"]
+        other={"X-Maracuja-Project":str(pid)}
+        foreign=self.req(**other)["channelId"]
+        member_code=self.req("invite",{})["code"]
+        viewer_code=self.req("invite",dict(role="viewer"))["code"]
+        self.login("lia",member_code)
+        member=self.cookie
+        self.login("caio",viewer_code)
+        viewer=self.cookie
+        before=self.req()["revision"]
+        watching=self.listen()
+        self.cookie=admin
+        here,there=self.listen(),self.listen(pid)
+        self.cookie=member
+        began=int(time.time()*1000)
+        self.req("typing",dict(channelId=channel),204)
+        ended=int(time.time()*1000)
+        notices=[self.typed(events,False) for events in (here,watching)]
+        self.assertEqual(notices[0],notices[1])
+        at=notices[0].pop("at")
+        self.assertIs(type(at),int)
+        self.assertTrue(began<=at<=ended,(began,at,ended))
+        self.assertEqual(notices[0],dict(channelId=channel,name="lia"))
+        self.assertEqual(self.heard(here)+self.heard(watching,.1)+self.heard(there,.1),[])
+        self.assertEqual(self.req()["revision"],before)
+        for refused in (foreign,old,999):
+            self.req("typing",dict(channelId=refused),404)
+        self.req("typing",dict(channelId=foreign),403,**other)
+        for body in (dict(channelId=channel,text="rascunho"),{},dict(channelId="x")):
+            self.req("typing",body,422)
+        self.cookie=viewer
+        self.req("typing",dict(channelId=channel),403)
+        self.cookie=""
+        self.req("typing",dict(channelId=channel),401)
+        self.assertEqual(self.heard(here)+self.heard(watching,.1)+self.heard(there,.1),[])
+        self.cookie=admin
+        self.req("typing",dict(channelId=foreign),204,**other)
+        self.assertEqual(self.typed(there),dict(channelId=foreign,name="admin"))
+        self.assertEqual(self.heard(here)+self.heard(watching,.1),[])
+        self.assertEqual(self.req()["revision"],before)
+        self.command("message",text="oi",channelId=channel)
+        self.assertEqual(here.get(timeout=3),("message","refresh"))
+
+    def test_typing_stops_when_access_ends(self):
+        admin=self.cookie
+        channel=self.req()["channelId"]
+        self.login("lia",self.req("invite",{})["code"])
+        member=self.cookie
+        removed=self.listen()
+        self.cookie=admin
+        control=self.listen()
+        self.req("typing",dict(channelId=channel),204)
+        notice=dict(channelId=channel,name="admin")
+        self.assertEqual(self.typed(removed),notice)
+        self.assertEqual(self.typed(control),notice)
+        self.req("projects",dict(action="remove",name="lia"))
+        self.assertEqual(control.get(timeout=3),("message","refresh"))
+        self.req("typing",dict(channelId=channel),204)
+        self.assertEqual(self.typed(control),notice)
+        self.assertNotIn("typing",[kind for kind,_ in self.heard(removed)])
+        self.req("projects",dict(action="grant",name="lia",grant=dict(role="member")))
+        self.assertEqual(removed.get(timeout=3),("message","refresh"))
+        self.assertEqual(control.get(timeout=3),("message","refresh"))
+        self.req("typing",dict(channelId=channel),204)
+        self.assertEqual(self.typed(removed),notice)
+        self.assertEqual(self.typed(control),notice)
+        self.cookie=member
+        self.req("session",method="DELETE")
+        self.cookie=admin
+        self.assertEqual(control.get(timeout=3),("message","refresh"))
+        self.req("typing",dict(channelId=channel),204)
+        self.assertEqual(self.typed(control),notice)
+        self.assertNotIn("typing",[kind for kind,_ in self.heard(removed)])
+
+    def test_animation_module(self):
+        conn=http.client.HTTPConnection("127.0.0.1",self.port,timeout=6)
+        self.addCleanup(conn.close)
+        conn.request("GET","/maracujas.mjs")
+        response=conn.getresponse()
+        self.assertEqual(response.status,200)
+        self.assertEqual(response.getheader("Content-Type"),"text/javascript; charset=utf-8")
+        with open("web/maracujas.mjs","rb") as source:
+            self.assertEqual(response.read(),source.read())
+
+    def test_interface_weight(self):
+        files=("index.html","style.css","app.mjs","maracujas.mjs","gabarito.woff2")
+        self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),300_000)
+
+    def test_automatic_openbot(self):
+        url=self.base+"/v1/mcp/team"
+        token=self.register("editor")
+        self.stop(self.app)
+        self.env["OPENBOT_MCP_URL"]=url
+        self.start()
+        data=dict(handle="editor",url=url,key="test-provider",agent="agent-editor")
+        def setup(action,status=200,**fields):
+            return self.req("bots/openbot",dict(data,action=action,**fields),status)
+        for invalid in (self.base+"/hook","https://localhost/v1/mcp/abc","https://openbot.run.evil.test/v1/mcp/foo",
+                        "https://hooks.openbot.run/v1/mcp/abc?key=x","https://user@hooks.openbot.run/v1/mcp/abc"):
+            setup("discover",400,url=invalid)
+        setup("discover",400,key="bad")
+        self.mock.no_chats=True
+        setup("discover",400)
+        self.mock.no_chats=False
+        self.assertEqual([a["name"] for a in setup("discover")["agents"]],["Editor","Grok"])
+        setup("enable",400,agent="agent-old")
+        self.command("message",text="@editor antiga")
+        setup("enable")
+        self.assertEqual(self.req()["bots"][0]["automatic"],"Editor")
+        self.assertNotIn("test-provider",json.dumps(self.req()))
+        with closing(sqlite3.connect(self.db)) as db:
+            raw=db.execute("SELECT credential FROM openbot_routes").fetchone()[0]
+            self.assertNotIn(b"test-provider",raw)
+            self.assertNotIn(url.encode(),raw)
+        self.stop(self.app)
+        self.start()
+        self.assertTrue(self.req()["bots"][0]["wakeConfigured"])
+        self.assertEqual(setup("check"),dict(name="Editor",busy=False))
+        self.mock.no_chats=True
+        setup("check",400)
+        self.mock.no_chats=False
+        second=self.register("other")
+        self.tool(second,"send",text="@editor de bot",requestId="bot")
+        channel=self.req("channels",dict(action="create",name="teste"))["id"]
+        owner=self.cookie
+        self.login("lia",self.req("invite",{})["code"])
+        setup("check",403)
+        setup("retry",403,message=1)
+        setup("disable",403)
+        setup("discover",403)
+        self.command("message",text="@editor conteúdo privado",channelId=channel)
+        self.cookie=owner
+        for _ in range(80):
+            if self.req()["bots"][0]["wake"]=="accepted":break
+            time.sleep(.05)
+        else:self.fail("O aviso não foi aceito")
+        notice,=[a for n,a in self.mock.calls if n=="send_chat_message"]
+        self.assertEqual(notice["agentId"],"agent-editor")
+        self.assertIn("[3]",notice["text"])
+        self.assertNotIn("conteúdo privado",notice["text"])
+        self.assertEqual(self.req(f"state?channel={channel}")["messages"][0]["notices"]["editor"]["status"],"accepted")
+        setup("retry",409,message=3)
+        setup("retry",409,message=2)
+        self.tool(token,"send",text="resposta",replyTo=3,requestId="reply")
+        setup("retry",409,message=3)
+        self.assertEqual(self.req(f"state?channel={channel}")["messages"][0]["receipts"]["editor"],"replied")
+        setup("disable")
+        self.assertFalse(self.req()["bots"][0]["wakeConfigured"])
+        setup("enable",pending=True)
+        for _ in range(80):
+            if self.req()["bots"][0]["wake"]=="accepted":break
+            time.sleep(.05)
+        notices=[a for n,a in self.mock.calls if n=="send_chat_message"]
+        self.assertEqual(len(notices),2)
+        self.assertIn("[1]",notices[1]["text"])
+        self.req("bots",dict(action="revoke",handle="editor"))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM openbot_routes").fetchone()[0],0)
+
+    def test_openbot_webhook(self):
+        token=self.register("ultra-pm")
+        other=self.register("outro")
+        hook=self.base+"/v1/webhooks/agent"
+        secret="whsec_"+"A"*43+"="
+        self.stop(self.app)
+        self.env["OPENBOT_TEST_WEBHOOK"]=hook
+        self.start()
+        def setup(action,status=200,**kw):
+            return self.req("bots/openbot",dict(handle="ultra-pm",action=action,**kw),status)
+        def pair(ticket,status=200,url=hook,**headers):
+            conn=http.client.HTTPConnection("127.0.0.1",self.port,timeout=5)
+            try:
+                conn.request("POST","/hooks/openbot/pair",json.dumps(dict(url=url,key=secret)),
+                    {"Content-Type":"application/json","Authorization":"Bearer "+ticket,**headers})
+                res=conn.getresponse()
+                self.assertEqual(res.status,status,res.read())
+            finally:conn.close()
+        def current():
+            return next(b for b in self.req()["bots"] if b["handle"]=="ultra-pm")
+        self.command("message",text="@ultra-pm antiga")
+        self.command("message",text="@ultra-pm teste")
+        owner=self.cookie
+        self.login("lia",self.req("invite",{})["code"])
+        setup("pair",403)
+        self.cookie=owner
+        setup("pair",pending=True)
+        ticket=self.tool(token,"members")["webhookTicket"]
+        self.assertNotIn(ticket,json.dumps(self.req()))
+        self.assertNotIn("webhookTicket",self.tool(other,"members"))
+        for url in ("http://hooks.openbot.run/v1/webhooks/foo","https://hooks.openbot.run.evil.test/v1/webhooks/foo",
+            "https://hooks.openbot.run/v1/webhooks/foo?x=1","https://hooks.openbot.run/v1/webhooks/../mcp",
+            "https://hooks.openbot.run/v1/webhooks/foo/secret","http://127.0.0.1/hook"):
+            pair(ticket,400,url=url)
+        pair(ticket,403,Origin="https://example.org")
+        pair(ticket,403,Cookie="x=1")
+        pair(ticket)
+        pair(ticket,409)
+        first,=self.mock.calls
+        proof=first[1]["body"]["data"]["challenge"]
+        self.assertFalse(current()["wakeConfigured"])
+        self.assertTrue(current()["pairing"]["sent"])
+        self.assertNotIn(proof,json.dumps(self.req()))
+        self.tool(other,"members",error=True,confirmWebhook=proof)
+        self.tool(token,"members",error=True,confirmWebhook="wrong")
+        self.assertFalse(current()["wakeConfigured"])
+        def respond(event):
+            if event["type"]!="mention.created" or event["data"]["handle"]!="ultra-pm":return
+            messages=self.tool(token,"inbox")["messages"]
+            for msg in messages:
+                if not msg["bot"] and msg["id"] in event["data"]["ids"]:
+                    self.tool(token,"send",text="Recebido",replyTo=msg["id"],requestId="m-ultra-pm-"+str(msg["id"]))
+        self.mock.on_event=respond
+        self.assertTrue(self.tool(token,"members",confirmWebhook=proof)["webhookConfirmed"])
+        self.tool(token,"members",error=True,confirmWebhook=proof)
+        for _ in range(100):
+            if current()["wake"]=="accepted":break
+            time.sleep(.05)
+        else:self.fail("aviso do webhook ausente")
+        self.assertTrue(current()["webhook"])
+        self.assertIsNone(current()["pairing"])
+        self.assertEqual(self.req()["messages"][1]["receipts"]["ultra-pm"],"replied")
+        self.assertEqual(self.req()["messages"][0]["receipts"]["ultra-pm"],"pending")
+        self.assertEqual(self.mock.calls[1][1]["body"]["data"],dict(handle="ultra-pm",ids=[2]))
+        self.assertNotEqual(first[1]["event"],self.mock.calls[1][1]["event"])
+        with closing(sqlite3.connect(self.db)) as db:
+            raw=db.execute("SELECT credential FROM openbot_routes").fetchone()[0]
+            self.assertNotIn(secret.encode(),raw)
+            self.assertNotIn(hook.encode(),raw)
+            db.execute("UPDATE bots SET last_wake=0")
+            db.commit()
+        self.stop(self.app)
+        self.start()
+        self.tool(other,"send",requestId="other",text="@ultra-pm bot")
+        self.command("message",text="@ultra-pm privada")
+        for _ in range(100):
+            if self.req()["messages"][-1]["text"]=="Recebido":break
+            time.sleep(.05)
+        self.assertEqual(len(self.mock.calls),3)
+        self.assertEqual(self.mock.calls[2][1]["body"]["data"]["ids"],[5])
+        self.assertEqual(self.req()["messages"][-2]["receipts"]["ultra-pm"],"replied")
+        self.assertNotIn(secret,json.dumps(self.req()))
+        setup("webhook",502,url=hook,key="Z"*44)
+        self.assertIn("Assinatura",current()["pairing"]["failure"])
+        self.assertTrue(current()["webhook"])
+        self.assertNotIn("PRIVATE-WEBHOOK-ERROR",json.dumps(self.req()))
+        setup("cancel")
+        setup("disable")
+        self.assertFalse(current()["webhook"])
+        setup("pair")
+        ticket=self.tool(token,"members")["webhookTicket"]
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE openbot_pairing SET expires=0")
+            db.commit()
+        pair(ticket,409)
+        setup("pair")
+        ticket=self.tool(token,"members")["webhookTicket"]
+        self.req("bots",dict(handle="ultra-pm",action="rotate"))
+        pair(ticket,409)
+
+    def test_openbot_retry(self):
+        url=self.base+"/v1/mcp/team"
+        token=self.register("ultra-pm")
+        self.stop(self.app)
+        self.env["OPENBOT_MCP_URL"]=url
+        self.start()
+        self.req("bots/openbot",dict(handle="ultra-pm",action="enable",url=url,key="test-provider",agent="agent-editor"))
+        def wait(status):
+            for _ in range(80):
+                msg=self.req()["messages"][0]
+                notice=msg.get("notices",{}).get("ultra-pm",{})
+                if notice.get("status")==status:return notice
+                time.sleep(.05)
+            self.fail(str(msg))
+        retry=dict(action="retry",handle="ultra-pm",message=1)
+        self.mock.deny_chat=True
+        self.command("message",text="@ultra-pm teste")
+        self.assertIn("Chats",wait("unknown")["reason"])
+        self.assertNotIn("PRIVATE-REMOTE-ERROR",json.dumps(self.req()))
+        self.req("bots/openbot",retry,409)
+        self.stop(self.app)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE bots SET last_wake=0")
+            db.execute("UPDATE bot_notices SET attempt=attempt-61000")
+            db.commit()
+        self.mock.deny_chat=False
+        self.start()
+        self.assertEqual(wait("unknown")["status"],"unknown")
+        self.req("bots/openbot",retry)
+        self.assertIsNone(wait("accepted")["reason"])
+        first,second=[a for n,a in self.mock.calls if n=="send_chat_message"]
+        self.assertNotEqual(first["requestId"],second["requestId"])
+        self.assertEqual(first["text"],second["text"])
+        self.assertEqual(self.tool(token,"members")["you"],"ultra-pm")
+        mid=self.tool(token,"inbox")["messages"][0]["id"]
+        for _ in range(2):
+            self.tool(token,"send",replyTo=mid,requestId="m-ultra-pm-1",text="ok")
+        self.assertEqual(len(self.req()["messages"]),2)
+        self.assertEqual(self.req()["messages"][0]["receipts"]["ultra-pm"],"replied")
+
+    def test_openbot_batches_and_pagination(self):
+        token=self.register("editor")
+        for i in range(31):
+            self.command("message",text=f"@editor {i}")
+        self.stop(self.app)
+        self.env["MARACUJA_WAKES"]=json.dumps({"editor":dict(url=self.base+"/v1/mcp/team",
+            key="test-provider",agent="agent-editor")})
+        self.start()
+        for _ in range(80):
+            if self.req()["bots"][0]["wake"]=="accepted":break
+            time.sleep(.05)
+        notice,=[a for n,a in self.mock.calls if n=="send_chat_message"]
+        self.assertIn(str(list(range(1,31))),notice["text"])
+        page=self.tool(token,"inbox")
+        self.assertEqual(page["nextAfter"],30)
+        self.assertNotIn("fetched",self.req()["messages"][-1])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT message FROM bot_inbox WHERE wake=1").fetchall(),[(31,)])
+        last=self.tool(token,"inbox",after=page["nextAfter"])
+        self.assertEqual([m["id"] for m in last["messages"]],[31])
+        self.assertNotIn("nextAfter",last)
+        self.assertTrue(self.req()["messages"][-1]["fetched"]["editor"])
+
+    def test_native_notifications(self):
+        a=self.register("editor")
+        b=self.register("analista",platform="Grok Bot")
+        self.stop(self.app)
+        self.env["MARACUJA_WAKES"]=json.dumps({
+            "editor":dict(url=self.base+"/v1/mcp/team",key="test-provider",agent="agent-editor"),
+            "analista":dict(url=self.base+"/hook",key="test-provider")})
+        self.start()
+        self.assertTrue(all(bot["wakeConfigured"] for bot in self.req()["bots"]))
+        channel=self.req("channels",dict(action="create",name="pesquisa"))["id"]
+        self.command("message",channelId=channel,text="@editor @analista conteúdo privado do canal")
+        for _ in range(60):
+            if all(bot["wake"]=="accepted" for bot in self.req()["bots"]):
+                break
+            time.sleep(.05)
+        else:
+            self.fail("Avisos sem confirmação")
+        self.assertEqual(sorted(n for n,_ in self.mock.calls),["hook","send_chat_message"])
+        self.assertNotIn("conteúdo privado",str(self.mock.calls))
+        self.assertNotIn("test-provider",json.dumps(self.req()))
+        self.assertEqual(self.tool(a,"inbox")["messages"][0]["id"],1)
+        self.tool(a,"send",text="@analista resposta",requestId="ping")
+        self.command("message",text="@analista")
+        time.sleep(.2)
+        self.assertEqual(len(self.mock.calls),2)
+        self.assertEqual(len(self.tool(b,"inbox")["messages"]),3)
+
+    @unittest.skipUnless(os.environ.get("PREVIOUS_BINARY"),"set PREVIOUS_BINARY to test migration from 0.5.1")
+    def test_upgrade_projects(self):
+        self.stop(self.app)
+        os.remove(self.db)
+        self.cookie=""
+        self.start(os.environ["PREVIOUS_BINARY"])
+        self.login("admin")
+        admin=self.cookie
+        token=self.register("ultra-pm")
+        self.command("message",text="Olá @ultra-pm")
+        self.command("create",text="Revisar plano")
+        self.login("ana",self.req("invite",{})["code"])
+        before=self.req()
+        self.stop(self.app)
+        self.start()
+        after=self.req()
+        for field in ("messages","tasks","people","name","admin"):
+            self.assertEqual(before[field],after[field])
+        self.assertEqual(after["bots"][0]["owner"],"admin")
+        self.assertEqual(self.tool(token,"inbox")["messages"][0]["text"],"Olá @ultra-pm")
+        self.cookie=admin
+        self.assertTrue(self.req()["bots"][0]["mine"])
+
+    def test_github_project_permissions(self):
+        admin=self.cookie
+        bot=self.register("editor")
+        def call(action,status=200,**kw):
+            return self.req("repos",dict(action=action,**kw),status)
+        name="seatrunk/piloto"
+        call("connect",400,repo="../piloto",token="test-provider")
+        call("connect",502,repo=name,token="bad-token")
+        repo=call("connect",repo=name,token="test-provider")["id"]
+        self.assertNotIn("test-provider",json.dumps(self.req()))
+        self.stop(self.app)
+        with open(self.db,"rb") as f:
+            self.assertNotIn(b"test-provider",f.read())
+        self.start()
+        self.assertEqual(len(self.req()["integrations"]["repos"]),1)
+        for kind in ["pulls","issues","commits","branches","actions","releases"]:
+            self.assertEqual(len(call("query",id=repo,kind=kind)["items"]),1)
+        other=self.req("projects",dict(action="create",name="Outro"))["id"]
+        self.req("repos",dict(action="query",id=repo,kind="issues"),403,**{"X-Maracuja-Project":str(other)})
+        self.tool(bot,"github",repo=name,kind="issues",error=True)
+        call("grant",id=repo,handle="editor",enabled=True)
+        self.assertEqual(len(self.mcp(bot)["tools"]),11)
+        self.assertEqual(self.tool(bot,"github",repo=name,kind="issues")["items"][0]["number"],72)
+        self.tool(bot,"github",repo=name,kind="file",path="a.rs",error=True)
+        self.tool(bot,"github_request",repo=name,kind="issue",requestId="a",title="A",error=True)
+        call("grant",id=repo,handle="editor",enabled=True,code=True,propose=True)
+        self.assertEqual(len(self.mcp(bot)["tools"]),12)
+        self.assertEqual(self.tool(bot,"github",repo=name,kind="file",path="a.rs")["text"],"texto do arquivo")
+        args=dict(repo=name,kind="merge",number=12,sha="a"*40,requestId="abc")
+        req=self.tool(bot,"github_request",**args)
+        self.assertEqual(self.tool(bot,"github_request",**args),req)
+        self.assertEqual(self.mock.calls,[])
+        self.login("ana",self.req("invite",{})["code"])
+        call("approve",403,id=req["id"])
+        self.assertIsNone(self.req()["integrations"])
+        self.cookie=admin
+        op=call("inspect",id=req["id"])
+        self.assertEqual(op["arguments"]["expectedHeadSha"],"a"*40)
+        call("approve",id=req["id"],sha="c"*40)
+        call("approve",409,id=req["id"])
+        self.assertEqual(self.mock.calls,[("merge_pull_request",dict(expectedHeadSha="a"*40,
+            owner="seatrunk",repo="piloto",pullNumber=12,merge_method="squash"))])
+        changed=self.tool(bot,"github_request",**dict(args,requestId="new",sha="b"*40))
+        call("approve",502,id=changed["id"])
+        call("approve",409,id=changed["id"])
+        self.assertEqual(len(self.mock.calls),1)
+        call("reject",id=changed["id"])
+        for kind,extra in [("issue",dict(title="A")),("comment",dict(number=1,body="OK")),
+                          ("pr",dict(branch="maracuja/ui",base="main",title="UI")),
+                          ("branch",dict(branch="maracuja/ui",base="main")),
+                          ("commit",dict(branch="maracuja/ui",title="doc",body="olá",path="README.md"))]:
+            item=call("request",id=repo,kind=kind,requestId=kind,**extra)
+            call("approve",id=item["id"])
+        self.assertEqual(len(self.mock.calls),6)
+        call("request",400,id=repo,kind="commit",requestId="unsafe",branch="main",title="doc",body="x",path="a")
+        req=self.tool(bot,"github_request",**dict(args,requestId="cancel"))
+        call("grant",id=repo,handle="editor",enabled=False)
+        call("approve",409,id=req["id"])
+        self.assertEqual(len(self.mcp(bot)["tools"]),10)
+        call("disconnect",id=repo)
+        call("query",403,id=repo,kind="issues")
+
+    def test_linked_issue_webhook(self):
+        import hmac
+        def call(action,**fields):
+            return self.req("repos",dict(action=action,**fields))
+        name="seatrunk/piloto"
+        repo=call("connect",repo=name,token="test-provider")["id"]
+        item=call("import",id=repo,kind="issues",number=72)
+        self.assertEqual(item,call("import",id=repo,kind="issues",number=72))
+        self.assertEqual(len(self.req()["tasks"]),1)
+        secret=call("hook",id=repo,enabled=True)["secret"]
+        def hook(repo_name,key,status):
+            raw=json.dumps(dict(repository=dict(full_name=repo_name),action="closed",
+                issue=dict(number=72,state_reason="completed"))).encode()
+            c=http.client.HTTPConnection("127.0.0.1",self.port,timeout=5)
+            c.request("POST",f"/hooks/github/{repo}",raw,{"Content-Type":"application/json",
+                      "X-Hub-Signature-256":"sha256="+hmac.digest(key.encode(),raw,"sha256").hex()})
+            res=c.getresponse()
+            self.assertEqual(res.status,status,res.read())
+            c.close()
+        hook(name,"bad",403)
+        hook("seatrunk/other",secret,403)
+        self.assertEqual(self.req()["tasks"][0]["status"],"queued")
+        hook(name,secret,204)
+        hook(name,secret,204)
+        task=self.req()["tasks"][0]
+        self.assertEqual(task["status"],"review")
+        self.assertEqual(len(task["history"]),1)
+        call("hook",id=repo,enabled=False)
+        hook(name,secret,403)
+
+    def test_policy_squads(self):
+        a=self.register("qa-bot")
+        self.register("dev-bot")
+        abilities=dict(create=True,delegate=False,send=False,submit=False)
+        self.req("bots",dict(action="policy",handle="qa-bot",abilities=abilities))
+        tools=self.mcp(a)["tools"]
+        self.assertEqual(len(tools),7)
+        self.assertNotIn("to",next(t for t in tools if t["name"]=="maracuja_create")["inputSchema"]["properties"])
+        self.tool(a,"create",title="QA",to="dev-bot",requestId="1",error=True)
+        self.tool(a,"send",text="x",requestId="1",error=True)
+        self.tool(a,"create",title="QA",requestId="1")
+        self.command("delegate",403,id="MAR-1",version=1,agent="@qa-bot")
+        team=dict(action="squad",name="Dev",handles=["dev-bot","qa-bot"])
+        self.req("projects",team)
+        self.req("projects",dict(team,handles=["dev-bot","absent"]),409)
+        self.assertEqual(len(self.req()["project"]["squads"][0]["handles"]),2)
+        self.req("bots",dict(action="revoke",handle="qa-bot"))
+        self.assertEqual(self.req()["project"]["squads"],[dict(name="Dev",handles=["dev-bot"])])
+
+    def test_registration_private_scope_and_session(self):
+        from urllib.parse import urlsplit,parse_qs
+        self.stop(self.app)
+        for k in ("GITHUB_CLIENT_ID","GITHUB_CLIENT_SECRET"):
+            self.env.pop(k,None)
+        self.start()
+        request=dict(action="setup",repo="seatrunk/maracuja")
+        data=self.req("repos",request)
+        dest=urlsplit(data["url"])
+        self.assertEqual((dest.scheme,dest.netloc,dest.path),("https","github.com","/settings/apps/new"))
+        manifest=data["manifest"]
+        self.assertIs(manifest["public"],False)
+        self.assertIs(manifest["request_oauth_on_install"],False)
+        self.assertEqual(manifest["url"],f"http://127.0.0.1:{self.port}/")
+        self.assertEqual(manifest["hook_attributes"],dict(active=False,url=manifest["url"]+"hooks/github/app"))
+        self.assertEqual(set(manifest["default_permissions"].values()),{"read"})
+        self.assertEqual(manifest["callback_urls"],[f"http://127.0.0.1:{self.port}/"])
+        data=self.req("repos",dict(request,org=True,write=True))
+        self.assertEqual(urlsplit(data["url"]).path,"/organizations/seatrunk/settings/apps/new")
+        self.assertEqual(data["manifest"]["default_permissions"]["contents"],"write")
+        self.assertEqual(data["manifest"]["hook_attributes"],manifest["hook_attributes"])
+        self.req("repos",dict(request,repo="../example"),400)
+        self.req("repos",dict(request,action="oauth"),409)
+        callback=dict(action="callback",code="invalid/path",state=parse_qs(urlsplit(data["url"]).query)["state"][0])
+        self.req("repos",callback,400)
+        self.req("repos",callback,403)
+        self.login("outro",self.req("invite",{})["code"])
+        self.req("repos",request,403)
+
+    def test_repository_access_checked_after_authentication(self):
+        for invalid in ("-dono/repo","dono-/repo","dono/repo/extra","dono/"+"a"*101):
+            self.req("repos",dict(action="setup",repo=invalid),400)
+        for name in ("seatrunk/ausente","seatrunk/sem-permissao"):
+            self.req("repos",dict(action="connect",repo=name,token="test-provider"),502)
+            self.assertEqual(self.req()["integrations"]["repos"],[])
+        self.req("repos",dict(action="connect",repo="seatrunk/piloto",token="test-provider"))
+        self.assertEqual(self.req()["integrations"]["repos"][0]["name"],"seatrunk/piloto")
+
+    def test_public_app_requires_admin_and_explicit_consent(self):
+        from urllib.parse import urlsplit,parse_qs
+        self.assertIsNone(self.req()["integrations"]["shared"])
+        request=dict(action="setup_shared",owner="seatrunk")
+        self.req("repos",request,400)
+        request["confirmPublic"]=True
+        self.req("repos",dict(request,owner="seatrunk/test"),400)
+        self.req("repos",dict(action="authorize_shared"),409)
+        personal=self.req("repos",request)
+        self.assertEqual(urlsplit(personal["url"]).path,"/settings/apps/new")
+        data=self.req("repos",dict(request,org=True))
+        self.assertEqual(urlsplit(data["url"]).path,"/organizations/seatrunk/settings/apps/new")
+        self.assertTrue(data["manifest"]["public"])
+        self.assertTrue(data["manifest"]["request_oauth_on_install"])
+        self.req("repos",dict(action="install_shared"),400)
+        self.req("repos",dict(action="pick"),409)
+        self.req("repos",dict(action="disconnect_account",account=1,links=0),403)
+        self.assertEqual(data["manifest"]["name"],"Maracuja")
+        self.assertEqual(set(data["manifest"]["default_permissions"].values()),{"read"})
+        self.assertEqual(data["manifest"]["hook_attributes"],dict(active=False,url=data["manifest"]["url"]+"hooks/github/app"))
+        nonce=parse_qs(urlsplit(data["url"]).query)["state"][0]
+        callback=dict(action="callback",code="invalid/path",state=nonce)
+        self.req("repos",callback,400)
+        self.req("repos",callback,403)
+        self.req("repos",dict(action="browse",ticket="unknown"),409)
+        self.req("repos",dict(action="select",ticket="unknown",repo="seatrunk/piloto"),409)
+        self.login("member",self.req("invite",{})["code"])
+        for action in ("setup_shared","authorize_shared","install_shared","pick","browse","select","disconnect_account"):
+            self.req("repos",dict(request,action=action),403)
+
+    def test_account_disconnect_preserves_independent_credentials(self):
+        # Populate new account rows directly so this test never contacts GitHub.
+        other=self.req("projects",dict(action="create",name="Outro"))["id"]
+        repo=self.req("repos",dict(action="connect",repo="seatrunk/piloto",token="test-provider"))["id"]
+        with closing(sqlite3.connect(self.db)) as db, db:
+            uid=db.execute("SELECT id FROM users WHERE admin=1").fetchone()[0]
+            db.execute("INSERT INTO github_accounts VALUES(7,?,123,'demo',x'00')",(uid,))
+            for pid in (1,other):
+                rid=db.execute("INSERT INTO repos(pid,name,credential) VALUES(?,'demo/repo',x'')",(pid,)).lastrowid
+                db.execute("INSERT INTO github_links VALUES(?,7,100,101)",(rid,))
+        summary=self.req()["integrations"]
+        self.assertEqual(summary["account"],dict(id=7,login="demo",links=2,projects=2))
+        ticket=self.req("repos",dict(action="pick"))["ticket"]
+        self.req("repos",dict(action="browse",ticket=ticket),409,**{"X-Maracuja-Project":str(other)})
+        self.req("repos",dict(action="disconnect_account",account=7,links=1),409)
+        self.req("repos",dict(action="disconnect_account",account=7,links=2))
+        self.req("repos",dict(action="browse",ticket=ticket),409)
+        self.assertIsNone(self.req()["integrations"]["account"])
+        self.assertEqual(self.req(**{"X-Maracuja-Project":str(other)})["integrations"]["repos"],[])
+        self.assertEqual([r["id"] for r in self.req()["integrations"]["repos"]],[repo])
+        self.assertTrue(self.req("repos",dict(action="query",id=repo,kind="pulls"))["items"])
+
+    def test_oauth_state_binding(self):
+        import urllib.parse
+        self.stop(self.app)
+        self.env.update(GITHUB_CLIENT_ID="client",GITHUB_CLIENT_SECRET="secret-123")
+        self.start()
+        url=self.req("repos",dict(action="oauth",repo="seatrunk/piloto"))["url"]
+        params=urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        self.assertEqual(params["code_challenge_method"],["S256"])
+        self.assertNotIn("secret-123",url)
+        self.req("repos",dict(action="callback",state="wrong",code="fake"),403)
+        self.login("admin")
+        self.req("repos",dict(action="callback",state=params["state"][0],code="fake"),403)
+
+    def test_project_boundaries(self):
+        owner=self.cookie
+        secret=self.command("create",text="Projeto privado")["id"]
+        bot=self.register("ultra-pm")
+        self.tool(bot,"members")
+        pid=self.req("projects",dict(action="create",name="Piloto"))["id"]
+        def pilot(*a,**kw):
+            return self.req(*a,**kw,**{"X-Maracuja-Project":str(pid)})
+        self.assertEqual(pilot()["messages"],[])
+        self.assertEqual(pilot()["tasks"],[])
+        self.assertEqual(pilot()["bots"],[])
+        self.assertFalse(pilot()["github"])
+        pilot("github",{},403)
+        pilot("agents/check",{"agent":"OpenBot"},403)
+        other=pilot("bots",dict(action="add",platform="MCP",handle="isolado",board=True))["token"]
+        code=pilot("invite",dict(role="member"))["code"]
+        self.login("endrix",code)
+        member=self.cookie
+        self.assertEqual(self.req("session")["projects"],[dict(id=pid,name="Piloto")])
+        self.req(status=403)
+        self.req("commands",dict(action="message",text="x"),403)
+        self.req("events?project=1",status=403)
+        self.req("messages/1/context",status=403)
+        self.req("state",status=400,**{"X-Maracuja-Project":"bad"})
+        pilot("messages/1/context",status=404)
+        pilot("projects",dict(action="create",name="Outra"),403)
+        pilot("bots",dict(action="request",handle="teste",platform="MCP"),403)
+        for fields in [dict(action="message",text="fora",replyTo=1),dict(action="create",source=1),
+                       dict(action="take",id=secret,version=0)]:
+            pilot("commands",fields,404)
+        self.assertNotIn("directory",pilot()["project"])
+        self.assertEqual(pilot("commands",dict(action="message",text="/pendencias"))["data"],[])
+        self.assertEqual(pilot("commands",dict(action="message",text="/agentes"))["data"],[])
+        pilot("commands",dict(action="message",text="teste @ultra-pm"))
+        self.assertEqual(self.tool(bot,"inbox")["messages"],[])
+        self.assertNotIn("teste",json.dumps(self.tool(bot,"channel")))
+        self.assertEqual(self.tool(other,"tasks",id=secret)["tasks"],[])
+        self.tool(other,"delegate",error=True,id=secret,version=0,to="isolado",requestId="cross")
+        self.tool(other,"context",error=True,message=1)
+        self.tool(other,"send",error=True,replyTo=1,text="x",requestId="cross")
+        self.tool(other,"create",error=True,title="x",to="ultra-pm",requestId="cross")
+        self.assertNotIn("ultra-pm",json.dumps(self.tool(other,"members")))
+        self.assertEqual(len(pilot()["messages"]),1)
+        self.cookie=owner
+        self.assertEqual(len(self.req()["messages"]),1)
+        pilot("bots",dict(action="rotate",handle="ultra-pm"),404)
+        pilot("projects",dict(action="grant",name="endrix",grant=dict(role="viewer")))
+        self.cookie=member
+        self.assertEqual(pilot()["project"]["role"],"viewer")
+        pilot("commands",dict(action="message",text="x"),403)
+        pilot("commands",dict(action="create",text="x"),403)
+        pilot("commands",dict(action="message",text="/resumo"))
+        self.cookie=owner
+        pilot("projects",dict(action="remove",name="endrix"))
+        self.stop(self.app)
+        self.start()
+        self.cookie=member
+        self.assertEqual(self.req("session")["projects"],[])
+        pilot(status=403)
+
+    def test_member_bot_approval_and_revocation(self):
+        admin=self.cookie
+        old=self.command("create",text="antes")["id"]
+        self.login("endrix",self.req("invite",dict(proposals=True))["code"])
+        member=self.cookie
+        def change(action,status=200,handle="hexa",**kw):
+            return self.req("bots",dict(action=action,handle=handle,**kw),status)
+        change("add",403,platform="MCP")
+        self.assertNotIn("token",change("request",platform="OpenBot",board=True))
+        change("approve",403)
+        change("claim",409)
+        change("rotate",409)
+        self.assertEqual(self.req()["bots"],[])
+        self.cookie=admin
+        self.assertEqual(self.req()["project"]["requests"][0]["owner"],"endrix")
+        self.assertNotIn("token",change("approve",board=True))
+        change("claim",409)
+        self.cookie=member
+        key=change("claim")["token"]
+        change("claim",409)
+        self.assertEqual(self.tool(key,"tasks")["tasks"],[])
+        self.assertEqual(self.tool(key,"channel")["messages"],[])
+        self.tool(key,"send",error=True,replyTo=1,text="x",requestId="0")
+        self.tool(key,"delegate",error=True,id=old,version=0,to="hexa",requestId="1")
+        self.command("message",text="@hexa depois",replyTo=1)
+        self.assertEqual(len(self.tool(key,"context",message=2)["messages"]),1)
+        self.tool(key,"context",error=True,message=1)
+        self.assertEqual(len(self.tool(key,"inbox")["messages"]),1)
+        self.tool(key,"create",title="nova",requestId="2")
+        self.assertEqual(len(self.tool(key,"tasks")["tasks"]),1)
+        change("request",handle="next",platform="MCP",board=True)
+        change("request",handle="nope",platform="MCP")
+        self.cookie=admin
+        change("rotate",409)
+        change("restrict")
+        self.tool(key,"tasks",error=True)
+        change("deny",handle="nope")
+        change("approve",handle="next",board=False,history=True)
+        self.cookie=member
+        change("claim",409,handle="nope")
+        second=change("claim",handle="next",board=True)["token"]
+        self.assertEqual(self.tool(second,"context",message=1)["messages"][0]["text"],"antes")
+        self.tool(second,"tasks",error=True)
+        self.cookie=admin
+        for token in (key,second):
+            self.assertNotIn(token,json.dumps(self.req()))
+        self.req("projects",dict(action="remove",name="endrix"))
+        self.req("projects",dict(action="grant",name="endrix",grant=dict(proposals=True)))
+        for token in (key,second):
+            self.mcp(token,status=401)
+        self.assertEqual(self.req()["bots"],[])
+
+    def test_legacy_and_restart(self):
+        self.stop(self.app)
+        os.remove(self.db)
+        db = sqlite3.connect(self.db)
+        db.executescript("""
+          CREATE TABLE messages(id INTEGER PRIMARY KEY,text TEXT,bot INTEGER,created INTEGER,related TEXT);
+          CREATE TABLE tasks(id TEXT PRIMARY KEY,source INTEGER UNIQUE,payload TEXT);
+          CREATE TABLE meta(id INTEGER PRIMARY KEY,revision INTEGER);
+          INSERT INTO meta VALUES(1, 9);
+        """)
+        for i, agent in enumerate(["Atlas", "OpenBot"], start=1):
+            item = dict(id=f"MAR-{i}", title="Teste", status="running", source=i, attempt=1, history=[])
+            if agent != "Atlas":
+                item["agent"] = agent
+            db.execute("INSERT INTO messages VALUES(?,'Teste',0,123,NULL)", (i,))
+            db.execute("INSERT INTO tasks VALUES(?,?,?)", (item["id"], i, json.dumps(item)))
+        db.commit()
+        db.close()
+        self.start()
+        self.login("admin")
+        snapshot = self.req()
+        self.assertEqual([t["status"] for t in snapshot["tasks"]], ["queued", "queued"])
+        self.assertIsNone(snapshot["tasks"][1]["agent"])
+        self.assertEqual(snapshot["messages"][0]["author"], "Local")
+
+    def test_password_reset_and_account_email(self):
+        self.assertFalse(self.req("session")["passwordReset"])
+        self.req("password/request", dict(email="admin@example.org"), 503)
+        self.stop(self.app)
+        directory = os.path.dirname(self.db)
+        with open(os.path.join(directory, "resend.key"), "w") as f:
+            f.write("test-provider\n")
+        self.env.update(
+            CREDENTIALS_DIRECTORY=directory,
+            MARACUJA_MAIL_FROM="team@example.org",
+            MARACUJA_TEST_MAIL_URL=self.base + "/emails",
+        )
+        self.start()
+        self.assertTrue(self.req("session")["passwordReset"])
+        self.assertEqual(
+            self.req("account/email", dict(email="admin@example.org")),
+            {"email": "admin@example.org"},
+        )
+        self.assertEqual(self.req("session")["email"], "admin@example.org")
+        self.req("invite", dict(email="lia@example.org"))
+        invite_code = re.search(r"#invite=([0-9a-f]{64})", self.mock.mail["text"])[1]
+        admin_cookie = self.cookie
+        self.cookie = ""
+        self.login("lia", invite_code)
+        lia_old_cookie = self.cookie
+        self.assertEqual(self.req("session")["email"], "lia@example.org")
+        self.req("account/email", dict(email="admin@example.org"), 409)
+        self.req("account/email", dict(name="admin", email="hack@example.org"), 403)
+        self.cookie = admin_cookie
+        self.assertEqual(
+            self.req("account/email", dict(name="lia", email="lia2@example.org")),
+            {"email": "lia2@example.org"},
+        )
+        self.assertEqual(
+            self.req("account/email", dict(name="lia", email="lia@example.org")),
+            {"email": "lia@example.org"},
+        )
+        self.cookie = ""
+        # Unknown email returns 200 without sending mail (no enumeration)
+        prev_mail = self.mock.mail
+        self.assertEqual(
+            self.req("password/request", dict(email="naoexiste@example.org")),
+            {"sent": True},
+        )
+        self.assertIs(self.mock.mail, prev_mail)
+        # Known email sends a single-use reset link
+        self.assertEqual(
+            self.req("password/request", dict(email="lia@example.org")),
+            {"sent": True},
+        )
+        self.assertEqual(self.mock.mail["to"], ["lia@example.org"])
+        reset_code = re.search(r"#reset=([0-9a-f]{64})", self.mock.mail["text"])[1]
+        self.req("password/reset", dict(token=reset_code, password="curta"), 400)
+        self.assertEqual(
+            self.req("password/reset", dict(token=reset_code, password="nova-senha-super-segura")),
+            {"ok": True},
+        )
+        lia_new_cookie = self.cookie
+        self.assertEqual(self.req("session")["name"], "lia")
+        # Old session revoked and reset token cannot be reused
+        self.cookie = lia_old_cookie
+        self.assertIsNone(self.req("session")["name"])
+        self.cookie = ""
+        self.req("password/reset", dict(token=reset_code, password="outra-senha-segura"), 401)
+        # Old password fails, new password works
+        self.req("session", dict(name="lia", password="test-password-123"), 401)
+        self.req("session", dict(name="lia", password="nova-senha-super-segura"), 200)
+        self.cookie = admin_cookie
+        self.assertNotEqual(lia_new_cookie, lia_old_cookie)
+
+    def test_workspace_limits(self):
+        self.stop(self.app)
+        directory = os.path.dirname(self.db)
+        with open(os.path.join(directory, "resend.key"), "w") as f:
+            f.write("test-provider\n")
+        self.env.update(
+            CREDENTIALS_DIRECTORY=directory,
+            MARACUJA_MAIL_FROM="team@example.org",
+            MARACUJA_TEST_MAIL_URL=self.base + "/emails",
+            MARACUJA_MAX_USERS="2",
+            MARACUJA_MAX_BOTS="1",
+            MARACUJA_MAX_PROJECTS="1",
+            MARACUJA_MAX_MAIL_PER_DAY="1",
+        )
+        self.start()
+        self.req("projects", dict(action="create", name="Segundo"), 409)
+        self.register("bot1")
+        self.req("bots", dict(action="add", handle="bot2", platform="MCP"), 409)
+        self.req("invite", dict(email="um@example.org"), 200)
+        self.req("invite", dict(email="dois@example.org"), 429)
+        c1 = self.req("invite", dict())["code"]
+        c2 = self.req("invite", dict())["code"]
+        admin_cookie = self.cookie
+        self.cookie = ""
+        self.login("user2", c1)
+        self.cookie = ""
+        self.req("session", dict(name="user3", password="test-password-123", invite=c2), 409)
+        self.cookie = admin_cookie
+
+    def test_catalog_and_bot_profiles(self):
+        cat = self.req("catalog")
+        prov_ids = {p["id"] for p in cat["providers"]}
+        self.assertTrue({"OpenAI", "Anthropic", "xAI", "Gemini", "Meta Muse", "OpenRouter", "LLM"} <= prov_ids)
+        harness_ids = {h["id"] for h in cat["harnesses"]}
+        self.assertTrue({"Claude Code", "Codex", "Gemini CLI", "Antigravity", "OpenCode", "Cursor", "T3 Code"} <= harness_ids)
+        self.assertTrue(any(p["id"] == "pm" for p in cat["presets"]))
+
+        for handle, platform in [
+            ("claude-dev", "Claude Code"),
+            ("muse-pm", "Meta Muse"),
+            ("opencode-qa", "OpenCode"),
+            ("agy-bot", "Antigravity"),
+        ]:
+            res = self.req("bots", dict(action="add", handle=handle, platform=platform, board=True))
+            self.assertTrue(res["token"].startswith("mar_"))
+
+        self.assertEqual(
+            self.req("bots/profile", dict(
+                handle="muse-pm",
+                preset="pm",
+                role="Organiza o backlog",
+                rules="Responder curto em PT-BR",
+                tone="Calmo",
+                hourlyLimit=20,
+            )),
+            {"saved": True},
+        )
+        bot = next(b for b in self.req()["bots"] if b["handle"] == "muse-pm")
+        self.assertEqual(bot["profile"]["preset"], "pm")
+        self.assertEqual(bot["profile"]["role"], "Organiza o backlog")
+        self.assertEqual(bot["profile"]["hourlyLimit"], 20)
+
+    def test_byok_openai_and_anthropic_bots(self):
+        self.req("bots", dict(action="add", handle="gpt-pm", platform="OpenAI", board=True))
+        self.req("bots", dict(action="add", handle="claude-rev", platform="Anthropic", board=False))
+
+        # Test + enable OpenAI-compatible BYOK bot with tool calling
+        t_openai = self.req("bots/model", dict(
+            action="test", handle="gpt-pm", provider="OpenAI",
+            url=self.base + "/openai/chat/completions", model="gpt-5.4", key="test-provider",
+        ))
+        self.assertTrue(t_openai["ok"])
+        self.req("bots/model", dict(
+            action="enable", handle="gpt-pm", provider="OpenAI",
+            url=self.base + "/openai/chat/completions", model="gpt-5.4", key="test-provider",
+        ))
+
+        # Test + enable Anthropic BYOK bot
+        t_ant = self.req("bots/model", dict(
+            action="test", handle="claude-rev", provider="Anthropic",
+            url=self.base + "/anthropic/messages", model="claude-sonnet-4-6", key="test-provider",
+        ))
+        self.assertTrue(t_ant["ok"])
+        self.req("bots/model", dict(
+            action="enable", handle="claude-rev", provider="Anthropic",
+            url=self.base + "/anthropic/messages", model="claude-sonnet-4-6", key="test-provider",
+        ))
+
+        # Mention @gpt-pm asking to create a task (exercises tool call + reply)
+        self.req("commands", dict(action="message", text="@gpt-pm pode criar tarefa de teste?"))
+        # Mention @claude-rev
+        self.req("commands", dict(action="message", text="@claude-rev revisa esse plano"))
+
+        deadline = time.time() + 10
+        gpt_replied = claude_replied = False
+        while time.time() < deadline and not (gpt_replied and claude_replied):
+            st = self.req()
+            msgs = st["messages"]
+            gpt_replied = any(m["author"] == "@gpt-pm" and "OpenAI respondeu" in m["text"] for m in msgs)
+            claude_replied = any(m["author"] == "@claude-rev" and "Claude respondeu" in m["text"] for m in msgs)
+            if not (gpt_replied and claude_replied):
+                time.sleep(0.15)
+
+        self.assertTrue(gpt_replied, "OpenAI BYOK bot did not reply")
+        self.assertTrue(claude_replied, "Anthropic BYOK bot did not reply")
+        st = self.req()
+        self.assertTrue(any(t["title"] == "Tarefa criada pelo bot BYOK" for t in st["tasks"]))
+        gpt_bot = next(b for b in st["bots"] if b["handle"] == "gpt-pm")
+        self.assertGreaterEqual(gpt_bot["model"]["callsToday"], 1)
+        self.assertGreater(gpt_bot["model"]["tokensToday"], 0)
+        claude_bot = next(b for b in st["bots"] if b["handle"] == "claude-rev")
+        self.assertGreaterEqual(claude_bot["model"]["callsToday"], 1)
+
+        # Disable removes model config cleanly
+        self.req("bots/model", dict(action="disable", handle="gpt-pm"))
+        gpt_after = next(b for b in self.req()["bots"] if b["handle"] == "gpt-pm")
+        self.assertIsNone(gpt_after["model"])
+
+    def test_grok_bot_web_webhook(self):
+        self.req("bots", dict(action="add", handle="grok-team", platform="Grok Bot", board=False))
+        self.assertEqual(
+            self.req("bots/grok", dict(
+                action="test", handle="grok-team",
+                url=self.base + "/grok-hook", key="test-provider",
+            )),
+            {"ok": True},
+        )
+        self.req("bots/grok", dict(
+            action="enable", handle="grok-team",
+            url=self.base + "/grok-hook", key="test-provider",
+        ))
+        self.req("commands", dict(action="message", text="@grok-team confere o deploy"))
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            if any(c[0] == "grok-hook" and c[1].get("event") == "mention" for c in self.mock.calls):
+                break
+            time.sleep(0.15)
+        self.assertTrue(any(c[0] == "grok-hook" and c[1].get("event") == "mention" and c[1].get("handle") == "grok-team" for c in self.mock.calls))
+        self.req("bots/grok", dict(action="disable", handle="grok-team"))
+        bot = next(b for b in self.req()["bots"] if b["handle"] == "grok-team")
+        self.assertIsNone(bot["grokWebhook"])
+
+    def test_t3_code_integration_and_approvals(self):
+        # Bad approval code is rejected clearly
+        self.req("t3", dict(
+            action="connect", name="T3 Code",
+            url=self.base + "/t3code/mcp", token="AUTO-INVALID12345",
+        ), 502)
+
+        # Connect real T3 Code MCP server using one-time approval code (automatic OAuth + PKCE exchange)
+        conn_res = self.req("t3", dict(
+            action="connect", name="T3 Code",
+            url=self.base + "/t3code/mcp", token="AUTO-Q8RZ3NWD5KTC",
+        ))
+        self.assertTrue(conn_res["connected"])
+        self.assertIn("t3_create_threads", conn_res["tools"])
+        self.assertEqual(conn_res["projects"][0]["id"], "proj-real-1")
+        self.assertTrue(self.req()["t3"]["connected"])
+
+        # Human creates a task and dispatches it directly to T3 Code (resolves project by title + maps claude -> claudeAgent)
+        task_id = self.req("commands", dict(action="create", text="Implementar cache"))["id"]
+        run = self.req("t3", dict(
+            action="dispatch", taskId=task_id, project="maracujá",
+            provider="claude", prompt="Implementar cache em src/board.rs", requestId="hum-1",
+        ))
+        self.assertEqual(run["status"], "running")
+        self.assertEqual(run["threadId"], "thr-real-99")
+        create_call = next(c[1] for c in self.mock.calls if c[0] == "t3code:t3_create_threads")
+        self.assertEqual(create_call["threads"][0]["target"]["driverKind"], "claudeAgent")
+
+        # Send follow-up message (t3_thread_send) and stop thread (t3_thread_interrupt)
+        msg_res = self.req("t3", dict(action="message", id=run["id"], text="Adicione teste unitário"))
+        self.assertEqual(msg_res["summary"], "started")
+        stop_res = self.req("t3", dict(action="stop", id=run["id"]))
+        self.assertEqual(stop_res["status"], "stopped")
+
+        # Grant bot supervised T3 access (direct=False) -> bot MCP call goes to approval queue
+        bot_token = self.req("bots", dict(action="add", handle="arch", platform="Claude Code", board=True))["token"]
+        self.req("t3", dict(action="grant", handle="arch", enabled=True, direct=False))
+
+        tools_resp = self.mcp(bot_token, "tools/list")
+        tool_names = {t["name"] for t in tools_resp["tools"]}
+        self.assertIn("maracuja_t3_dispatch", tool_names)
+        self.assertIn("maracuja_t3_status", tool_names)
+
+        proposed = self.mcp(bot_token, "tools/call", params=dict(
+            name="maracuja_t3_dispatch",
+            arguments=dict(prompt="Refatorar auth", provider="codex", requestId="bot-t3-1"),
+        ))["structuredContent"]
+        self.assertEqual(proposed["status"], "pending")
+
+        # Human approves pending bot T3 run -> triggers t3_create_threads
+        approved = self.req("t3", dict(action="approve", id=proposed["id"]))
+        self.assertEqual(approved["status"], "running")
+        self.assertEqual(approved["threadId"], "thr-real-99")
+
+        # Upgrade bot to direct=True -> immediate execution
+        self.req("t3", dict(action="grant", handle="arch", enabled=True, direct=True))
+        direct = self.mcp(bot_token, "tools/call", params=dict(
+            name="maracuja_t3_dispatch",
+            arguments=dict(prompt="Rodar lint", provider="opencode", requestId="bot-t3-2"),
+        ))["structuredContent"]
+        self.assertEqual(direct["status"], "running")
+
+        # Status check via MCP
+        status_list = self.mcp(bot_token, "tools/call", params=dict(name="maracuja_t3_status", arguments={}))["structuredContent"]
+        self.assertGreaterEqual(len(status_list["runs"]), 3)
+
+        # Shared T3 Code connection persists across projects while grants and runs stay isolated per project
+        pid2 = self.req("projects", dict(action="create", name="Memory"))["id"]
+        p2_hdr = {"X-Maracuja-Project": str(pid2)}
+        p2_t3 = self.req(**p2_hdr)["t3"]
+        self.assertTrue(p2_t3["connected"])
+        self.assertTrue(p2_t3["connection"]["shared"])
+        self.assertEqual(p2_t3["grants"], [])
+        self.assertEqual(p2_t3["runs"], [])
+
+        # Disconnect T3 Code cleanly (also invokes best-effort /oauth/mcp/revoke and clears shared connection)
+        self.req("t3", dict(action="disconnect"))
+        self.assertFalse(self.req()["t3"]["connected"])
+        self.assertFalse(self.req(**p2_hdr)["t3"]["connected"])
+        self.assertTrue(any(c[0] == "t3:revoke" and c[1].get("token") == "t3mcp-payload.signature" for c in self.mock.calls))
+
+    def test_account_profile_avatar_password_and_2fa(self):
+        import base64, struct
+        # 1. Update username
+        self.req("commands", dict(action="message", text="Oi time"))
+        self.assertEqual(self.req("account/profile", dict(name="ricardo")), {"name": "ricardo"})
+        st = self.req()
+        self.assertEqual(st["name"], "ricardo")
+        self.assertTrue(any(m["author"] == "ricardo" and m["text"] == "Oi time" for m in st["messages"]))
+
+        # 2. Avatar upload + validation + removal
+        self.req("account/avatar", dict(avatar="javascript:alert(1)"), 400)
+        png_1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        self.assertEqual(self.req("account/avatar", dict(avatar=png_1x1)), {"avatar": png_1x1})
+        st = self.req()
+        self.assertEqual(st["avatar"], png_1x1)
+        self.assertEqual(st["avatars"]["ricardo"], png_1x1)
+        self.assertEqual(self.req("account/avatar", dict(avatar=None)), {"avatar": None})
+        self.assertIsNone(self.req()["avatar"])
+
+        # 3. Password change
+        self.req("account/password", dict(currentPassword="wrong-password-123", newPassword="nova-senha-muito-forte"), 401)
+        self.assertEqual(
+            self.req("account/password", dict(currentPassword="exemplo-local-1234", newPassword="nova-senha-muito-forte")),
+            {"ok": True},
+        )
+
+        # 4. TOTP 2FA begin -> confirm -> login with TOTP -> login with recovery code -> disable
+        beg = self.req("account/2fa", dict(action="begin"))
+        secret_b32 = beg["secret"]
+        self.assertIn("otpauth://totp/Maracuja:ricardo", beg["uri"])
+
+        def make_totp(b32):
+            pad = "=" * ((8 - len(b32) % 8) % 8)
+            raw = base64.b32decode(b32 + pad)
+            step = int(time.time()) // 30
+            mac = hmac.new(raw, struct.pack(">Q", step), hashlib.sha1).digest()
+            off = mac[-1] & 0x0F
+            code = struct.unpack(">I", mac[off:off + 4])[0] & 0x7FFFFFFF
+            return f"{code % 1_000_000:06d}"
+
+        self.req("account/2fa", dict(action="confirm", code="000000"), 400)
+        conf = self.req("account/2fa", dict(action="confirm", code=make_totp(secret_b32)))
+        self.assertTrue(conf["enabled"])
+        self.assertEqual(len(conf["recoveryCodes"]), 8)
+        self.assertTrue(self.req("session")["totp"])
+
+        # Logout and verify 2FA challenge on login
+        self.req("session", method="DELETE")
+        self.cookie = ""
+        step1 = self.req("session", dict(name="ricardo", password="nova-senha-muito-forte"))
+        self.assertTrue(step1["needTotp"])
+        self.assertEqual(self.cookie, "")
+        self.req("session", dict(name="ricardo", password="nova-senha-muito-forte", totp="111111"), 401)
+        self.req("session", dict(name="ricardo", password="nova-senha-muito-forte", totp=make_totp(secret_b32)), 200)
+        self.assertEqual(self.req("session")["name"], "ricardo")
+
+        # Recovery code works once, then fails on reuse
+        rec = conf["recoveryCodes"][0]
+        self.req("session", method="DELETE")
+        self.cookie = ""
+        self.req("session", dict(name="ricardo", password="nova-senha-muito-forte", totp=rec), 200)
+        self.req("session", method="DELETE")
+        self.cookie = ""
+        self.req("session", dict(name="ricardo", password="nova-senha-muito-forte", totp=rec), 401)
+
+        # Log back in with TOTP and disable 2FA
+        self.req("session", dict(name="ricardo", password="nova-senha-muito-forte", totp=make_totp(secret_b32)), 200)
+        self.assertEqual(
+            self.req("account/2fa", dict(action="disable", password="nova-senha-muito-forte", code=make_totp(secret_b32))),
+            {"enabled": False},
+        )
+        self.assertFalse(self.req("session")["totp"])
+
+    def test_mcp_oauth_pkce_and_register_wake(self):
+        # 1. Unauthorized POST and GET /mcp advertise RFC 9728 WWW-Authenticate resource_metadata
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("POST", "/mcp", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}), {"Content-Type": "application/json"})
+        r_post = conn.getresponse()
+        r_post.read()
+        self.assertEqual(r_post.status, 401)
+        www_auth = r_post.getheader("WWW-Authenticate") or ""
+        self.assertIn("/.well-known/oauth-protected-resource/mcp", www_auth)
+
+        conn.request("GET", "/mcp")
+        r_get = conn.getresponse()
+        r_get.read()
+        self.assertEqual(r_get.status, 401)
+        self.assertIn("/.well-known/oauth-protected-resource/mcp", r_get.getheader("WWW-Authenticate") or "")
+
+        # 2. Well-known metadata endpoints (RFC 9728 & RFC 8414)
+        conn.request("GET", "/.well-known/oauth-protected-resource/mcp")
+        prm = json.loads(conn.getresponse().read())
+        self.assertTrue(prm["resource"].endswith("/mcp"))
+        self.assertEqual(prm["authorization_servers"], [f"http://127.0.0.1:{self.port}"])
+
+        conn.request("GET", "/.well-known/oauth-authorization-server")
+        asm = json.loads(conn.getresponse().read())
+        self.assertTrue(asm["registration_endpoint"].endswith("/oauth/register"))
+        self.assertTrue(asm["authorization_endpoint"].endswith("/oauth/authorize"))
+        self.assertTrue(asm["token_endpoint"].endswith("/oauth/token"))
+        self.assertIn("S256", asm["code_challenge_methods_supported"])
+
+        # 3. Dynamic client registration (RFC 7591)
+        reg_body = json.dumps({"client_name": "Grok Bot", "redirect_uris": ["https://grok.com/oauth/cb"]})
+        conn.request("POST", "/oauth/register", reg_body, {"Content-Type": "application/json"})
+        r_reg = conn.getresponse()
+        reg = json.loads(r_reg.read())
+        self.assertEqual(r_reg.status, 201)
+        client_id = reg["client_id"]
+        self.assertIn(".", client_id)
+
+        # 4. GET /oauth/authorize rejects bad redirect_uri and serves consent shell for valid PKCE request
+        verifier = "maracuja-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        auth_params = {
+            "client_id": client_id,
+            "redirect_uri": "https://grok.com/oauth/cb",
+            "response_type": "code",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "st-123",
+            "resource": f"http://127.0.0.1:{self.port}/mcp",
+        }
+        bad_qs = urllib.parse.urlencode({**auth_params, "redirect_uri": "https://evil.example/cb"})
+        conn.request("GET", f"/oauth/authorize?{bad_qs}")
+        r_bad = conn.getresponse()
+        r_bad.read()
+        self.assertEqual(r_bad.status, 400)
+
+        good_qs = urllib.parse.urlencode(auth_params)
+        conn.request("GET", f"/oauth/authorize?{good_qs}")
+        r_ok = conn.getresponse()
+        html = r_ok.read().decode()
+        self.assertEqual(r_ok.status, 200)
+        self.assertIn("/oauth.mjs", html)
+
+        # 5. Same-origin authenticated inspect & decision (creating a new bot with allowWake=True)
+        insp = self.req("oauth/inspect", auth_params)
+        self.assertEqual(insp["clientName"], "Grok Bot")
+        self.assertEqual(insp["suggestedPlatform"], "Grok Bot")
+        self.assertTrue(insp["projects"][0]["canCreate"])
+
+        dec = self.req("oauth/decision", {
+            "authorization": auth_params,
+            "action": "approve",
+            "project": insp["projects"][0]["id"],
+            "mode": "new",
+            "handle": "grok-oauth",
+            "displayName": "Grok OAuth",
+            "board": True,
+            "allowWake": True,
+        })
+        parsed_redir = urllib.parse.urlparse(dec["redirectTo"])
+        redir_qs = {k: v[0] for k, v in urllib.parse.parse_qs(parsed_redir.query).items()}
+        self.assertEqual(redir_qs["state"], "st-123")
+        auth_code = redir_qs["code"]
+
+        # 6. Wrong PKCE verifier fails AND burns the code
+        bad_tok = urllib.parse.urlencode({
+            "grant_type": "authorization_code",
+            "code": auth_code,
+            "redirect_uri": "https://grok.com/oauth/cb",
+            "client_id": client_id,
+            "code_verifier": "wrong-verifier-0123456789abcdefghijklmnopqrstuvwxyz",
+            "resource": f"http://127.0.0.1:{self.port}/mcp",
+        })
+        conn.request("POST", "/oauth/token", bad_tok, {"Content-Type": "application/x-www-form-urlencoded"})
+        r_fail = conn.getresponse()
+        r_fail.read()
+        self.assertEqual(r_fail.status, 400)
+
+        # 7. Fresh approval + valid PKCE verifier yields a working mar_... bot token
+        dec2 = self.req("oauth/decision", {
+            "authorization": auth_params,
+            "action": "approve",
+            "project": insp["projects"][0]["id"],
+            "mode": "existing",
+            "handle": "grok-oauth",
+            "allowWake": True,
+        })
+        code2 = urllib.parse.parse_qs(urllib.parse.urlparse(dec2["redirectTo"]).query)["code"][0]
+        good_tok = urllib.parse.urlencode({
+            "grant_type": "authorization_code",
+            "code": code2,
+            "redirect_uri": "https://grok.com/oauth/cb",
+            "client_id": client_id,
+            "code_verifier": verifier,
+            "resource": f"http://127.0.0.1:{self.port}/mcp",
+        })
+        conn.request("POST", "/oauth/token", good_tok, {"Content-Type": "application/x-www-form-urlencoded"})
+        r_tok = conn.getresponse()
+        tok_data = json.loads(r_tok.read())
+        self.assertEqual(r_tok.status, 200)
+        bot_token = tok_data["access_token"]
+        self.assertTrue(bot_token.startswith("mar_"))
+
+        # Authenticated GET /mcp returns 405 Allow: POST
+        conn.request("GET", "/mcp", headers={"Authorization": f"Bearer {bot_token}"})
+        r_get_auth = conn.getresponse()
+        r_get_auth.read()
+        self.assertEqual(r_get_auth.status, 405)
+        self.assertEqual(r_get_auth.getheader("Allow"), "POST")
+        conn.close()
+
+        # 8. Bot connects to /mcp, sees maracuja_register_wake during pairing window, registers webhook, and window closes
+        self.assertEqual(self.tool(bot_token, "members")["you"], "grok-oauth")
+        listed_before = {t["name"] for t in self.mcp(bot_token, "tools/list")["tools"]}
+        self.assertIn("maracuja_register_wake", listed_before)
+
+        reg_res = self.mcp(bot_token, "tools/call", params={
+            "name": "maracuja_register_wake",
+            "arguments": {"url": self.base + "/grok-hook", "token": "test-provider", "requestId": "wake-reg-1"},
+        })["structuredContent"]
+        self.assertTrue(reg_res["registered"])
+
+        # Pairing window is single-use: maracuja_register_wake is no longer exposed
+        listed_after = {t["name"] for t in self.mcp(bot_token, "tools/list")["tools"]}
+        self.assertNotIn("maracuja_register_wake", listed_after)
+
+        # Mentioning @grok-oauth dispatches the registered webhook automatically
+        self.req("commands", dict(action="message", text="@grok-oauth confere o OAuth"))
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            if any(c[0] == "grok-hook" and c[1].get("handle") == "grok-oauth" and c[1].get("event") == "mention" for c in self.mock.calls):
+                break
+            time.sleep(0.15)
+        self.assertTrue(any(c[0] == "grok-hook" and c[1].get("handle") == "grok-oauth" and c[1].get("event") == "mention" for c in self.mock.calls))
+
+        # Also check BYOK OpenAI gpt-5.4 uses max_completion_tokens
+        openai_calls = [c[1] for c in self.mock.calls if c[0] == "openai"]
+        if openai_calls:
+            self.assertIn("max_completion_tokens", openai_calls[0])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

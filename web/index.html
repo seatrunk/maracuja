@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#14130f">
+<title>Maracujá</title>
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.mjs"></script>
+</head>
+<body>
+<section id="landing" class="door" hidden>
+ <p class="brand">maracujá</p>
+ <form class="gate" id="login">
+  <h1 id="welcome"></h1>
+  <div class="fields">
+   <p id="hint"></p>
+   <label class="field" id="invitation" hidden>Código que você recebeu<input id="code" autocomplete="off"></label>
+   <label class="field" id="recovery" hidden>E-mail<input id="email" type="email" autocomplete="email"></label>
+   <label class="field">Usuário<input id="username" autocomplete="username" minlength="2" maxlength="32" required></label>
+   <label class="field">Senha<input id="password" type="password" autocomplete="current-password" minlength="12" required></label>
+   <label class="field" id="totpField" hidden>Código 2FA (6 dígitos ou recuperação)<input id="totp" autocomplete="one-time-code" maxlength="16"></label>
+  </div>
+  <p role="alert" class="error" id="login-error"></p>
+  <div class="actions"><button class="main" id="enter">Entrar</button><button type="button" class="act" id="join">Tenho um convite</button><button type="button" class="act" id="forgot" hidden>Esqueci a senha</button></div>
+ </form>
+ <section class="gate" id="noProject" hidden>
+  <h1>Nenhum projeto por aqui</h1>
+  <div class="fields"><p>Sua conta ainda não entrou em nenhum projeto. Peça acesso a quem administra.</p></div>
+  <div class="actions"><button class="main" id="retry">Atualizar</button><button class="act" id="leave">Sair</button></div>
+ </section>
+</section>
+<div id="shell" hidden>
+ <aside>
+  <div class="langRow" role="group" aria-label="Idioma">
+   <button type="button" class="langBtn" data-lang="pt" aria-pressed="true" title="Português (Brasil)"><svg class="flagIc" viewBox="0 0 18 12" aria-hidden="true"><rect width="18" height="12" rx="1.5" fill="#009c3b"/><polygon points="9,1.3 16.4,6 9,10.7 1.6,6" fill="#ffdf00"/><circle cx="9" cy="6" r="2.7" fill="#002776"/><path d="M6.6 5.4c1.6-.6 3.5-.4 4.8.5" fill="none" stroke="#fff" stroke-width=".6"/></svg><span>PT</span></button>
+   <button type="button" class="langBtn" data-lang="en" aria-pressed="false" title="English"><svg class="flagIc" viewBox="0 0 18 12" aria-hidden="true"><rect width="18" height="12" rx="1.5" fill="#fff"/><path d="M0 0h18v1.7H0zm0 3.4h18v1.7H0zm0 3.4h18v1.7H0zm0 3.5h18V12H0z" fill="#b22234"/><rect width="8.5" height="6.5" rx=".5" fill="#3c3b6e"/><circle cx="2.2" cy="2" r=".55" fill="#fff"/><circle cx="4.3" cy="2" r=".55" fill="#fff"/><circle cx="6.4" cy="2" r=".55" fill="#fff"/><circle cx="3.2" cy="3.3" r=".55" fill="#fff"/><circle cx="5.3" cy="3.3" r=".55" fill="#fff"/><circle cx="2.2" cy="4.6" r=".55" fill="#fff"/><circle cx="4.3" cy="4.6" r=".55" fill="#fff"/><circle cx="6.4" cy="4.6" r=".55" fill="#fff"/></svg><span>EN</span></button>
+  </div>
+  <div class="projectPicker" id="projectPicker"><button type="button" class="projBtn" id="projectBtn" aria-haspopup="listbox" aria-expanded="false" aria-controls="projectMenu"><span id="currentProject"></span><svg class="projChev" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button><div class="projMenu" id="projectMenu" role="listbox" aria-label="Escolher projeto" hidden></div></div>
+  <div class="find" id="find"><input type="search" id="search" placeholder="Buscar" aria-label="Buscar tarefas" autocomplete="off"><kbd>/</kbd><button type="button" class="act" id="clearSearch" hidden>Limpar</button></div>
+  <nav aria-label="Projeto">
+   <button data-view="board">Tarefas</button>
+   <button data-view="agents">Agentes<b id="requestCount" hidden></b></button>
+   <button data-view="access" hidden>Acessos</button>
+   <button data-view="github" hidden>Integrações<b id="gitCount" hidden></b></button>
+  </nav>
+  <nav id="channels" aria-label="Canais"><button class="act" id="addChannel" hidden>Novo canal</button></nav>
+  <div id="team"><button type="button" class="btnInvite" id="invite" hidden><svg class="icInv" viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 16v-1a3 3 0 0 0-3-3H5.5a3 3 0 0 0-3 3v1"/><circle cx="7.5" cy="6.5" r="2.6"/><path d="M15.5 7v5M13 9.5h5"/></svg><span>Convidar</span></button></div>
+  <div class="profileWrap">
+   <div class="profile">
+    <button type="button" class="profileCard" id="openProfile" title="Editar perfil, foto, senha e 2FA">
+     <span class="avatar" id="myAvatar" aria-hidden="true"></span>
+     <span class="profileMeta"><strong id="who"></strong><span id="role"></span></span>
+    </button>
+    <button type="button" id="exit" class="exitBtn">Sair</button>
+   </div>
+   <span class="appVer" id="appVersion"></span>
+  </div>
+ </aside>
+ <header class="top">
+  <span class="grow" id="place"></span>
+  <div class="projectPicker" id="channelPicker"><span id="topChannel"></span><span class="act">Trocar</span><select id="switchChannel" aria-label="Trocar de canal"></select></div>
+  <button class="act editChannel">Editar canal</button>
+  <button class="act" id="openSearch">Buscar</button>
+ </header>
+ <div class="tabs">
+  <div role="tablist" aria-label="Estado">
+   <button role="tab" data-tab="review" aria-controls="column-review">Revisão</button>
+   <button role="tab" data-tab="working" aria-controls="column-working">Andamento</button>
+   <button role="tab" data-tab="queued" aria-controls="column-queued">A fazer</button>
+   <button role="tab" data-tab="done" aria-controls="column-done">Feito</button>
+  </div>
+  <p id="hiddenReviews" role="status" hidden></p>
+ </div>
+ <main tabindex="-1">
+  <section id="chat" hidden>
+   <header class="head"><h1 id="channelName"></h1><button class="act editChannel">Editar canal</button></header>
+   <button class="waiting" id="waiting" hidden></button>
+    <div id="messages" aria-live="polite"></div>
+    <section id="commandResult" aria-label="Resultado do comando" aria-live="polite" hidden></section>
+    <p id="typing"></p>
+    <form id="send">
+     <div class="pop" id="suggestions" role="listbox" aria-label="Mencionar bot" hidden></div>
+     <div id="replying" hidden><span id="replyText"></span><button type="button" class="act" id="cancelReply" aria-label="Cancelar resposta">Cancelar</button></div>
+     <div class="line"><textarea rows="1" aria-haspopup="listbox" aria-controls="suggestions" aria-autocomplete="list" required maxlength="800"></textarea><span class="keys"><button type="button" id="addMention" aria-label="Mencionar bot">@</button><button type="button" id="addCommand" aria-label="Comandos do canal">/</button></span><button class="send" title="Enter envia. Shift + Enter quebra a linha.">Enviar</button></div>
+    </form>
+    <p class="locked" id="locked" hidden>Seu acesso a este projeto é só de leitura.</p>
+   </section>
+  <div id="board"></div>
+  <section id="settings" hidden></section>
+  <dialog aria-labelledby="detail-title">
+   <header class="head"><span id="ref"></span><span id="kind"></span><span class="grow" id="holder"></span><a class="act" id="taskLink" target="_blank" rel="noopener noreferrer" hidden>Abrir no GitHub</a><button class="act" id="close">Fechar</button></header>
+   <div class="body"><h2 id="detail-title" tabindex="-1"></h2><div id="detail"></div></div>
+   <p class="error" id="problem" role="alert"></p>
+   <div class="decide" id="decide" hidden></div>
+  </dialog>
+ </main>
+ <nav class="dock" aria-label="Principal"><button data-view="board">Tarefas</button><button data-view="chat">Conversa</button><button id="menu">Menu<b id="menuCount" hidden></b></button></nav>
+ <p id="connection" role="status" hidden>Sem conexão. Tentando de novo.</p>
+</div>
+<div id="toast" hidden role="alert"></div>
+</body>
+</html>
