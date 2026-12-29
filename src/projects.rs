@@ -88,7 +88,7 @@ pub fn details(db: &Connection, u: &auth::User) -> rusqlite::Result<Value> {
         data["log"] = json!(rows(
             db,
             "SELECT json_object('actor',actor,'action',action,'subject',subject,'created',created)
-            FROM access_log WHERE pid=? ORDER BY id DESC LIMIT 20",
+            FROM access_log WHERE pid=? ORDER BY id DESC LIMIT 200",
             [pid]
         )?);
     }

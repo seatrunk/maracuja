@@ -34,7 +34,7 @@
 </section>
 <div id="shell" hidden>
  <aside>
-  <div class="projectPicker" id="projectPicker"><span id="currentProject"></span><select id="workspace" aria-label="Projeto atual"></select></div>
+  <div class="projectPicker" id="projectPicker"><button type="button" class="projBtn" id="projectBtn" aria-haspopup="listbox" aria-expanded="false" aria-controls="projectMenu"><span id="currentProject"></span><svg class="projChev" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button><div class="projMenu" id="projectMenu" role="listbox" aria-label="Escolher projeto" hidden></div></div>
   <div class="find" id="find"><input type="search" id="search" placeholder="Buscar" aria-label="Buscar tarefas" autocomplete="off"><kbd>/</kbd><button type="button" class="act" id="clearSearch" hidden>Limpar</button></div>
   <nav aria-label="Projeto">
    <button data-view="board">Tarefas</button>
