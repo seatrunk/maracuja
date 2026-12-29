@@ -20,7 +20,7 @@ A lista inclui os repositórios [acessíveis à conta e à instalação](https:/
 
 ## Cadastro único pelo operador
 
-1. Confira a origem pública HTTPS. O GitHub exibirá esse endereço na página do app e usará a raiz com barra final para os retornos. No piloto, o endereço é `https://maracuja.margalho.xyz/`.
+1. Confira a origem pública HTTPS. O GitHub exibirá esse endereço na página do app e usará a raiz com barra final para os retornos (por exemplo, `https://maracuja.example.com/`).
 2. Abra **Integrações → Preparar GitHub** ou **Opções do servidor → Configurar app compartilhado**. Informe o usuário ou organização que administrará o cadastro. Marque a opção de organização somente se for o caso.
 3. O app começa com leitura de código, issues, pull requests e Actions. Solicite escrita apenas se quiser executar ações aprovadas. As permissões solicitadas se aplicam a todas as instalações desse app. O webhook do aplicativo fica inativo.
 4. Revise o domínio e a visibilidade pública do app. Outras contas poderão instalá-lo. A visibilidade dos repositórios permanece igual. Clique em **Revisar no GitHub**. Se o nome sugerido `Maracuja` estiver indisponível, ajuste-o no GitHub. Confirme o cadastro e aguarde o retorno.

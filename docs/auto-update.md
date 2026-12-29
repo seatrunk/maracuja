@@ -1,6 +1,6 @@
 # Atualizações automáticas na VPS
 
-Para a instalação padrão do Maracujá com uma conta criada, Ubuntu 24.04 x86_64 e systemd. O timer consulta a `main` do repositório privado `seatrunk/maracuja` a cada cinco minutos. A primeira consulta ocorre cerca de 30 segundos após a ativação. Não há porta nova, alteração do Caddy ou dependência do GitHub Actions.
+Para a instalação padrão do Maracujá com uma conta criada, Ubuntu 24.04 x86_64 e systemd. O timer consulta a `main` do repositório `seatrunk/maracuja` a cada cinco minutos. A primeira consulta ocorre cerca de 30 segundos após a ativação. Não há porta nova, alteração do Caddy ou dependência do GitHub Actions.
 
 ## Ativar uma vez
 
@@ -33,7 +33,7 @@ O atualizador privilegiado e suas unidades só mudam quando se executa o instala
 ```sh
 systemctl list-timers maracuja-update.timer
 sudo journalctl -u maracuja-update.service -n 60 --no-pager
-curl -fsS https://maracuja.margalho.xyz/api/session
+curl -fsS https://maracuja.example.com/api/session
 ```
 
 Para pausar as próximas verificações, use `sudo systemctl disable --now maracuja-update.timer`. Aguarde eventual atualização em andamento terminar. Para reativar, use `sudo systemctl enable --now maracuja-update.timer`.

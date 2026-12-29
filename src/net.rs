@@ -114,7 +114,12 @@ mod tests {
             let ip: IpAddr = raw.parse().unwrap();
             assert!(is_blocked_ip(ip), "{raw} should be blocked");
         }
-        for raw in ["1.1.1.1", "8.8.8.8", "201.23.9.161", "2606:4700:4700::1111"] {
+        for raw in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "93.184.216.34",
+            "2606:4700:4700::1111",
+        ] {
             let ip: IpAddr = raw.parse().unwrap();
             assert!(!is_blocked_ip(ip), "{raw} should be allowed");
         }

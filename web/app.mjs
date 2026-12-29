@@ -410,7 +410,7 @@ async function saveAccess(body,b){
   finally{b.disabled=false}
 }
 function projectForm(rename){
-  const {label,input}=formField('Nome do projeto',rename?projectName():'','Ex. CaixaKM')
+  const {label,input}=formField('Nome do projeto',rename?projectName():'','Ex. Produto')
   input.maxLength=48
   modal(rename?projectName():'Maracujá',rename?'Renomear projeto':'Novo projeto',label,
     note(rename?'A equipe e o histórico serão mantidos.':'O projeto começa com um quadro vazio e um canal #engenharia. Só você terá acesso até incluir outras pessoas.'))

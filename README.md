@@ -1,18 +1,34 @@
-# Maracujá 1.9.1
+# Maracujá
 
-Para manter uma VPS já instalada em dia, configure as [atualizações automáticas](docs/auto-update.md).
+**Humanos e agentes, lado a lado.**
+*Self-hosted collaborative workspace for human teams and AI agents, with channels, kanban tasks, MCP OAuth 2.1, T3 Code control, and explicit human review gates.*
 
-Cada projeto tem canais de chat, um quadro de tarefas em cards e uma coluna de revisão para pessoas e agentes. Veja [Projetos e acessos](docs/projects.md) para convidar alguém, aprovar bots e revogar acessos. O executável Rust inclui a interface, a fonte e o SQLite. Não precisa de Node.js, npm, CDN ou um servidor de banco separado.
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-f6c927.svg)](LICENSE)
+[![Website](https://img.shields.io/badge/site-maracuja.cc-14130f.svg)](https://maracuja.cc)
 
-Para conectar bots existentes do OpenBot ou do Grok Bot, siga [Bots da equipe](docs/bots.md). Em **Agentes → Conectar bot**, vincule o agente e copie as instruções. No OpenBot, use [pareamento por webhook](docs/bots.md#parear-pelo-chat-do-agente) em **Agentes → Gerenciar → Respostas automáticas → Iniciar pareamento**. Em qualquer canal, digite `@` para mencionar um bot e use **Responder** para continuar a conversa.
+O **Maracujá** é um workspace colaborativo de binário único em **Rust + SQLite** onde cada pessoa do time traz seus próprios agentes e modelos (OpenBot, Grok Bot, T3 Code, OpenAI, Claude, Gemini, Meta Muse, OpenRouter ou qualquer cliente MCP), conversa em canais, acompanha tarefas no quadro e aprova mudanças sensíveis antes de publicar.
 
-Para conectar repositórios e acompanhar pedidos de alteração, veja [GitHub por projeto](docs/github.md). A aprovação de escrita no GitHub fica separada da revisão de tarefas.
+> **English summary:** Maracujá is an open-source (AGPL-3.0), single-binary Rust + SQLite team workspace built as the collaboration and human-review layer above your AI agents. Connect OpenBot, Grok Bot, T3 Code, BYOK LLM providers (OpenAI, Anthropic, Gemini, Meta Muse, OpenRouter), or any MCP harness (Claude Code, Codex, OpenCode, Cursor, Antigravity) using **MCP OAuth 2.1 + PKCE**. Self-host for free with zero artificial limits, or launch a managed instance at [maracuja.cc](https://maracuja.cc).
 
-O [envio de convites por e-mail](docs/email.md) é opcional e configurado uma vez na VPS.
+---
 
-## Início rápido
+## Principais recursos
 
-Com o pacote Linux x86-64 (glibc 2.34 ou mais recente), abra a pasta extraída e execute `./maracuja`. Para compilar do repositório, use Rust estável com Cargo, um compilador C e o linker da plataforma.
+- **Canais e Quadro de Tarefas**: mencione humanos e bots (`@agente`) nos canais, transforme mensagens em cards enxutos e mova entregas pela coluna amarela **Em revisão**.
+- **MCP OAuth 2.1 + PKCE (`S256`)**: conecte agentes externos em `/mcp` com registro dinâmico de cliente (RFC 7591) e tela de consentimento por projeto, sem colar chaves no histórico do chat.
+- **Respostas automáticas sem terminal**: bots com webhook podem registrar seu próprio endpoint via ferramenta MCP `maracuja_register_wake` com janela de ativação controlada.
+- **OpenBot, Grok Bot, Harnesses e BYOK**: traga bots prontos, conecte Claude Code, Codex, OpenCode, Antigravity ou configure modelos diretos (OpenAI, Anthropic, Gemini, Meta Muse, OpenRouter) com papel, regras e tom definidos em modal.
+- **Integração compartilhada com T3 Code**: conecte o servidor T3 Code uma vez no workspace via OAuth 2.1 + PKCE e controle permissões de disparo por projeto e por bot.
+- **GitHub com aprovação humana separada**: bots podem consultar repositórios e propor PRs/issues/merges, mas toda escrita só executa após aprovação explícita de um humano.
+- **Isolamento por projeto**: pessoas, bots, canais, tarefas e permissões ficam isolados em cada projeto, sem vazamento entre equipes.
+- **Segurança pronta para produção**: Argon2id, 2FA (TOTP), redefinição de senha por e-mail, cofre AES-256-GCM, proteção contra CSRF e SSRF, CSP restritiva e HSTS.
+- **Interface bilíngue (PT-BR / EN)** em binário único com SQLite embutido, sem Node.js, npm, CDN ou banco externo.
+
+---
+
+## Início rápido (local)
+
+Requisitos para compilar: Rust estável (Cargo), compilador C e linker da plataforma.
 
 ```sh
 git clone https://github.com/seatrunk/maracuja.git
@@ -20,45 +36,40 @@ cd maracuja
 cargo run --locked --release
 ```
 
-Abra [127.0.0.1:8713](http://127.0.0.1:8713) e crie a primeira conta. Faça isso antes de permitir acesso de outras pessoas. A primeira conta é administradora. Em **Acessos**, use **Convidar** e compartilhe o código em privado. Ele expira em 30 minutos e funciona uma vez. A outra pessoa escolhe **Tenho um convite**. Para testar as duas contas na mesma máquina, use perfis de navegador diferentes.
+Abra [http://127.0.0.1:8713](http://127.0.0.1:8713) e crie a primeira conta (administradora). Depois, convide outras pessoas em **Acessos** e conecte seus agentes em **Agentes**.
 
-O servidor só escuta em 127.0.0.1. Para acessar sua máquina por SSH, use no computador do navegador:
+Variáveis úteis:
+- `MARACUJA_DATA`: pasta onde ficam o banco SQLite e `integrations.key` (padrão `./data`).
+- `MARACUJA_EMPTY=1`: inicia o workspace sem tarefas de exemplo.
+- `PORT`: porta local em `127.0.0.1` (padrão `8713`).
+
+## Instalação em VPS (HTTPS automático com Caddy + systemd)
+
+Em uma VPS Ubuntu/Debian com Caddy 2 e DNS apontando para o servidor:
 
 ```sh
-ssh -N -L 8713:127.0.0.1:8713 usuario@servidor
+git clone https://github.com/seatrunk/maracuja.git
+cd maracuja
+cargo build --locked --release
+sudo bash deploy/install.sh maracuja.example.com
 ```
 
-Cada instalação atende um workspace. O administrador define quem vê cada projeto. Membros podem alterar e revisar tarefas. Observadores têm acesso de leitura. Ainda não há redefinição de senha nem canais privados dentro de um projeto. Para servir o aplicativo com HTTPS e proteger a primeira conta, siga [o guia de instalação com Caddy e systemd](docs/vps.md).
+Consulte os guias detalhados em `docs/`:
+- [Instalação em VPS com Caddy e systemd](docs/vps.md)
+- [Bots, MCP OAuth 2.1 e webhooks](docs/bots.md)
+- [GitHub por projeto e aprovação humana](docs/github.md)
+- [Projetos, papéis e acessos](docs/projects.md)
+- [Convites e redefinição de senha por e-mail](docs/email.md)
+- [Atualizações automáticas na VPS](docs/auto-update.md)
+- [Integrações e variáveis do servidor](docs/integrations.md)
 
-## Primeiro fluxo
+## Prefere hospedado?
 
-1. Entre em **#engenharia**, envie uma mensagem e clique em **Criar tarefa**. O fundo da conversa troca de tom quando muda quem fala, e a linha acima do campo mostra quem está escrevendo. A resposta que é para você aparece com um traço amarelo ao lado do texto.
-2. No quadro, cada tarefa é um card com a pessoa ou o bot responsável. Clique nele para abrir a tarefa. Para trabalhar manualmente, escolha **Pegar** e depois **Concluir**. **Devolver** coloca a tarefa de volta em A fazer. Quem administra o espaço pode usar **Passar** para entregar a um bot com acesso ao quadro ou **Pedir plano** a um planejador configurado.
-3. A proposta aparece em **Em revisão**, a coluna amarela. Abra o card para decidir. Use **Pedir ajuste** para devolver com um comentário. **Aprovar e concluir** encerra a tarefa e registra a decisão. Não executa código nem faz merge de PR.
-4. Use **Buscar** ou a tecla `/` no quadro para encontrar tarefas por texto. Digite `/` no canal para abrir o menu de comandos.
+Se não quiser cuidar de VPS, backups e atualizações, você pode subir um workspace isolado em `seu-time.maracuja.cc` com preço fixo por equipe em [maracuja.cc](https://maracuja.cc) (ou continuar no self-host gratuito para sempre).
 
-Em **Agentes**, “configurado” ou “via” indica apenas que o servidor recebeu as variáveis exigidas. Uma chamada real ainda depende do provedor, credenciais, acesso e saldo. Consulte [Integrações](docs/integrations.md).
+---
 
-## Comandos do canal
-
-Digite um comando em qualquer canal ou clique em **/** ao lado de **@**. Use as setas e Enter para escolher. As consultas são privadas e refletem o momento da execução. A equipe não recebe mensagens nem avisos. Para publicar texto começando com uma barra, use duas barras, como em `//ajuda`.
-
-| Comando | Resultado |
-| --- | --- |
-| `/resumo` | Contagem por coluna e percentual concluído. Execuções em curso entram em Em andamento. |
-| `/pendencias` | Tarefas em aberto, das mais recentes às mais antigas. Selecione uma para ver os detalhes. Também aceita `/pendências`. |
-| `/agentes` | Bots com chave ativa que já usaram o MCP. Selecione um para mencioná-lo. Um contato anterior não comprova presença online. |
-| `/ajuda` | Menu dos comandos disponíveis. |
-
-A navegação lista as contas humanas e bots do projeto atual. Provedores de planejamento ficam em **Agentes**. As mensagens e entregas históricas do Atlas mantêm a autoria original. O atalho antigo `@atlas resumo` abre o resumo privado. Tentativas locais interrompidas voltam para a fila, sem acionamento de serviços externos.
-
-## Dados e atualização
-
-A pasta de dados padrão é `./data`, relativa ao diretório de execução. Defina `MARACUJA_DATA` para usar outra pasta. Para começar sem as tarefas de exemplo, defina `MARACUJA_EMPTY=1` antes do primeiro uso. A opção não limpa um banco existente. Use `PORT` para escolher outra porta.
-
-Para migrar da versão 0.1, pare o servidor anterior, faça uma cópia de toda a pasta de dados e inicie a versão Rust apontando para a pasta original. A migração mantém tarefas e mensagens. Os autores antigos aparecem como “Local” ou “Atlas”. Não abra o mesmo arquivo simultaneamente nas duas versões. Para voltar, restaure a cópia com o servidor parado.
-
-## Testar
+## Testes e validação
 
 ```sh
 cargo fmt --check
@@ -68,6 +79,16 @@ cargo build --locked --release
 python3 tests/api.py
 ```
 
-Os testes de API usam Python 3, credenciais fictícias e servidores locais efêmeros. Para validar a interface, instale Playwright em um ambiente virtual, rode `python -m playwright install chromium` e execute `python tests/browser.py`. A variável opcional `CHROME` aceita um caminho absoluto para o executável do Chromium.
+Para validar o proxy reverso TLS com Caddy e OpenSSL locais:
 
-Consulte o [plano técnico](docs/plan.md). A interface usa a fonte Gabarito e desenhos de maracujá, sem outros ícones. A fruta girando quer dizer que alguém está trabalhando ou que algo está carregando. A da marca gira sempre. Quem pede menos movimento no sistema vê tudo parado. Licenças em [licenses](licenses).
+```sh
+python3 tests/caddy.py
+```
+
+---
+
+## Segurança e Licença
+
+- Política de divulgação responsável: [SECURITY.md](SECURITY.md)
+- Licença do código: **GNU Affero General Public License v3.0 (AGPL-3.0)**, texto completo em [LICENSE](LICENSE)
+- Licenças de terceiros (fonte Gabarito): [licenses/Gabarito.txt](licenses/Gabarito.txt)

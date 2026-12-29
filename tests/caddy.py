@@ -33,7 +33,7 @@ class Caddy(unittest.TestCase):
     def test_public_site(self):
         with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
             path = Path(folder)
-            host = "maracuja.margalho.xyz"
+            host = "maracuja.example.com"
             https = port()
             domain = f"{host}:{https}"
             origin = "https://" + domain

@@ -17,7 +17,7 @@ O script verifica se o Caddy usa `/etc/caddy/Caddyfile` na inicialização e na 
 Na pasta extraída, ou na raiz do repositório depois de compilar, execute:
 
 ```sh
-sudo bash deploy/install.sh maracuja.margalho.xyz
+sudo bash deploy/install.sh maracuja.example.com
 ```
 
 O script valida uma cópia do Caddyfile com o bloco novo, salva o original em `/etc/maracuja/Caddyfile.before`, instala o executável em `/opt/maracuja` e ativa o serviço com limite de 256 MiB. O banco começa vazio em `/var/lib/maracuja`. O script testa a ativação restrita em loopback, compara o arquivo original, aplica a nova versão e recarrega o Caddy. Se a recarga falhar, tenta voltar à cópia anterior e desativa o novo serviço. Não apaga o banco. Uma falha posterior de DNS ou de emissão de certificado exige verificação separada.
@@ -25,7 +25,7 @@ O script valida uma cópia do Caddyfile com o bloco novo, salva o original em `/
 Teste o site e confira se a API anterior continua a responder. Se houver Cloudflare Access, faça a verificação no navegador autenticado.
 
 ```sh
-curl -fsS https://maracuja.margalho.xyz/api/session
+curl -fsS https://maracuja.example.com/api/session
 sudo systemctl status maracuja --no-pager
 sudo journalctl -u maracuja -n 30 --no-pager
 ```
