@@ -177,7 +177,33 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     board::recover(&app).await.map_err(|e| e.1)?;
     bots::start(&app);
     let routes = Router::new()
-        .route("/mcp", post(bots::mcp))
+        .route("/mcp", post(bots::mcp).get(bots::mcp_get))
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(bots::oauth::protected_resource),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(bots::oauth::protected_resource),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(bots::oauth::authorization_server),
+        )
+        .route("/oauth/register", post(bots::oauth::register))
+        .route("/oauth/authorize", get(bots::oauth::authorize_page))
+        .route("/oauth/token", post(bots::oauth::token))
+        .route("/api/oauth/inspect", post(bots::oauth::inspect))
+        .route("/api/oauth/decision", post(bots::oauth::decision))
+        .route(
+            "/oauth.mjs",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/oauth.mjs"),
+                )
+            }),
+        )
         .route("/hooks/openbot/pair", post(bots::pair))
         .route("/api/channels", post(channels::manage))
         .route("/api/typing", post(channels::typing))

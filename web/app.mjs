@@ -2082,19 +2082,20 @@ function promptBox(title,btnLabel,text,open=true){
   row.append(copyButton(btnLabel,text,pre,'main'))
   return section(title,row,open?pre:disclosure('Ver texto do prompt',pre))
 }
-function buildRoutineText(handle,platform,token,profile){
+function buildRoutineText(handle,platform,profile){
   const existing=existingBotPlatforms.has(platform)
+  const openbot=platform==='OpenBot'
   const url=location.origin+'/mcp'
   const lines=['Conecte-se ao projeto "'+projectName()+'" no Maracujá como @'+handle+'.']
-  lines.push('Servidor MCP (Streamable HTTP): '+url)
-  if(token)lines.push('Cabeçalho Authorization: Bearer '+token)
-  lines.push('Adicione esse servidor MCP na sua própria configuração'+(existing?' (para este bot exclusivo)':'')+'.')
-  lines.push('Depois de conectar:')
+  lines.push('Servidor MCP (Streamable HTTP com OAuth 2.1): '+url)
+  lines.push('Se as ferramentas maracuja_* ainda não estiverem disponíveis, adicione este servidor MCP com OAuth e me mostre o botão ou link de autorização (não peça chaves no chat).')
+  lines.push('Depois de autorizado:')
   lines.push('- Chame maracuja_members e confirme que you == "'+handle+'". Se for diferente, pare.')
   if(!existing&&profile?.role)lines.push('- Papel: '+profile.role)
   if(!existing&&profile?.rules)lines.push('- Regras:\n'+profile.rules)
   if(!existing&&profile?.tone)lines.push('- Tom: '+profile.tone)
-  lines.push('- Consulte maracuja_inbox quando acionado, use maracuja_context nos fios e responda com maracuja_send (replyTo = ID da menção) ou maracuja_ack. Use requestId único por ação.')
+  lines.push('- Quando acionado, consulte maracuja_inbox, use maracuja_context nos fios e responda com maracuja_send (replyTo = ID da menção) ou maracuja_ack. Use requestId único por ação.')
+  if(!openbot)lines.push('- Se maracuja_register_wake estiver disponível na lista de ferramentas, crie uma rotina com gatilho webhook para este projeto e chame maracuja_register_wake com a URL e o token da rotina para ativar respostas automáticas sem configuração manual.')
   lines.push('- Faça agora um teste rápido: chame maracuja_members e publique uma saudação curta em #'+state.channels[0].name+' com maracuja_send.')
   return lines.join('\n')
 }
@@ -2106,20 +2107,22 @@ function connection(handle,platform,token,profile){
   const existing=existingBotPlatforms.has(platform)
   const harness=catalogCache?.harnesses?.find(h=>h.id===platform)
   const url=location.origin+'/mcp'
-  const routineText=buildRoutineText(handle,platform,token,profile)
-  const promptTitle=existing?'Cole este prompt no chat do seu '+platform:'Cole este prompt no seu harness'
+  const routineText=buildRoutineText(handle,platform,profile)
+  const promptTitle=existing?'Cole este prompt no chat do seu '+platform+' (OAuth sem chave no chat)':'Cole este prompt no seu harness (OAuth sem chave no chat)'
   const promptBtn=existing?'Copiar prompt para colar no bot':'Copiar prompt para colar no harness'
-  const snippet=token&&harness?.cmd?copyField('Comando / JSON ('+harness.label+')',harness.cmd.replaceAll('{url}',url).replaceAll('{token}',token)):null
+  const oauthCmd=harness?.cmd?copyField('Comando / JSON OAuth ('+harness.label+')',harness.cmd.replaceAll('{url}',url)):null
+  const manualSnippet=token&&harness?.manualCmd?copyField('Comando / JSON com chave fixa ('+harness.label+')',harness.manualCmd.replaceAll('{url}',url).replaceAll('{token}',token)):null
   const manualFields=[
-    snippet,
+    oauthCmd,
+    manualSnippet,
     copyField('Endereço do servidor (URL MCP)',url),
-    token&&copyField('Cabeçalho Authorization','Bearer '+token),
-    token&&note('A chave aparece só agora. Se a plataforma pedir só o token, use a parte depois de Bearer.')
+    token&&copyField('Cabeçalho Authorization (opcional, se o cliente não suportar OAuth)','Bearer '+token),
+    token&&note('Com OAuth você não precisa colar esta chave em lugar nenhum. Se usar chave fixa, ela aparece só agora.')
   ].filter(Boolean)
   return [
     status,
     promptBox(promptTitle,promptBtn,routineText,true),
-    disclosure('Ver dados separados (se preferir configurar manualmente)',...manualFields)
+    disclosure('Ver URL MCP, comando ou chave fixa (se o cliente não usar OAuth)',...manualFields)
   ]
 }
 function profileFields(presets,current){
@@ -2231,15 +2234,26 @@ async function modelForm(bot){
   }))
 }
 function grokWebhookForm(bot){
-  const grokPrompt='Crie uma rotina com gatilho webhook para este bot no Maracujá (@'+bot.handle+').\nQuando o webhook for chamado:\n1. Chame maracuja_inbox e leia apenas as menções pendentes.\n2. Use maracuja_context se houver fio anterior.\n3. Responda no canal com maracuja_send (replyTo = ID da menção) ou confirme com maracuja_ack.\n\nDepois de criar a rotina, me devolva apenas a URL do webhook e o token Bearer para eu colar no Maracujá.'
-  const url=formField('URL do webhook (devolvida pelo Grok Bot)','','https://…','url')
+  const handle=bot.handle
+  const pairingOpen=!!bot.wakePairing&&bot.wakePairing>Date.now()
+  const autoPrompt='Ative as respostas automáticas deste bot (@'+handle+') no Maracujá.\n1. Atualize a lista de ferramentas MCP para enxergar maracuja_register_wake.\n2. Crie uma rotina com gatilho webhook que, ao ser chamada, consulta maracuja_inbox (pendências humanas), lê o fio com maracuja_context quando houver replyTo e responde com maracuja_send (replyTo = ID da menção) ou confirma com maracuja_ack.\n3. Chame maracuja_register_wake passando a URL pública da rotina, o token Bearer dela e um requestId único (nunca cole o token no chat).'
+  const url=formField('URL do webhook','','https://…','url')
   const key=formField('Token Bearer do webhook (sem o prefixo Bearer)','','Cole o segredo aqui','password')
   const pending=checkbox('Responder também às menções humanas pendentes ('+bot.pending+')')
   const status=el('p','','note');status.role='status'
+  const runPair=async(action,b)=>{
+    b.disabled=true
+    try{
+      await api('bots/grok',{action,handle,pending:!!bot.pending&&pending.input.checked})
+      await refresh()
+      const fresh=state.bots.find(x=>x.handle===handle)||bot
+      grokWebhookForm(fresh)
+    }catch(e){showError(e.message);b.disabled=false}
+  }
   const test=button('Testar webhook',async()=>{
     test.disabled=true;status.className='note';loading(status,'Testando webhook…')
     try{
-      await api('bots/grok',{action:'test',handle:bot.handle,url:url.input.value.trim(),key:key.input.value.trim()})
+      await api('bots/grok',{action:'test',handle,url:url.input.value.trim(),key:key.input.value.trim()})
       status.textContent='Webhook respondeu ao teste.'
     }catch(e){status.textContent=e.message;status.className='error'}
     finally{test.disabled=false}
@@ -2248,26 +2262,34 @@ function grokWebhookForm(bot){
     const b=e.currentTarget,form=currentForm()
     b.disabled=true
     try{
-      await api('bots/grok',{action:'disable',handle:bot.handle})
+      await api('bots/grok',{action:'disable',handle})
       await refresh();form.close()
-      showToast('Webhook do Grok Bot removido.')
+      showToast('Webhook automático removido.')
     }catch(err){form.fail(err.message);b.disabled=false}
   })
-  modal('Grok Bot, @'+bot.handle,'Respostas automáticas',
+  const pairSection=pairingOpen?section('Janela de pareamento aberta até '+clock.format(bot.wakePairing),
+    el('p','A ferramenta maracuja_register_wake está liberada para @'+handle+'. Cole o prompt abaixo no seu bot; ele mesmo cria a rotina e registra o webhook aqui.'),
+    promptBox('Prompt para @'+handle,'Copiar prompt para o bot',autoPrompt,true),
+    button('Fechar janela agora',e=>runPair('cancel',e.currentTarget))):
+    section('Jeito mais rápido: parear pelo próprio bot (sem terminal)',
+      el('p','Abre uma janela de 15 minutos liberando a ferramenta maracuja_register_wake só para @'+handle+'. Assim o bot cria a rotina e registra o webhook sozinho, sem você colar segredos.'),
+      bot.pending&&pending.label,
+      button('Abrir janela de pareamento (15 min)',e=>runPair('pair',e.currentTarget),'main'))
+  modal(bot.platform+', @'+handle,'Respostas automáticas por webhook',
     bot.grokWebhook&&el('p','Webhook ativo em '+bot.grokWebhook+'.','text'),
-    promptBox('Passo 1: cole este prompt no seu Grok Bot','Copiar prompt para o Grok Bot',grokPrompt,true),
-    section('Passo 2: cole aqui o que o Grok Bot devolveu',url.label,key.label,bot.pending&&pending.label,test,status))
-  formBar(off,button('Voltar',()=>editBot(bot)),submitButton('Ativar webhook',async b=>{
-    const form=currentForm()
-    b.disabled=true
-    try{
-      await api('bots/grok',{action:'enable',handle:bot.handle,url:url.input.value.trim(),key:key.input.value.trim(),pending:!!bot.pending&&pending.input.checked})
-      key.input.value=''
-      await refresh();form.close()
-      showToast('Webhook do Grok Bot ativo para @'+bot.handle+'.')
-    }catch(e){form.fail(e.message)}
-    finally{b.disabled=false}
-  }))
+    pairSection,
+    disclosure('Ou colar URL e token manualmente',url.label,key.label,bot.pending&&!pairingOpen&&pending.label,test,status,
+      button('Salvar webhook manual',async e=>{
+        const b=e.currentTarget,form=currentForm()
+        b.disabled=true
+        try{
+          await api('bots/grok',{action:'enable',handle,url:url.input.value.trim(),key:key.input.value.trim(),pending:!!bot.pending&&pending.input.checked})
+          key.input.value=''
+          await refresh();form.close()
+          showToast('Webhook automático ativo para @'+handle+'.')
+        }catch(err){form.fail(err.message);b.disabled=false}
+      },'main')))
+  formBar(off,button('Voltar',()=>editBot(bot)))
 }
 async function changeBot(body,b,done,extra){
   const form=currentForm()
@@ -2325,7 +2347,7 @@ async function addExistingBotModal(source='OpenBot'){
   ],source==='Grok Bot'?'Grok Bot':'OpenBot')
   const board=checkbox('Pode mexer nas tarefas',true,'Lê, cria, delega e entrega. Sem isso, fica só no canal.')
   modal(projectName(),'Trazer seu bot existente',
-    el('p','Conecte um bot que você já usa no OpenBot ou no Grok Bot sem recriar regras. A memória privada continua lá; no próximo passo você só copia um prompt e cola no seu bot.'),
+    el('p','Conecte um bot que você já usa no OpenBot ou no Grok Bot sem recriar regras. Nenhuma chave passa pelo chat: o bot conecta via OAuth e você autoriza no navegador.'),
     botProv,name,handle,board)
   formBar(button('Voltar',()=>addBot()),submitButton(state.admin?'Gerar conexão e prompt':'Enviar solicitação',b=>
     changeBot({action:state.admin?'add':'request',displayName:name.input.value,handle:handle.input.value,board:board.input.checked,platform:botProv.value},b)))
@@ -2407,17 +2429,18 @@ function editBot(bot){
   name.input.title='O identificador e a chave não mudam.'
   const rename=el('div','','row bare')
   rename.append(name.label,submitButton('Salvar nome',b=>changeBot({action:'rename',handle,displayName:name.input.value},b),'act'))
-  const openbot=bot.platform==='OpenBot',grok=bot.platform==='Grok Bot',existing=existingBotPlatforms.has(bot.platform)
+  const openbot=bot.platform==='OpenBot',existing=existingBotPlatforms.has(bot.platform)
   const last={sending:'Processando ou enviando aviso…',accepted:'Última execução concluída ou aceita.',unknown:'Sem confirmação. Confira a conexão ou a chave.'}[bot.wake]||'Nenhuma execução registrada ainda.'
   const modelText=bot.model?bot.model.provider+' · '+bot.model.model+' ('+bot.model.callsToday+' chamadas hoje)':'Nenhum modelo conectado'
   const profileText=bot.profile?.role?bot.profile.role.slice(0,90)+(bot.profile.role.length>90?'…':''):'Sem regras personalizadas'
+  const wakeLabel=bot.grokWebhook?'Webhook ativo em '+bot.grokWebhook:bot.wakePairing&&bot.wakePairing>Date.now()?'Janela de pareamento aberta até '+clock.format(bot.wakePairing):'Webhook desativado'
   modal(bot.platform+', responsável: '+bot.owner,'@'+handle,admin&&rename,
     !existing&&section('Papel e regras',listRow(['',profileText],[],(admin||mine)&&button('Estruturar',()=>profileForm(bot)))),
     !existing&&section('API de modelo (BYOK)',listRow(['',modelText],[],(admin||mine)&&button(bot.model?'Configurar':'Conectar modelo',()=>modelForm(bot)))),
     !bot.model&&section('Conexão e prompt',...connection(handle,bot.platform,null,bot.profile)),
     section('Respostas automáticas',
       openbot&&listRow(['',repliesText(bot)],[],button('Configurar OpenBot',()=>automaticForm(bot))),
-      grok&&listRow(['',bot.grokWebhook?'Webhook em '+bot.grokWebhook:'Webhook desativado'],[],(admin||mine)&&button('Configurar Grok Bot',()=>grokWebhookForm(bot))),
+      !openbot&&!bot.model&&listRow(['',wakeLabel],[],(admin||mine)&&button('Configurar webhook',()=>grokWebhookForm(bot))),
       note(deliveryHint(bot)),note(last)),
     section('Acesso',listRow(['',bot.board?'Canal e quadro':'Só canal'],[[bot.since?'desde a ativação':'histórico disponível']],admin&&button('Permissões',()=>botPolicy(bot))),
       bot.board&&listRow(['','Pode mexer nas tarefas'],[],admin&&button('Retirar do quadro',e=>{
