@@ -90,7 +90,7 @@ async function api(route,body,method=body?'POST':'GET'){
   if(!res.ok)throw Object.assign(Error((await res.json().catch(()=>null))?.error || 'Não foi possível concluir a ação.'),{status:res.status})
   return res.headers.get('Content-Type')?.includes('application/json')?res.json():null
 }
-let emailInvites=false,canReset=false,forgetting=false
+let emailInvites=false,canReset=false,forgetting=false,needTotp=false,appVersion=''
 const hashToken=k=>location.hash.match(new RegExp(`^#${k}=([a-f0-9]{64})$`))?.[1]
 const inviteToken=hashToken('invite'),setupToken=hashToken('setup'),resetToken=hashToken('reset')
 if(inviteToken||setupToken||resetToken)history.replaceState(null,'',location.pathname+location.search)
@@ -162,6 +162,9 @@ function loginForm(){
     forgetting?'Enviar link':first?'Criar conta e entrar':joining?'Aceitar convite':'Entrar',
     forgetting?'Voltar':first?'':joining?'Já tenho conta':'Tenho um convite')
   for(const f of [$('#username'),$('#password')])f.disabled=f.parentElement.hidden=forgetting
+  $('#totpField').hidden=forgetting||!needTotp
+  $('#totp').disabled=!needTotp||forgetting
+  $('#totp').required=needTotp&&!forgetting
   $('#recovery').hidden=!forgetting;email.disabled=!(email.required=forgetting)
   $('#forgot').hidden=first||joining||forgetting||!canReset
   $('#invitation').hidden=forgetting||linked||!(setup||joining)
@@ -171,8 +174,8 @@ function loginForm(){
   $('#password').autocomplete=first||joining?'new-password':'current-password'
   $('#login-error').textContent=''
 }
-$('#join').onclick=()=>{if(forgetting)forgetting=false;else joining=!joining;loginForm()}
-$('#forgot').onclick=()=>{forgetting=true;loginForm()}
+$('#join').onclick=()=>{if(forgetting)forgetting=false;else joining=!joining;needTotp=false;loginForm()}
+$('#forgot').onclick=()=>{forgetting=true;needTotp=false;loginForm()}
 $('#login').onsubmit=async e=>{
   e.preventDefault();$('#enter').disabled=true
   try{
@@ -181,12 +184,151 @@ $('#login').onsubmit=async e=>{
       $('#hint').textContent='Se o e-mail estiver cadastrado, enviaremos um link válido por 30 minutos.'
       $('#login-error').textContent='';return
     }
-    await api('session',{name:$('#username').value,password:$('#password').value,invite:setup&&setupToken?setupToken:(joining||setup)?$('#code').value:null})
+    const res=await api('session',{name:$('#username').value,password:$('#password').value,invite:setup&&setupToken?setupToken:(joining||setup)?$('#code').value:null,totp:needTotp?$('#totp').value.trim():null})
+    if(res?.needTotp){
+      needTotp=true
+      loginForm()
+      $('#hint').textContent='Digite o código de 6 dígitos do seu autenticador (ou um código de recuperação).'
+      $('#totp').focus()
+      return
+    }
     location.reload()
   }catch(error){$('#login-error').textContent=error.message}
   finally{$('#enter').disabled=false}
 }
 $('#exit').onclick=async()=>{try{await api('session',null,'DELETE');location.reload()}catch(e){showError(e.message)}}
+$('#openProfile').onclick=()=>accountModal()
+function renderAvatar(node,name,src){
+  if(src){
+    const img=el('img');img.src=src;img.alt=''
+    node.replaceChildren(img)
+  }else node.replaceChildren(mark(name))
+}
+function resizeImage(file){
+  return new Promise((resolve,reject)=>{
+    const url=URL.createObjectURL(file)
+    const img=new Image()
+    img.onload=()=>{
+      const s=Math.min(img.width,img.height),sx=(img.width-s)/2,sy=(img.height-s)/2
+      const c=document.createElement('canvas');c.width=128;c.height=128
+      c.getContext('2d').drawImage(img,sx,sy,s,s,0,0,128,128)
+      URL.revokeObjectURL(url)
+      let data=c.toDataURL('image/webp',0.82)
+      if(!data.startsWith('data:image/webp'))data=c.toDataURL('image/jpeg',0.82)
+      resolve(data)
+    }
+    img.onerror=()=>{URL.revokeObjectURL(url);reject(Error('Não foi possível ler a imagem.'))}
+    img.src=url
+  })
+}
+function accountModal(){
+  const preview=el('span','','avatar avatarLg')
+  renderAvatar(preview,state.name,state.avatar)
+  const fileIn=el('input');fileIn.type='file';fileIn.accept='image/png,image/jpeg,image/webp';fileIn.hidden=true
+  const pickBtn=button('Escolher foto',()=>fileIn.click(),'main')
+  const rmBtn=state.avatar&&button('Remover foto',async e=>{
+    const b=e.currentTarget;b.disabled=true
+    try{
+      await api('account/avatar',{avatar:null})
+      await refresh();accountModal();showToast('Foto removida.')
+    }catch(err){showError(err.message);b.disabled=false}
+  })
+  fileIn.onchange=async()=>{
+    const f=fileIn.files?.[0];if(!f)return
+    pickBtn.disabled=true
+    try{
+      const data=await resizeImage(f)
+      await api('account/avatar',{avatar:data})
+      await refresh();accountModal();showToast('Foto atualizada.')
+    }catch(err){showError(err.message);pickBtn.disabled=false}
+  }
+  const avRow=el('div','','avatarRow')
+  avRow.append(preview,pickBtn,...(rmBtn?[rmBtn]:[]),fileIn)
+
+  const nameF=formField('Nome de usuário',state.name,'Ex. ricardo')
+  const saveName=button('Salvar nome',async e=>{
+    const b=e.currentTarget;b.disabled=true
+    try{
+      await api('account/profile',{name:nameF.input.value})
+      showToast('Nome atualizado.')
+      location.reload()
+    }catch(err){showError(err.message);b.disabled=false}
+  },'main')
+
+  const emailF=formField('E-mail (para recuperação de senha)',state.email||'','voce@empresa.com','email')
+  const saveEmail=button('Salvar e-mail',async e=>{
+    const b=e.currentTarget;b.disabled=true
+    try{
+      await api('account/email',{email:emailF.input.value})
+      await refresh();showToast('E-mail salvo.')
+    }catch(err){showError(err.message)}
+    finally{b.disabled=false}
+  },'main')
+
+  const curPass=formField('Senha atual','','','password')
+  const newPass=formField('Nova senha (mín. 12 caracteres)','','','password')
+  const savePass=button('Atualizar senha',async e=>{
+    const b=e.currentTarget;b.disabled=true
+    try{
+      await api('account/password',{currentPassword:curPass.input.value,newPassword:newPass.input.value})
+      curPass.input.value=newPass.input.value=''
+      showToast('Senha atualizada. Outras sessões foram encerradas.')
+    }catch(err){showError(err.message)}
+    finally{b.disabled=false}
+  },'main')
+
+  const twoBox=el('div','','fields')
+  const render2fa=()=>{
+    twoBox.replaceChildren()
+    if(state.totp){
+      const p=formField('Senha atual para desativar','','','password')
+      const c=formField('Código 2FA (6 dígitos ou recuperação)','','000000')
+      twoBox.append(el('p','Verificação em duas etapas (TOTP) ativa nesta conta.','text'),
+        disclosure('Desativar 2FA',p.label,c.label,button('Desativar 2FA',async e=>{
+          const b=e.currentTarget;b.disabled=true
+          try{
+            await api('account/2fa',{action:'disable',password:p.input.value,code:c.input.value})
+            await refresh();accountModal();showToast('2FA desativado.')
+          }catch(err){showError(err.message);b.disabled=false}
+        })))
+    }else{
+      twoBox.append(el('p','Proteja sua conta com Google Authenticator, 1Password, Authy ou Bitwarden.'),
+        button('Ativar 2FA',async e=>{
+          const b=e.currentTarget;b.disabled=true
+          try{
+            const {secret,uri}=await api('account/2fa',{action:'begin'})
+            const code=formField('Código de 6 dígitos do app','','000000')
+            twoBox.replaceChildren(
+              el('p','Adicione esta chave secreta no seu aplicativo autenticador:'),
+              copyField('Chave secreta (Base32)',secret),
+              copyField('Link otpauth://',uri),
+              code.label,
+              button('Confirmar e ativar 2FA',async ev=>{
+                const cb=ev.currentTarget;cb.disabled=true
+                try{
+                  const {recoveryCodes}=await api('account/2fa',{action:'confirm',code:code.input.value})
+                  await refresh()
+                  modal('Conta · 2FA ativado','Guarde seus códigos de recuperação',
+                    el('p','Estes 8 códigos aparecem só agora. Use qualquer um se perder acesso ao autenticador:'),
+                    el('pre',recoveryCodes.join('\n'),'promptBox'),
+                    copyButton('Copiar códigos de recuperação',recoveryCodes.join('\n'),null,'main'))
+                  formBar(button('Concluir',()=>accountModal(),'main'))
+                }catch(err){showError(err.message);cb.disabled=false}
+              },'main'))
+            code.input.focus()
+          }catch(err){showError(err.message);b.disabled=false}
+        },'main'))
+    }
+  }
+  render2fa()
+
+  modal('Sua conta',state.name,
+    section('Foto de perfil',avRow),
+    section('Identidade',nameF.label,saveName,emailF.label,saveEmail),
+    section('Alterar senha',curPass.label,newPass.label,savePass),
+    section('Verificação em duas etapas (2FA)',twoBox))
+  formBar(button('Fechar',()=>dialog.close(),'main'))
+}
 let projectId
 const projectName=()=>state.projects.find(p=>p.id===projectId).name
 const readOnly=()=>state.project.role==='viewer'
@@ -539,9 +681,12 @@ function renderChannels(){
 function renderTeam(){
   const invite=$('#invite')
   invite.hidden=!state.admin
-  fill($('#team'),[...state.people.map(name=>['person-'+name,String(variety(name)),()=>{
+  fill($('#team'),[...state.people.map(name=>['person-'+name,JSON.stringify([variety(name),state.avatars?.[name]||null]),()=>{
     const row=el('div','','teamLine')
-    row.append(mark(name),name)
+    if(state.avatars?.[name]){
+      const img=el('img','','avatarSm');img.src=state.avatars[name];img.alt=''
+      row.append(img,name)
+    }else row.append(mark(name),name)
     return row
   }]),
     ...state.bots.map(bot=>['bot-'+bot.handle,JSON.stringify([bot.displayName,bot.pending,readOnly(),variety('@'+bot.handle)]),()=>{
@@ -654,6 +799,7 @@ async function refresh(){
   if(state && (state.name!==data.name||state.project.role!==data.project.role||state.project.proposals!==data.project.proposals))return location.reload()
   if(state && state.channelId===data.channelId && state.revision===data.revision && state.members===data.members && JSON.stringify(state.projects)===JSON.stringify(data.projects)&&
       JSON.stringify(state.project.directory)===JSON.stringify(data.project.directory)&&
+      state.email===data.email && state.avatar===data.avatar && state.totp===data.totp && JSON.stringify(state.avatars)===JSON.stringify(data.avatars) &&
       state.github===data.github && JSON.stringify(state.integrations)===JSON.stringify(data.integrations) && JSON.stringify(state.t3)===JSON.stringify(data.t3) && JSON.stringify(state.transports)===JSON.stringify(data.transports) && state.agents.join()===data.agents.join())return
   if(data.bots.length!==botNames.size||data.bots.some(b=>botNames.get('@'+b.handle)!==b.displayName)){
     botNames=new Map(data.bots.map(b=>['@'+b.handle,b.displayName]))
@@ -687,6 +833,8 @@ async function refresh(){
   $('#locked').hidden=!readOnly()
   setText($('#who'),state.name)
   setText($('#role'),state.admin?'Administrador':readOnly()?'Observador':'Membro')
+  renderAvatar($('#myAvatar'),state.name,state.avatar)
+  if(appVersion)setText($('#appVersion'),'maracujá v'+appVersion)
   tab??=state.tasks.some(t=>t.status==='review')?'review':'queued'
   renderFrame()
   if(view==='board'||view==='chat')renderBoard()
@@ -1934,16 +2082,20 @@ function promptBox(title,btnLabel,text,open=true){
   row.append(copyButton(btnLabel,text,pre,'main'))
   return section(title,row,open?pre:disclosure('Ver texto do prompt',pre))
 }
-function buildRoutineText(handle,platform,profile){
+function buildRoutineText(handle,platform,token,profile){
   const existing=existingBotPlatforms.has(platform)
-  const lines=['Você foi conectado ao projeto "'+projectName()+'" no Maracujá como @'+handle+'.']
-  lines.push('1. Chame maracuja_members e confirme que you == "'+handle+'". Se for diferente, pare.')
-  if(!existing&&profile?.role)lines.push('2. Seu papel: '+profile.role)
-  if(!existing&&profile?.rules)lines.push('Regras:\n'+profile.rules)
-  if(!existing&&profile?.tone)lines.push('Tom: '+profile.tone)
-  lines.push((existing?'2. ':'3. ')+'Sempre que for acionado, chame maracuja_inbox. Para responder, use maracuja_send com replyTo igual ao ID da menção (e maracuja_context se precisar do fio). Se não precisar responder, use maracuja_ack.')
-  lines.push('Preserve sua memória privada e peça aprovação humana antes de ações sensíveis. Use requestId único por ação.')
-  if(platform==='Grok Bot')lines.push('\nAgora faça um teste rápido: chame maracuja_members e publique uma saudação curta em #'+state.channels[0].name+' com maracuja_send.')
+  const url=location.origin+'/mcp'
+  const lines=['Conecte-se ao projeto "'+projectName()+'" no Maracujá como @'+handle+'.']
+  lines.push('Servidor MCP (Streamable HTTP): '+url)
+  if(token)lines.push('Cabeçalho Authorization: Bearer '+token)
+  lines.push('Adicione esse servidor MCP na sua própria configuração'+(existing?' (para este bot exclusivo)':'')+'.')
+  lines.push('Depois de conectar:')
+  lines.push('- Chame maracuja_members e confirme que you == "'+handle+'". Se for diferente, pare.')
+  if(!existing&&profile?.role)lines.push('- Papel: '+profile.role)
+  if(!existing&&profile?.rules)lines.push('- Regras:\n'+profile.rules)
+  if(!existing&&profile?.tone)lines.push('- Tom: '+profile.tone)
+  lines.push('- Consulte maracuja_inbox quando acionado, use maracuja_context nos fios e responda com maracuja_send (replyTo = ID da menção) ou maracuja_ack. Use requestId único por ação.')
+  lines.push('- Faça agora um teste rápido: chame maracuja_members e publique uma saudação curta em #'+state.channels[0].name+' com maracuja_send.')
   return lines.join('\n')
 }
 function connection(handle,platform,token,profile){
@@ -1954,24 +2106,21 @@ function connection(handle,platform,token,profile){
   const existing=existingBotPlatforms.has(platform)
   const harness=catalogCache?.harnesses?.find(h=>h.id===platform)
   const url=location.origin+'/mcp'
-  const where=existing?(platform==='OpenBot'
-    ?'No OpenBot: abra seu agente existente → Configurações → Servidores MCP → Novo servidor HTTP e cole a URL e o cabeçalho abaixo.'
-    :'No Grok Bot: abra seu bot existente → Conectores → Novo conector MCP remoto (Streamable HTTP) e cole a URL e o cabeçalho abaixo.')
-    :(harness?.hint||'Configure um servidor MCP remoto (Streamable HTTP) com a URL e o cabeçalho abaixo.')
-  const routineText=buildRoutineText(handle,platform,profile)
-  const promptTitle=existing?'Passo 2: cole este prompt no chat do seu '+platform:'Passo 2: cole este prompt no seu harness'
+  const routineText=buildRoutineText(handle,platform,token,profile)
+  const promptTitle=existing?'Cole este prompt no chat do seu '+platform:'Cole este prompt no seu harness'
   const promptBtn=existing?'Copiar prompt para colar no bot':'Copiar prompt para colar no harness'
-  const snippet=token&&harness?.cmd?copyField('Passo 1: cole em '+(harness.where||'seu terminal'),harness.cmd.replaceAll('{url}',url).replaceAll('{token}',token)):null
-  const manualFields=token?[
+  const snippet=token&&harness?.cmd?copyField('Comando / JSON ('+harness.label+')',harness.cmd.replaceAll('{url}',url).replaceAll('{token}',token)):null
+  const manualFields=[
+    snippet,
     copyField('Endereço do servidor (URL MCP)',url),
-    copyField('Cabeçalho Authorization','Bearer '+token),
-    note('A chave aparece só agora. Se a plataforma pedir só o token, use a parte depois de Bearer.')
-  ]:[copyField('Endereço do servidor (URL MCP)',url)]
+    token&&copyField('Cabeçalho Authorization','Bearer '+token),
+    token&&note('A chave aparece só agora. Se a plataforma pedir só o token, use a parte depois de Bearer.')
+  ].filter(Boolean)
   return [
     status,
-    section(token&&snippet?'Onde conectar':'Passo 1: onde conectar',el('p',where),...(snippet?[snippet,disclosure('Ver URL e cabeçalho separados',...manualFields)]:manualFields)),
-    promptBox(promptTitle,promptBtn,routineText,!!token)
-  ].filter(Boolean)
+    promptBox(promptTitle,promptBtn,routineText,true),
+    disclosure('Ver dados separados (se preferir configurar manualmente)',...manualFields)
+  ]
 }
 function profileFields(presets,current){
   const wrap=el('div','','fields')
@@ -2283,11 +2432,19 @@ function editBot(bot){
 function botLine(bot){
   const {handle,seen}=bot
   const known=state.admin||bot.mine
+  const canRemove=state.admin||(bot.mine&&state.project.proposals&&!readOnly())
   const visit=seen&&el('span',bot.identityChecked?'consultou ':'fez contato ')
   if(visit)visit.append(ageLabel(seen,'moment'))
   return line('bot-'+handle,bot,['@'+handle,bot.displayName],
     [[bot.platform+' de '+bot.owner,known&&(visit||'ainda não conectou')],[reach(bot),bot.automatic&&'responde sozinho',bot.pending&&bot.pending+' na caixa']],
-    !readOnly()&&button('Mencionar',()=>mention(handle)),known&&button(seen||!bot.mine?'Gerenciar':'Vincular',()=>editBot(bot)))
+    !readOnly()&&button('Mencionar',()=>mention(handle)),
+    known&&button(seen||!bot.mine?'Gerenciar':'Vincular',()=>editBot(bot)),
+    canRemove&&button('Remover',async e=>{
+      if(!confirm('Remover @'+handle+' deste projeto? A chave será revogada e o histórico preservado.'))return
+      const b=e.currentTarget;b.disabled=true
+      try{await api('bots',{action:'revoke',handle});await refresh();showToast('@'+handle+' removido.')}
+      catch(err){showError(err.message);b.disabled=false}
+    },'act danger'))
 }
 function plannerLine(name){
   const via=state.transports?.[name],enabled=state.agents.includes(name)
@@ -2833,7 +2990,6 @@ function gitPage(){
           [ready?button('Conectar repositório',()=>connectGit()):button('Preparar GitHub',sharedSetup)]),
       line('service-t3',t3,'T3 Code',[[t3.connected?t3.connection.name+' ('+t3.connection.host+')':'não conectado',t3.connected&&t3.grants.length+' bots liberados']],
         ...(t3.connected?[button('Nova execução',()=>t3DispatchModal()),button('Permissões',t3GrantsModal),button('Configurar',t3ConnectModal)]:[button('Conectar T3 Code',t3ConnectModal)])),
-      serviceLine('OpenBot'),serviceLine('Grok Bot'),
       state.github&&!shared&&line('service-server','','Pull requests do servidor',[['GitHub MCP','somente leitura']],button('Consultar pull requests',serverPulls))),
     t3.runs.length&&strip('t3-runs','T3 Code · Execuções',t3.runs.length,t3.connected&&button('Nova execução',()=>t3DispatchModal()),
       ...t3.runs.slice(0,8).map(run=>line('t3-run-'+run.id,run,'#'+run.id+(run.taskId?' · '+run.taskId:''),
@@ -2855,7 +3011,7 @@ function settings(){
   fill($('#settings'),view==='github'?gitPage():view==='access'?accessPage():agentsPage())
 }
 const brand=fruit()
-const places={board:'Quadro',agents:'Agentes',access:'Acessos',github:'Integrações'}
+const places={board:'Tarefas',agents:'Agentes',access:'Acessos',github:'Integrações'}
 function renderFrame(){
   const small=phone.matches
   const menu=small&&'menu' in shell.dataset
@@ -2939,6 +3095,7 @@ loading($('#connection'),$('#connection').textContent)
 async function boot(){
   const session=await api('session')
   shortcuts=session.shortcuts||[]
+  appVersion=session.version||''
   first=session.first
   setup=session.setup
   emailInvites=session.emailInvites

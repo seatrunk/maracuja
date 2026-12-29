@@ -96,7 +96,7 @@ async fn guard(State(site): State<Arc<site::Site>>, req: Request, next: Next) ->
     headers.insert(header::CACHE_CONTROL, cache.parse().unwrap());
     headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
-    headers.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://github.com".parse().unwrap());
+    headers.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://github.com".parse().unwrap());
     response
 }
 #[derive(serde::Deserialize)]
@@ -252,6 +252,13 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             get(auth::session).post(auth::enter).delete(auth::logout),
         )
         .route("/api/account/email", post(auth::set_email))
+        .route("/api/account/profile", post(auth::update_profile))
+        .route(
+            "/api/account/avatar",
+            post(auth::set_avatar).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route("/api/account/password", post(auth::change_password))
+        .route("/api/account/2fa", post(auth::manage_2fa))
         .route("/api/password/request", post(auth::request_reset))
         .route("/api/password/reset", post(auth::confirm_reset))
         .route("/api/invite", post(mail::invite))
