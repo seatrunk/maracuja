@@ -3209,6 +3209,7 @@ function t3ConnectModal(){
   const name=formField('Nome do ambiente',state.t3?.connection?.name||'T3 Code','Ex. T3 Code da equipe')
   const url=formField('URL MCP do T3 Code','','https://…/mcp','url')
   const token=formField('Código de aprovação ou Token MCP','','AUTO-… ou código de pareamento','password')
+  const shared=checkbox('Compartilhar conexão com todos os projetos deste workspace',state.t3?.connection?.shared??true,'As permissões de bots e o histórico de execuções continuam isolados em cada projeto.')
   const steps=el('ol')
   steps.append(
     el('li','No T3 Code, abra Use T3 Code in another app (MCP) ou Settings -> Access.'),
@@ -3219,11 +3220,11 @@ function t3ConnectModal(){
     el('p','Permite que o time e os bots autorizados disparem, acompanhem e controlem threads no T3 Code.'),
     section('Como gerar os dados no T3 Code',steps,
       disclosure('Prefere pedir numa thread do T3 Code? Copie este prompt',promptBox('Prompt para o T3 Code','Copiar prompt',t3Prompt,true))),
-    section('Dados da conexão',name.label,url.label,token.label,
+    section('Dados da conexão',name.label,url.label,token.label,shared.label,
       note('O Maracujá faz a troca OAuth do código de aprovação automaticamente e guarda o token cifrado no servidor. Em ambiente hospedado, use o endereço HTTPS público do T3 Connect.')))
   formBar(state.t3?.connected&&button('Desconectar',e=>{
-    if(confirm('Desconectar o T3 Code deste projeto?'))t3Action(e.currentTarget,{action:'disconnect'},null,'T3 Code desconectado.')
-  }),submitButton('Testar e conectar',b=>t3Action(b,{action:'connect',name:name.input.value,url:url.input.value,token:token.input.value},null,'T3 Code conectado.')))
+    if(confirm('Desconectar o T3 Code?'))t3Action(e.currentTarget,{action:'disconnect'},null,'T3 Code desconectado.')
+  }),submitButton('Testar e conectar',b=>t3Action(b,{action:'connect',name:name.input.value,url:url.input.value,token:token.input.value,shared:shared.input.checked},null,'T3 Code conectado.')))
   url.input.focus()
 }
 function t3GrantsModal(){
@@ -3279,35 +3280,177 @@ function gitPage(){
   const t3=state.t3||{connected:false,grants:[],runs:[]}
   const t3Queue=t3.runs.filter(r=>r.status==='pending')
   const ready=oauth||apps.length||repos.length,fresh=!shared&&!ready
-  return [
-    strip('services','Serviços',null,button('Opções do servidor',gitServer),
-      line('service-GitHub',[account,shared,!!ready,!!repos.length],'GitHub',[[fresh?'configuração inicial':account?'@'+account.login:repos.length?'acesso por repositório':'sem conta vinculada']],
-        ...account?[gitButton('Escolher repositórios','pick'),button('Gerenciar conta',gitManage)]:
-          shared?[gitButton('Conectar GitHub','install_shared'),gitButton('Já instalei','authorize_shared')]:
-          [ready?button('Conectar repositório',()=>connectGit()):button('Preparar GitHub',sharedSetup)]),
-      line('service-t3',t3,'T3 Code',[[t3.connected?t3.connection.name+' ('+t3.connection.host+')':'não conectado',t3.connected&&t3.grants.length+' bots liberados']],
-        ...(t3.connected?[button('Nova execução',()=>t3DispatchModal()),button('Permissões',t3GrantsModal),button('Configurar',t3ConnectModal)]:[button('Conectar T3 Code',t3ConnectModal)])),
-      state.github&&!shared&&line('service-server','','Pull requests do servidor',[['GitHub MCP','somente leitura']],button('Consultar pull requests',serverPulls))),
-    t3.runs.length&&strip('t3-runs','T3 Code · Execuções',t3.runs.length,t3.connected&&button('Nova execução',()=>t3DispatchModal()),
-      ...t3.runs.slice(0,8).map(run=>line('t3-run-'+run.id,run,'#'+run.id+(run.taskId?' · '+run.taskId:''),
-        [[run.actor,run.status,run.provider||null],[run.prompt.slice(0,90)]],button('Abrir',()=>inspectT3(run))))),
-    strip('repos','Repositórios',repos.length,null,...repos.map(repo=>{
-      const handles=grants.filter(g=>g.repo===repo.id).map(g=>'@'+g.handle).join(', ')
-      return ['repo-'+repo.id,JSON.stringify([repo,handles]),()=>{
-        const card=button('',()=>openRepo(repoView(repo)),'card')
-        card.append(el('b',repo.name),details(repo.hook?'webhook ativo':'sem webhook',handles?handles+' com acesso':'nenhum bot com acesso'))
-        return card
-      }]
-    }),!repos.length&&nothing(fresh?'Configure o login pelo GitHub uma vez para este servidor. Depois, escolha os repositórios em cada projeto.':
-      account?'Vincule novos repositórios a este projeto. Você decide o acesso de cada bot.':'Escolha os repositórios que o projeto pode consultar. Os bots começam sem acesso.')),
-    (queue.length+t3Queue.length)>0&&strip('approvals','Aprovações',queue.length+t3Queue.length,null,...queue.map(approvalItem),...t3Queue.map(t3ApprovalItem))
-  ].filter(Boolean)
+  const totalApprovals=queue.length+t3Queue.length
+  return [['git-dash',JSON.stringify([projectName(),account,shared,repos,grants,queue,t3,state.github]),()=>{
+    const wrap=el('div','','dashWrap')
+    const head=el('div','','dashHead')
+    const left=el('div','','dashTitle')
+    const f=fruit()
+    left.append(f)
+    const tBox=el('div')
+    tBox.append(el('h1','Integrações · '+projectName()))
+    const stats=el('div','','dashStats')
+    stats.append(el('span',repos.length+(repos.length===1?' repositório':' repositórios'),'chip m'),
+      el('span',t3.connected?'T3 Code conectado':'T3 Code não conectado','chip '+(t3.connected?'g':'m')),
+      ...(totalApprovals?[el('span',totalApprovals+(totalApprovals===1?' aprovação pendente':' aprovações pendentes'),'chip y')]:[]))
+    tBox.append(stats)
+    left.append(tBox)
+    const ops=el('div','','dashOps')
+    ops.append(button('Opções do servidor',gitServer,'pillBtn'))
+    if(account)ops.append(gitButton('+ Escolher repositórios','pick','pillBtn primary'))
+    else if(t3.connected)ops.append(button('+ Nova execução T3',()=>t3DispatchModal(),'pillBtn primary'))
+    else ops.append(button('+ Conectar T3 Code',t3ConnectModal,'pillBtn primary'))
+    head.append(left,ops)
+    head.onpointerenter=()=>f.spin(true)
+    head.onpointerleave=()=>f.spin(false)
+    wrap.append(head)
+
+    if(totalApprovals){
+      const aSec=el('section','','dashSec')
+      const aHead=el('div','','dashSecHead')
+      const aH2=el('h2','Aprovações pendentes ');aH2.append(el('span',String(totalApprovals)))
+      aHead.append(aH2)
+      const aGrid=el('div','','cardGrid')
+      for(const item of queue){
+        const card=el('article','','uCard reqCard')
+        const top=el('div','','uCardHead')
+        const nm=el('div','','uCardName')
+        nm.append(el('b',gitLabels[item.kind]),el('small',item.repo+' · pedido '+item.id+' de '+item.actor))
+        top.append(fruit(),nm)
+        const cOps=el('div','','cardOps')
+        cOps.append(item.status==='sending'?el('span','Enviando ao GitHub','chip'):button(item.status==='pending'?'Revisar':'Verificar',()=>inspectGit(item),'main'))
+        card.append(top,cOps)
+        aGrid.append(card)
+      }
+      for(const run of t3Queue){
+        const card=el('article','','uCard reqCard')
+        const top=el('div','','uCardHead')
+        const nm=el('div','','uCardName')
+        nm.append(el('b','Executar no T3 Code'),el('small','Pedido #'+run.id+' de '+run.actor))
+        top.append(fruit(),nm)
+        const cOps=el('div','','cardOps')
+        cOps.append(button('Revisar',()=>inspectT3(run),'main'))
+        card.append(top,el('p',run.prompt.slice(0,100),'note'),cOps)
+        aGrid.append(card)
+      }
+      aSec.append(aHead,aGrid)
+      wrap.append(aSec)
+    }
+
+    const sSec=el('section','','dashSec')
+    const sHead=el('div','','dashSecHead')
+    sHead.append(el('h2','Serviços'))
+    const sGrid=el('div','','cardGrid')
+
+    const ghCard=el('article','','uCard v0')
+    const ghF=fruit()
+    const ghTop=el('div','','uCardHead')
+    const ghNm=el('div','','uCardName')
+    ghNm.append(el('b','GitHub'),el('small',fresh?'Configuração inicial':account?'Conta @'+account.login:repos.length?'Acesso por repositório':'Sem conta vinculada'))
+    const ghDot=el('span','','dot '+(account||repos.length?'live':'wait'))
+    ghTop.append(ghF,ghNm,ghDot)
+    ghCard.onpointerenter=()=>ghF.spin(true)
+    ghCard.onpointerleave=()=>ghF.spin(false)
+    const ghChips=el('div','','chips')
+    ghChips.append(el('span',repos.length+(repos.length===1?' repositório neste projeto':' repositórios neste projeto'),'chip m'))
+    if(account)ghChips.append(el('span','Conta compartilhada','chip g'))
+    const ghOps=el('div','','cardOps')
+    if(account){ghOps.append(gitButton('Escolher repositórios','pick','pillBtn sm soft'),button('Gerenciar conta',gitManage,'pillBtn sm'))}
+    else if(shared){ghOps.append(gitButton('Conectar GitHub','install_shared','pillBtn sm primary'),gitButton('Já instalei','authorize_shared','pillBtn sm'))}
+    else{ghOps.append(ready?button('Conectar repositório',()=>connectGit(),'pillBtn sm primary'):button('Preparar GitHub',sharedSetup,'pillBtn sm primary'))}
+    if(state.github&&!shared)ghOps.append(button('Pull requests',serverPulls,'pillBtn sm'))
+    ghCard.append(ghTop,ghChips,ghOps)
+    sGrid.append(ghCard)
+
+    const t3Card=el('article','','uCard v4')
+    const t3F=fruit();t3F.classList.add('v4')
+    const t3Top=el('div','','uCardHead')
+    const t3Nm=el('div','','uCardName')
+    t3Nm.append(el('b','T3 Code'),el('small',t3.connected?t3.connection.host:'Não conectado'))
+    const t3Dot=el('span','','dot '+(t3.connected?'live':'wait'))
+    t3Top.append(t3F,t3Nm,t3Dot)
+    t3Card.onpointerenter=()=>t3F.spin(true)
+    t3Card.onpointerleave=()=>t3F.spin(false)
+    const t3Chips=el('div','','chips')
+    if(t3.connected){
+      t3Chips.append(el('span',t3.connection.shared?'Conexão compartilhada':'Só neste projeto','chip g'),
+        el('span',t3.grants.length+(t3.grants.length===1?' bot liberado':' bots liberados'),'chip m'))
+    }else t3Chips.append(el('span','Dispare e controle threads de código','chip m'))
+    const t3Ops=el('div','','cardOps')
+    if(t3.connected)t3Ops.append(button('Nova execução',()=>t3DispatchModal(),'pillBtn sm soft'),button('Permissões',t3GrantsModal,'pillBtn sm'),button('Configurar',t3ConnectModal,'pillBtn sm'))
+    else t3Ops.append(button('Conectar T3 Code',t3ConnectModal,'pillBtn sm primary'))
+    t3Card.append(t3Top,t3Chips,t3Ops)
+    sGrid.append(t3Card)
+
+    sSec.append(sHead,sGrid)
+    wrap.append(sSec)
+
+    const rSec=el('section','','dashSec')
+    const rHead=el('div','','dashSecHead')
+    const rH2=el('h2','Repositórios ');rH2.append(el('span',String(repos.length)))
+    rHead.append(rH2,...(account?[gitButton('+ Escolher repositórios','pick','pillBtn sm')]:[]))
+    if(!repos.length){
+      const empty=el('div','','emptyCard')
+      empty.append(fruit(),el('span',fresh?'Configure o login pelo GitHub uma vez para este servidor. Depois, escolha os repositórios em cada projeto.':
+        account?'Vincule repositórios a este projeto. Os bots começam sem acesso até você liberar.':'Escolha os repositórios que este projeto pode consultar.'))
+      rSec.append(rHead,empty)
+    }else{
+      const rGrid=el('div','','cardGrid')
+      for(const [idx,repo] of repos.entries()){
+        const repoGrants=grants.filter(g=>g.repo===repo.id)
+        const card=el('article','','uCard v'+((idx+2)%6))
+        const rf=fruit();rf.classList.add('v'+((idx+2)%6))
+        const top=el('div','','uCardHead')
+        const nm=el('div','','uCardName')
+        const [ownerPart,repoPart]=repo.name.includes('/')?repo.name.split('/'):['',repo.name]
+        nm.append(el('b',repoPart),el('small',ownerPart||'GitHub'))
+        top.append(rf,nm)
+        card.onpointerenter=()=>rf.spin(true)
+        card.onpointerleave=()=>rf.spin(false)
+        const chips=el('div','','chips')
+        chips.append(el('span',repo.hook?'Webhook ativo':'Sem webhook','chip '+(repo.hook?'g':'m')))
+        if(repoGrants.length){
+          for(const g of repoGrants){const c=el('span','','chip');c.append(mark('@'+g.handle),el('span','@'+g.handle));chips.append(c)}
+        }else chips.append(el('span','Nenhum bot com acesso','chip m'))
+        const cOps=el('div','','cardOps')
+        cOps.append(button('Abrir repositório',()=>openRepo(repoView(repo)),'pillBtn sm soft'))
+        card.append(top,chips,cOps)
+        rGrid.append(card)
+      }
+      rSec.append(rHead,rGrid)
+    }
+    wrap.append(rSec)
+
+    if(t3.runs.length){
+      const tSec=el('section','','dashSec')
+      const tHead=el('div','','dashSecHead')
+      const tH2=el('h2','Execuções no T3 Code ');tH2.append(el('span',String(t3.runs.length)))
+      tHead.append(tH2,...(t3.connected?[button('+ Nova execução',()=>t3DispatchModal(),'pillBtn sm')]:[]))
+      const tGrid=el('div','','cardGrid')
+      for(const run of t3.runs.slice(0,8)){
+        const card=el('article','','uCard v4')
+        const top=el('div','','uCardHead')
+        const nm=el('div','','uCardName')
+        nm.append(el('b','#'+run.id+(run.taskId?' · '+run.taskId:'')),el('small',run.actor+(run.provider?' · '+run.provider:'')))
+        const statusCls=run.status==='running'?'g':run.status==='pending'?'y':'m'
+        top.append(nm,el('span',run.status,'chip '+statusCls))
+        const cOps=el('div','','cardOps')
+        cOps.append(button('Abrir',()=>inspectT3(run),'pillBtn sm'))
+        card.append(top,el('p',run.prompt.slice(0,90),'note'),cOps)
+        tGrid.append(card)
+      }
+      tSec.append(tHead,tGrid)
+      wrap.append(tSec)
+    }
+    return wrap
+  }]]
 }
 
 function settings(){
   const box=$('#settings')
-  box.classList.toggle('dash',view==='access'||view==='agents')
+  box.classList.toggle('dash',['access','agents','github'].includes(view))
   fill(box,view==='github'?gitPage():view==='access'?accessPage():agentsPage())
+  translateTree(box)
 }
 const brand=fruit()
 const places={board:'Tarefas',agents:'Agentes',access:'Acessos',github:'Integrações'}
@@ -3449,3 +3592,119 @@ boot().catch(e=>{
   splash.remove()
   showError(e.message)
 })
+
+// BR / EN runtime interface translation (lossless PT restoration, persisted in localStorage)
+let lang=localStorage.getItem('maracuja_lang')==='en'?'en':'pt'
+const EN_EXACT={
+  'Tarefas':'Tasks','Agentes':'Agents','Acessos':'Access','Integrações':'Integrations','Buscar':'Search','Limpar':'Clear','Fechar':'Close',
+  'Novo canal':'New channel','Editar canal':'Edit channel','Convidar':'Invite','+ Convidar':'+ Invite','Sair':'Sign out',
+  'Administrador':'Admin','Membro':'Member','Membro, pode solicitar bots':'Member, can request bots','Observador':'Viewer',
+  'A fazer':'To do','Em andamento':'In progress','Em revisão':'In review','Concluído':'Done','Revisão':'Review','Andamento':'Working','Feito':'Done',
+  'Nova tarefa':'New task','Criar':'Create','Produto':'Product','Engenharia':'Engineering','Design':'Design','Pesquisa':'Research',
+  'Ver detalhes':'View details','Sem responsável':'Unassigned','Responder':'Reply','Enviar':'Send','Cancelar':'Cancel','Criar tarefa':'Create task',
+  'Ver conversa':'View thread','Conversa':'Chat','Menu':'Menu','Trocar':'Switch','+ Novo projeto':'+ New project',
+  'Renomear projeto':'Rename project','+ Incluir quem já tem conta':'+ Add existing member','Pessoas':'People','Convites pendentes':'Pending invites',
+  'Você neste projeto':'You in this project','Acesso restrito a este projeto':'Access scoped to this project','Editar acesso':'Edit access','Cancelar convite':'Cancel invite',
+  'Nenhum convite pendente. Clique em + Convidar para trazer alguém para este projeto.':'No pending invites. Click + Invite to bring someone into this project.',
+  'Bots conectados':'Connected bots','+ Conectar bot':'+ Connect bot','+ Solicitar bot':'+ Request bot','+ Nova equipe':'+ New squad','Equipes':'Squads',
+  'Atalho para mencionar vários bots de uma vez no canal.':'Shortcut to mention multiple bots at once in chat.',
+  'Mencionar':'Mention','Mencionar equipe':'Mention squad','Gerenciar':'Manage','Vincular':'Link','Remover':'Remove','Editar':'Edit',
+  'Canal e tarefas':'Channel & tasks','Só canal':'Channel only','Responde sozinho':'Auto-replies','Ainda não conectou':'Not connected yet',
+  'Serviços':'Services','Repositórios':'Repositories','Aprovações pendentes':'Pending approvals','Opções do servidor':'Server options',
+  'Escolher repositórios':'Pick repositories','+ Escolher repositórios':'+ Pick repositories','Gerenciar conta':'Manage account',
+  'Conectar GitHub':'Connect GitHub','Preparar GitHub':'Set up GitHub','Já instalei':'Already installed','Conectar repositório':'Connect repository',
+  'Conta compartilhada':'Shared account','Conexão compartilhada':'Shared connection','Só neste projeto':'Project only',
+  'T3 Code conectado':'T3 Code connected','T3 Code não conectado':'T3 Code not connected','Conectar T3 Code':'Connect T3 Code','+ Conectar T3 Code':'+ Connect T3 Code',
+  'Nova execução':'New run','+ Nova execução':'+ New run','+ Nova execução T3':'+ New T3 run','Permissões':'Permissions','Configurar':'Configure',
+  'Webhook ativo':'Webhook active','Sem webhook':'No webhook','Nenhum bot com acesso':'No bot access','Abrir repositório':'Open repository',
+  'Execuções no T3 Code':'T3 Code runs','Abrir':'Open','Revisar':'Review','Verificar':'Verify','Não conectado':'Not connected',
+  'Dispare e controle threads de código':'Dispatch and control coding threads','Histórico de acessos':'Access history',
+  'Buscar no histórico':'Search history','Todos':'All','Projeto':'Project','Pedidos de acesso':'Access requests','Analisar pedido':'Review request',
+  'Histórico':'History','Pegar':'Take','Devolver':'Return','Concluir':'Complete','Pedir ajuste':'Request change','Aprovar e concluir':'Approve & complete',
+  'Ver restante':'Read more','Próxima em revisão':'Next in review','Sua conta':'Your account','Foto de perfil':'Profile photo',
+  'Identidade':'Identity','Alterar senha':'Change password','Verificação em duas etapas (2FA)':'Two-factor authentication (2FA)',
+  'Salvar nome':'Save name','Salvar e-mail':'Save email','Atualizar senha':'Update password','Ativar 2FA':'Enable 2FA','Desativar 2FA':'Disable 2FA',
+  'Escreva aqui em cima ou transforme uma mensagem em tarefa.':'Write above or turn a chat message into a task.',
+  'Ninguém pegou nada ainda.':'Nothing in progress yet.','Nada para revisar.':'Nothing to review.','Nada concluído ainda.':'Nothing completed yet.',
+  'Seu acesso a este projeto é só de leitura.':'Your access to this project is read-only.','Sem conexão. Tentando de novo.':'Offline. Reconnecting.',
+  'Entrar':'Sign in','Usuário':'Username','Senha':'Password','Tenho um convite':'I have an invite','Esqueci a senha':'Forgot password'
+}
+function translateStr(s){
+  if(!s||lang!=='en')return s
+  const trimmed=s.trim()
+  if(!trimmed)return s
+  const lead=s.slice(0,s.indexOf(trimmed)),trail=s.slice(s.indexOf(trimmed)+trimmed.length)
+  if(EN_EXACT[trimmed])return lead+EN_EXACT[trimmed]+trail
+  const rules=[
+    [/^Acessos · (.+)$/,'Access · $1'],[/^Integrações · (.+)$/,'Integrations · $1'],
+    [/^Histórico \((\d+)\)$/,'History ($1)'],[/^(\d+) pessoas?$/,(_,n)=>n==='1'?'1 person':n+' people'],
+    [/^(\d+) convites? pendentes?$/,(_,n)=>n==='1'?'1 pending invite':n+' pending invites'],
+    [/^(\d+) bots? ativos?$/,(_,n)=>n==='1'?'1 active bot':n+' active bots'],
+    [/^(\d+) equipes?$/,(_,n)=>n==='1'?'1 squad':n+' squads'],
+    [/^(\d+) repositórios? neste projeto$/,(_,n)=>n==='1'?'1 repo in this project':n+' repos in this project'],
+    [/^(\d+) repositórios?$/,(_,n)=>n==='1'?'1 repository':n+' repositories'],
+    [/^(\d+) bots? liberados?$/,(_,n)=>n==='1'?'1 bot granted':n+' bots granted'],
+    [/^(\d+) aprovações? pendentes?$/,(_,n)=>n==='1'?'1 pending approval':n+' pending approvals'],
+    [/^(\d+) bots?$/,(_,n)=>n==='1'?'1 bot':n+' bots'],
+    [/^(\d+) na caixa$/,'$1 in inbox'],[/^Por (.+)$/,'By $1'],[/^Conta @(.+)$/,'Account @$1'],
+    [/^(\d+)ª proposta$/,'#$1 proposal'],[/^há (\d+) min$/,'$1m ago'],[/^há (\d+) h$/,'$1h ago'],
+    [/^há (\d+) dias?$/,(_,n)=>n==='1'?'1d ago':n+'d ago'],[/^há instantes$/,'just now'],
+    [/^Consultou (.+)$/,'Checked $1'],[/^Contato (.+)$/,'Contact $1'],[/^ontem$/,'yesterday'],[/^hoje$/,'today'],
+    [/^Mensagem em #(.+)$/,'Message in #$1'],[/^Também sai em #(.+)$/,'Also posts in #$1']
+  ]
+  for(const [re,rep] of rules)if(re.test(trimmed))return lead+trimmed.replace(re,rep)+trail
+  return s
+}
+function translateTree(root){
+  if(!root)return
+  const walk=document.createTreeWalker(root,NodeFilter.SHOW_TEXT)
+  let node
+  while((node=walk.nextNode())){
+    if(node.parentElement?.closest('pre,code,textarea,script,style,.langRow'))continue
+    if(lang==='en'){
+      if(node._pt===undefined)node._pt=node.nodeValue
+      const next=translateStr(node._pt)
+      if(node.nodeValue!==next)node.nodeValue=next
+    }else if(node._pt!==undefined){
+      if(node.nodeValue!==node._pt)node.nodeValue=node._pt
+      delete node._pt
+    }
+  }
+  for(const elNode of root.querySelectorAll('[placeholder],[title]')){
+    for(const attr of ['placeholder','title']){
+      const val=elNode.getAttribute(attr)
+      if(!val)continue
+      const k='_pt_'+attr
+      if(lang==='en'){
+        if(elNode[k]===undefined)elNode[k]=val
+        const next=translateStr(elNode[k])
+        if(val!==next)elNode.setAttribute(attr,next)
+      }else if(elNode[k]!==undefined){
+        elNode.setAttribute(attr,elNode[k])
+        delete elNode[k]
+      }
+    }
+  }
+}
+function applyLang(){
+  document.documentElement.lang=lang==='en'?'en':'pt-BR'
+  for(const b of all('.langBtn'))b.ariaPressed=String(b.dataset.lang===lang)
+  translateTree(document.body)
+}
+for(const b of all('.langBtn'))b.onclick=()=>{
+  lang=b.dataset.lang==='en'?'en':'pt'
+  localStorage.setItem('maracuja_lang',lang)
+  applyLang()
+}
+new MutationObserver(muts=>{
+  if(lang!=='en')return
+  for(const m of muts){
+    for(const n of m.addedNodes)if(n.nodeType===1)translateTree(n)
+    if(m.type==='characterData'&&m.target.parentElement&&!m.target.parentElement.closest('pre,code,textarea,.langRow')){
+      const cur=m.target.nodeValue
+      const next=translateStr(cur)
+      if(next!==cur){m.target._pt=cur;m.target.nodeValue=next}
+    }
+  }
+}).observe(document.body,{childList:true,subtree:true,characterData:true})
+applyLang()

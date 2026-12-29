@@ -20,6 +20,15 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
             url TEXT NOT NULL,
             credential BLOB NOT NULL,
             updated INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS t3_shared(
+            id INTEGER PRIMARY KEY CHECK(id=1),
+            name TEXT NOT NULL,
+            url TEXT NOT NULL,
+            credential BLOB NOT NULL,
+            aad TEXT NOT NULL,
+            updated INTEGER NOT NULL);
+        INSERT OR IGNORE INTO t3_shared(id,name,url,credential,aad,updated)
+            SELECT 1,name,url,credential,'t3/'||pid,updated FROM t3_connections ORDER BY updated DESC LIMIT 1;
         CREATE TABLE IF NOT EXISTS t3_grants(
             pid INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
             handle TEXT NOT NULL REFERENCES bots(handle),
@@ -49,29 +58,65 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+fn has_connection(db: &Connection, pid: i64) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM t3_connections WHERE pid=?) OR EXISTS(SELECT 1 FROM t3_shared WHERE id=1)",
+        [pid],
+        |r| r.get(0),
+    )
+}
+
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("").trim()
 }
 
 pub fn summary(db: &Connection, u: &auth::User) -> Result<Value> {
-    let conn = db
+    let parse_row = |name: String, raw: String, updated: i64, shared: bool| {
+        let host = reqwest::Url::parse(&raw)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        json!({
+            "name": name,
+            "host": host,
+            "updated": updated,
+            "shared": shared
+        })
+    };
+    let dedicated = db
         .query_row(
             "SELECT name,url,updated FROM t3_connections WHERE pid=?",
             [u.pid],
             |r| {
-                let raw: String = r.get(1)?;
-                let host = reqwest::Url::parse(&raw)
-                    .ok()
-                    .and_then(|u| u.host_str().map(str::to_owned))
-                    .unwrap_or_default();
-                Ok(json!({
-                    "name": r.get::<_, String>(0)?,
-                    "host": host,
-                    "updated": r.get::<_, i64>(2)?
-                }))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
             },
         )
         .optional()?;
+    let shared_row = if dedicated.is_none() {
+        db.query_row(
+            "SELECT name,url,updated FROM t3_shared WHERE id=1",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()?
+    } else {
+        None
+    };
+    let conn = if let Some((name, raw, updated)) = dedicated {
+        Some(parse_row(name, raw, updated, false))
+    } else {
+        shared_row.map(|(name, raw, updated)| parse_row(name, raw, updated, true))
+    };
     let runs = db
         .prepare_cached(
             "SELECT id,task_id,actor,project_ref,provider,prompt,status,thread_id,summary,created,updated
@@ -111,9 +156,11 @@ pub fn summary(db: &Connection, u: &auth::User) -> Result<Value> {
 }
 
 pub fn bot_granted(db: &Connection, pid: i64, handle: &str) -> rusqlite::Result<Option<bool>> {
+    if !has_connection(db, pid)? {
+        return Ok(None);
+    }
     db.query_row(
         "SELECT g.direct FROM t3_grants g
-         JOIN t3_connections c ON c.pid=g.pid
          JOIN bots b ON b.handle=g.handle
          WHERE g.pid=? AND g.handle=? AND b.pid=? AND b.token IS NOT NULL AND b.phase='active'",
         params![pid, handle, pid],
@@ -867,15 +914,26 @@ async fn exec_t3_control(
 }
 
 fn load_conn(db: &Connection, vault: &github::Vault, pid: i64) -> Result<(String, String)> {
-    let (url, secret): (String, Vec<u8>) = db
+    if let Some((url, secret)) = db
         .query_row(
             "SELECT url,credential FROM t3_connections WHERE pid=?",
             [pid],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
         )
         .optional()?
-        .ok_or(Error(404, "T3 Code não conectado neste projeto."))?;
-    let token = vault.open(&format!("t3/{pid}"), secret)?;
+    {
+        let token = vault.open(&format!("t3/{pid}"), secret)?;
+        return Ok((url, token));
+    }
+    let (url, secret, aad): (String, Vec<u8>, String) = db
+        .query_row(
+            "SELECT url,credential,aad FROM t3_shared WHERE id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or(Error(404, "T3 Code não conectado neste workspace."))?;
+    let token = vault.open(&aad, secret)?;
     Ok((url, token))
 }
 
@@ -1021,11 +1079,7 @@ pub(crate) async fn enqueue_and_maybe_run(app: &App, req: DispatchReq) -> Result
     let (run_id, existing_status) = app
         .sql(move |db| {
             let tx = db.transaction()?;
-            let connected: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM t3_connections WHERE pid=?)",
-                [pid],
-                |r| r.get(0),
-            )?;
+            let connected = has_connection(&tx, pid)?;
             if !connected {
                 return Err(Error(404, "Conecte o T3 Code em Integrações primeiro."));
             }
@@ -1245,24 +1299,34 @@ pub async fn api(
             .map_err(|_| Error(504, "Tempo esgotado ao conectar no T3 Code."))?
             .map_err(|s| Error(502, s))?;
 
+            let shared = v["shared"].as_bool().unwrap_or(true);
             let vault = app.vault.clone();
             let actor = u.name.clone();
             let name_copy = label.clone();
             app.sql(move |db| {
                 let tx = db.transaction()?;
-                let secret = vault.seal(&format!("t3/{pid}"), &token)?;
-                tx.execute(
-                    "INSERT OR REPLACE INTO t3_connections(pid,name,url,credential,updated) VALUES(?,?,?,?,?)",
-                    params![pid, name_copy, url, secret, now()],
-                )?;
+                if shared {
+                    let secret = vault.seal("t3/shared", &token)?;
+                    tx.execute("DELETE FROM t3_connections WHERE pid=?", [pid])?;
+                    tx.execute(
+                        "INSERT OR REPLACE INTO t3_shared(id,name,url,credential,aad,updated) VALUES(1,?,?,?,'t3/shared',?)",
+                        params![name_copy, url, secret, now()],
+                    )?;
+                } else {
+                    let secret = vault.seal(&format!("t3/{pid}"), &token)?;
+                    tx.execute(
+                        "INSERT OR REPLACE INTO t3_connections(pid,name,url,credential,updated) VALUES(?,?,?,?,?)",
+                        params![pid, name_copy, url, secret, now()],
+                    )?;
+                }
                 projects::log(&tx, pid, &actor, "Conectou", &name_copy)?;
                 bump(&tx, pid)?;
                 tx.commit()?;
                 Ok(())
             })
             .await?;
-            app.notify(pid);
-            json!({"connected": true, "name": label, "tools": info["tools"], "projects": info["projects"]})
+            app.notify(if shared { 0 } else { pid });
+            json!({"connected": true, "shared": shared, "name": label, "tools": info["tools"], "projects": info["projects"]})
         }
         "check" => {
             let vault = app.vault.clone();
@@ -1291,21 +1355,33 @@ pub async fn api(
                 revoke_t3_token(&app.agents.client, &url, &token).await;
             }
             let actor = u.name.clone();
-            app.sql(move |db| {
-                let tx = db.transaction()?;
-                tx.execute("DELETE FROM t3_connections WHERE pid=?", [pid])?;
-                tx.execute("DELETE FROM t3_grants WHERE pid=?", [pid])?;
-                tx.execute(
-                    "UPDATE t3_runs SET status='cancelled',updated=? WHERE pid=? AND status='pending'",
-                    params![now(), pid],
-                )?;
-                projects::log(&tx, pid, &actor, "Desconectou", "T3 Code")?;
-                bump(&tx, pid)?;
-                tx.commit()?;
-                Ok(())
-            })
-            .await?;
-            app.notify(pid);
+            let cleared_shared = app
+                .sql(move |db| {
+                    let tx = db.transaction()?;
+                    let removed_dedicated =
+                        tx.execute("DELETE FROM t3_connections WHERE pid=?", [pid])?;
+                    let mut cleared_shared = false;
+                    if removed_dedicated == 0 {
+                        cleared_shared = tx.execute("DELETE FROM t3_shared WHERE id=1", [])? > 0;
+                        tx.execute("DELETE FROM t3_grants", [])?;
+                        tx.execute(
+                            "UPDATE t3_runs SET status='cancelled',updated=? WHERE status='pending'",
+                            params![now()],
+                        )?;
+                    } else {
+                        tx.execute("DELETE FROM t3_grants WHERE pid=?", [pid])?;
+                        tx.execute(
+                            "UPDATE t3_runs SET status='cancelled',updated=? WHERE pid=? AND status='pending'",
+                            params![now(), pid],
+                        )?;
+                    }
+                    projects::log(&tx, pid, &actor, "Desconectou", "T3 Code")?;
+                    bump(&tx, pid)?;
+                    tx.commit()?;
+                    Ok(cleared_shared)
+                })
+                .await?;
+            app.notify(if cleared_shared { 0 } else { pid });
             json!({"disconnected": true})
         }
         "grant" => {

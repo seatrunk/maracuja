@@ -1950,9 +1950,19 @@ class Workspace(unittest.TestCase):
         status_list = self.mcp(bot_token, "tools/call", params=dict(name="maracuja_t3_status", arguments={}))["structuredContent"]
         self.assertGreaterEqual(len(status_list["runs"]), 3)
 
-        # Disconnect T3 Code cleanly (also invokes best-effort /oauth/mcp/revoke)
+        # Shared T3 Code connection persists across projects while grants and runs stay isolated per project
+        pid2 = self.req("projects", dict(action="create", name="Memory"))["id"]
+        p2_hdr = {"X-Maracuja-Project": str(pid2)}
+        p2_t3 = self.req(**p2_hdr)["t3"]
+        self.assertTrue(p2_t3["connected"])
+        self.assertTrue(p2_t3["connection"]["shared"])
+        self.assertEqual(p2_t3["grants"], [])
+        self.assertEqual(p2_t3["runs"], [])
+
+        # Disconnect T3 Code cleanly (also invokes best-effort /oauth/mcp/revoke and clears shared connection)
         self.req("t3", dict(action="disconnect"))
         self.assertFalse(self.req()["t3"]["connected"])
+        self.assertFalse(self.req(**p2_hdr)["t3"]["connected"])
         self.assertTrue(any(c[0] == "t3:revoke" and c[1].get("token") == "t3mcp-payload.signature" for c in self.mock.calls))
 
     def test_account_profile_avatar_password_and_2fa(self):
