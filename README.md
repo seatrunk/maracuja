@@ -1,4 +1,4 @@
-# Maracujá 1.9.0
+# Maracujá 1.9.1
 
 Para manter uma VPS já instalada em dia, configure as [atualizações automáticas](docs/auto-update.md).
 
@@ -32,7 +32,7 @@ Cada instalação atende um workspace. O administrador define quem vê cada proj
 
 ## Primeiro fluxo
 
-1. Entre em **#engenharia**, envie uma mensagem e clique em **Criar tarefa**. O fundo da conversa troca de tom quando muda quem fala, e a linha acima do campo mostra quem está escrevendo.
+1. Entre em **#engenharia**, envie uma mensagem e clique em **Criar tarefa**. O fundo da conversa troca de tom quando muda quem fala, e a linha acima do campo mostra quem está escrevendo. A resposta que é para você aparece com um traço amarelo ao lado do texto.
 2. No quadro, cada tarefa é um card com a pessoa ou o bot responsável. Clique nele para abrir a tarefa. Para trabalhar manualmente, escolha **Pegar** e depois **Concluir**. **Devolver** coloca a tarefa de volta em A fazer. Quem administra o espaço pode usar **Passar** para entregar a um bot com acesso ao quadro ou **Pedir plano** a um planejador configurado.
 3. A proposta aparece em **Em revisão**, a coluna amarela. Abra o card para decidir. Use **Pedir ajuste** para devolver com um comentário. **Aprovar e concluir** encerra a tarefa e registra a decisão. Não executa código nem faz merge de PR.
 4. Use **Buscar** ou a tecla `/` no quadro para encontrar tarefas por texto. Digite `/` no canal para abrir o menu de comandos.

@@ -2021,6 +2021,197 @@ def talk(browser,url,width):
     print('OK conversa',width)
 
 
+MARKS="""()=>[...document.querySelectorAll('#messages article')].map(row=>{
+  const body=row.lastElementChild
+  const line=[body,...body.querySelectorAll('*')].find(node=>getComputedStyle(node).borderLeftStyle!=='none')||body
+  const box=line.getBoundingClientRect(),style=getComputedStyle(line)
+  const range=document.createRange()
+  const byline=row.querySelector('.byline')
+  const name=Math.max(...[...byline.children].map(node=>{
+    range.selectNodeContents(node)
+    const right=node.getBoundingClientRect().right
+    return node.matches('svg')?right:Math.min(right,range.getBoundingClientRect().right)
+  }))
+  range.selectNodeContents(body.querySelector('p'))
+  const quote=body.querySelector('.quote')
+  const tools=body.querySelector('.tools'),place=tools&&tools.getBoundingClientRect()
+  return {
+    tone:row.classList.contains('b'),
+    marked:style.borderLeftStyle!=='none',
+    edge:style.borderLeftWidth+' '+style.borderLeftColor,
+    gap:range.getBoundingClientRect().left-box.left,
+    text:range.getBoundingClientRect().left-row.getBoundingClientRect().left,
+    right:box.right,
+    above:quote&&quote.getBoundingClientRect().top+parseFloat(getComputedStyle(quote).paddingTop)-box.top,
+    below:box.bottom-[...body.querySelectorAll('p,.tie')].at(-1).getBoundingClientRect().bottom,
+    height:box.height,
+    name:box.left-name,
+    under:box.top-byline.getBoundingClientRect().bottom,
+    open:!!tools&&getComputedStyle(tools).opacity==='1'&&getComputedStyle(tools).position==='static',
+    drop:tools&&place.top-box.bottom,
+    shift:tools&&place.left-range.getBoundingClientRect().left,
+    tools:[...body.querySelectorAll('.tools')].every(node=>node.offsetParent===row)
+  }
+})"""
+
+EDGES="""rows=>rows.map(row=>[row,...row.querySelectorAll('*')].filter(node=>getComputedStyle(node).borderLeftStyle!=='none').map(node=>node.className+' '+getComputedStyle(node).borderLeftWidth))"""
+
+
+def replies(browser,url,width):
+    errors=[]
+    crew=Crew(url)
+    admin,member=crew.admin,crew.member
+    robot=Person(url,"Grok",admin.post("invite")["code"])
+    ana,bia=windows=[person.open(browser,width,errors) for person in (admin,member)]
+    for p in windows:
+        p.goto(url)
+        to_chat(p)
+
+    def row(p,text):
+        return p.locator('#messages article').filter(has=p.locator('p',has_text=text))
+
+    def shown(p,text,quote,marked):
+        found=row(p,text)
+        expect(found).to_have_count(1)
+        if quote:
+            expect(found.locator('.quote')).to_have_text(quote)
+        else:
+            expect(found.locator('.quote')).to_have_count(0)
+        expect(found.locator('.mine')).to_have_count(1 if marked else 0)
+        assert found.evaluate_all(EDGES)==[['mine 2px'] if marked else []],text
+
+    def seen(text,for_ana,for_bia,marked=None):
+        shown(ana,text,for_ana,marked is ana)
+        shown(bia,text,for_bia,marked is bia)
+
+    def say(person,text,**data):
+        person.act("message",text=text,**data)
+        return person.send("state")["messages"][-1]["id"]
+
+    def publish(text,**data):
+        call(url,crew.token,"send",text=text,requestId=text,**data)
+
+    first=say(admin,'Qual é o prazo?')
+    seen('Qual é o prazo?',None,None)
+    tool(bia,row(bia,'Qual é o prazo?'),'Responder')
+    bia.fill('#send textarea','Sexta-feira.')
+    bia.click('#send .send')
+    seen('Sexta-feira.','em resposta a você: Qual é o prazo?','em resposta a Ana: Qual é o prazo?',ana)
+
+    asked=say(member,'@editor revisa o texto?')
+    publish('Texto revisado.',replyTo=asked)
+    seen('Texto revisado.','em resposta a Bia: revisa o texto?','em resposta a você: revisa o texto?',bia)
+
+    say(admin,'Complemento do prazo.',replyTo=first)
+    seen('Complemento do prazo.','em resposta a Ana: Qual é o prazo?','em resposta a Ana: Qual é o prazo?')
+    say(member,'Ana, bom dia.')
+    seen('Ana, bom dia.',None,None)
+    publish('@Ana e @Bia, resumo do dia.')
+    seen('resumo do dia.',None,None)
+
+    key=crew.deliver('Convite por e-mail','O convite vale sete dias.')
+    seen('O convite vale sete dias.',None,None)
+    admin.act("revise",id=key,version=2,text="Falta o rodapé.")
+    crew.again(key,3,'Rodapé incluído.')
+    seen('Rodapé incluído.','em resposta a você: Falta o rodapé.','em resposta a Ana: Falta o rodapé.',ana)
+    for p in windows:
+        renewed=row(p,'Rodapé incluído.')
+        expect(renewed.locator('.tie')).to_have_text(f'2ª proposta para {key}, aguardando decisão')
+        expect(renewed.locator('.tie .now')).to_have_css('color','rgb(255, 209, 46)')
+        colors=p.locator('#messages .quote').evaluate_all("nodes=>[...new Set(nodes.map(node=>getComputedStyle(node).color))]")
+        assert colors==[p.locator('#messages .tie').first.evaluate("node=>getComputedStyle(node).color")],colors
+
+    mock.plan='Passo do plano.'
+    plan=admin.act("create",text="Planejar a migração",tag="Engenharia")
+    admin.act("start",id=plan,version=0,agent="GrokBot")
+    expect(row(ana,'Passo do plano.')).to_have_count(1)
+    del mock.plan
+    planned=next(m["id"] for m in reversed(admin.send("state")["messages"]) if m["author"]=="GrokBot")
+    say(member,'Plano lido.',replyTo=planned)
+    third=robot.open(browser,width,errors)
+    third.goto(url)
+    to_chat(third)
+    for p in (ana,bia,third):
+        expect(row(p,'Plano lido.').locator('.quote')).to_contain_text('em resposta a Grok: ')
+        expect(row(p,'Plano lido.').locator('.mine')).to_have_count(0)
+        assert row(p,'Plano lido.').evaluate_all(EDGES)==[[]]
+    third.context.close()
+
+    say(admin,'@editor revisa o título?')
+    title=admin.send("state")["messages"][-1]["id"]
+    say(member,'Um aviso.')
+    say(admin,'Outro aviso.')
+    say(member,'Título aprovado.',replyTo=title)
+    seen('Título aprovado.','em resposta a você: @editor revisa o título?','em resposta a Ana: @editor revisa o título?',ana)
+
+    engineer=admin.post("bots",action="add",handle="assistente-engenharia",displayName="Assistente de Engenharia",board=True,platform="MCP")["token"]
+    call(url,engineer,"send",text='Certo.',requestId='certo',replyTo=title)
+    seen('Certo.','em resposta a você: @editor revisa o título?','em resposta a Ana: @editor revisa o título?',ana)
+
+    key=crew.deliver('Aviso de férias','Primeira versão.')
+    member.act("revise",id=key,version=2,text="Falta a data.")
+    crew.again(key,3,'Segunda versão.')
+    admin.act("revise",id=key,version=5,text="Falta o saldo.")
+    crew.again(key,6,'Terceira versão.')
+    seen('Primeira versão.',None,None)
+    seen('Segunda versão.','em resposta a Bia: Falta a data.','em resposta a você: Falta a data.',bia)
+    seen('Terceira versão.','em resposta a você: Falta o saldo.','em resposta a Ana: Falta o saldo.',ana)
+
+    for p,count in ((ana,5),(bia,2)):
+        p.mouse.move(2,2)
+        rows=p.evaluate(MARKS)
+        marked=[found for found in rows if found["marked"]]
+        assert len(marked)==count,rows
+        for found in rows:
+            assert abs(found["text"]-rows[0]["text"])<.1 and abs(found["right"]-rows[0]["right"])<.1 and found["tools"],(found,rows[0])
+        for found in marked:
+            assert found["edge"]=='2px rgb(255, 209, 46)' and abs(found["gap"]-12)<.1,found
+            assert abs(found["above"])<.1 and abs(found["below"])<.1,found
+            assert found["under"]>=-.1 if width<=860 else found["name"]>=8,found
+        assert not p.evaluate(OVERFLOW)
+    assert {found["tone"] for p in windows for found in p.evaluate(MARKS) if found["marked"]}=={True,False}
+
+    if width<=860:
+        for text in ('Certo.','Terceira versão.'):
+            touched=row(ana,text)
+            place=touched.evaluate("node=>[...document.querySelectorAll('#messages article')].indexOf(node)")
+            before=ana.evaluate(MARKS)[place]
+            assert before["marked"] and not before["open"],before
+            touched.locator('p').click()
+            expect(touched).to_have_class(re.compile(r'\bon\b'))
+            after=ana.evaluate(MARKS)[place]
+            assert after["open"] and after["drop"]>=-.1 and abs(after["shift"])<.1,after
+            assert abs(after["height"]-before["height"])<.1 and abs(after["below"])<.1,(before,after)
+            assert not ana.evaluate(OVERFLOW)
+            touched.locator('p').click()
+            expect(touched).not_to_have_class(re.compile(r'\bon\b'))
+
+    kept=[row(ana,'Certo.').element_handle(),row(ana,'Certo.').locator('.mine').element_handle()]
+    say(member,'Chegou mais uma fala.')
+    expect(row(ana,'Chegou mais uma fala.')).to_have_count(1)
+    assert all(node.evaluate("node=>node.isConnected") for node in kept)
+
+    tool(ana,row(ana,'Sexta-feira.'),'Ver conversa')
+    context=ana.locator('dialog article')
+    expect(context).to_have_count(2)
+    expect(context.locator('.quote')).to_have_count(0)
+    expect(context.locator('.mine')).to_have_count(0)
+    assert context.evaluate_all(EDGES)==[[],[]]
+    ana.click('#close')
+
+    n=0
+    while admin.send("state")["messages"][0]["id"]<=first:
+        say((admin,member)[n%2],f'Fala {n}')
+        n+=1
+    seen('Sexta-feira.','em resposta a uma mensagem anterior','em resposta a uma mensagem anterior')
+    seen('Texto revisado.','em resposta a Bia: revisa o texto?','em resposta a você: revisa o texto?',bia)
+    for p in windows:
+        assert not p.evaluate(OVERFLOW)
+        p.context.close()
+    assert not errors,errors
+    print('OK respostas',width)
+
+
 def pages(browser,url,width):
     errors=[]
     crew=Crew(url)
@@ -3385,7 +3576,7 @@ def server(width,empty):
             process.wait()
 
 
-scenes={scene.__name__:scene for scene in (strips,lanes,holders,window,sheet,decision,talk,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
+scenes={scene.__name__:scene for scene in (strips,lanes,holders,window,sheet,decision,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
 widths=[int(arg) for arg in sys.argv[1:] if arg.isdigit()] or [1440,820,390]
 chosen=[scenes[arg] for arg in sys.argv[1:] if not arg.isdigit()] or list(scenes.values())
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:

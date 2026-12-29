@@ -1458,11 +1458,15 @@ function quoteLine(m){
   if(!m.replyTo&&!asked)return
   const parent=state.messages.find(msg=>msg.id===m.replyTo)
   const [author,text]=asked?[asked.actor,asked.note]:parent?[plan(parent.author),spoken(parent)]:[]
-  const quote=button(author?'em resposta a '+author+': '+(text.startsWith(m.author+' ')?text.slice(m.author.length+1):text):'em resposta a uma mensagem anterior',
+  const mine=author===state.name&&(asked||!parent.bot)&&(m.bot||m.author!==author)
+  const quote=button(author?'em resposta a '+(mine?'você':author)+': '+(text.startsWith(m.author+' ')?text.slice(m.author.length+1):text):'em resposta a uma mensagem anterior',
     ()=>asked?openTask(t.id):showContext(m.id),'quote')
   quote.title=asked?'Abrir '+t.id:'Ver conversa'
   if(asked)quote.dataset.open=t.id
-  return quote
+  if(!mine)return quote
+  const box=el('div','','mine')
+  box.append(quote)
+  return box
 }
 function messageLine(m,voice=true,compact=false){
   const item=el('article','','msg'+(voice?' voice':'')+(!compact&&tapped===m.id?' on':''))
@@ -1476,10 +1480,11 @@ function messageLine(m,voice=true,compact=false){
   if(voice&&displayName)author.append(el('small',m.author))
   author.append(time)
   const quote=compact?null:quoteLine(m),tie=compact?null:tieLine(m)
+  const box=quote?.className==='mine'?quote:body
   if(quote)body.append(quote)
-  body.append(chatText(spoken(m)))
-  if(!compact&&[...spoken(m)].length>800)body.lastChild.className='long'
-  if(tie?.hasChildNodes())body.append(tie)
+  box.append(chatText(spoken(m)))
+  if(!compact&&[...spoken(m)].length>800)box.lastChild.className='long'
+  if(tie?.hasChildNodes())box.append(tie)
   const tools=el('div','','tools')
   if(!readOnly()){
     tools.append(button('Responder',()=>replyFrom(m),compact?'act':''))
