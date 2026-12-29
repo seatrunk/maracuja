@@ -3,8 +3,10 @@ use super::*;
 use crate::board::{bump, history, now, post, save};
 use rusqlite::{OptionalExtension, params};
 mod automatic;
+mod models;
 mod tools;
 pub use automatic::configure;
+pub use models::{catalog, configure_grok, configure_model, save_profile};
 mod wake;
 mod webhook;
 pub use wake::start;
@@ -58,7 +60,8 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     CREATE TABLE IF NOT EXISTS bot_requests(
         handle TEXT REFERENCES bots(handle), rid TEXT, fingerprint BLOB NOT NULL, result TEXT NOT NULL,
         created INTEGER NOT NULL,PRIMARY KEY(handle,rid));
-    CREATE INDEX IF NOT EXISTS bot_rate ON bot_requests(handle,created);")
+    CREATE INDEX IF NOT EXISTS bot_rate ON bot_requests(handle,created);")?;
+    models::init_tables(db)
 }
 
 pub fn roster(
@@ -67,24 +70,77 @@ pub fn roster(
     admin: bool,
     viewer: Option<i64>,
 ) -> rusqlite::Result<Vec<Value>> {
+    let today = (now() / 86_400_000) as i64;
     let mut query = db.prepare_cached(
         "SELECT b.handle,b.platform,b.board,b.seen,b.wake_status,c.checked,
             (SELECT count(*) FROM bot_inbox i WHERE i.handle=b.handle AND i.pending=1), n.name,u.name,b.owner,b.since_id,u.admin,o.agent_name,
-            o.generation LIKE 'hook-%',p.expires,p.ticket IS NULL,p.failure
+            o.generation LIKE 'hook-%',p.expires,p.ticket IS NULL,p.failure,
+            bp.preset,bp.role_desc,bp.rules,bp.tone,bp.hourly_limit,
+            bm.provider,bm.protocol,bm.url,bm.model,bm.calls_today,bm.day_key,bm.tokens_today,
+            gw.url
          FROM bots b LEFT JOIN bot_identity_checks c USING(handle)
          LEFT JOIN bot_display_names n USING(handle)
          JOIN users u ON u.id=b.owner LEFT JOIN openbot_routes o ON o.handle=b.handle
-         LEFT JOIN openbot_pairing p ON p.handle=b.handle WHERE b.pid=? AND b.token IS NOT NULL ORDER BY b.handle",
+         LEFT JOIN openbot_pairing p ON p.handle=b.handle
+         LEFT JOIN bot_profiles bp ON bp.handle=b.handle
+         LEFT JOIN bot_models bm ON bm.handle=b.handle AND bm.enabled=1
+         LEFT JOIN grok_webhooks gw ON gw.handle=b.handle
+         WHERE b.pid=? AND b.token IS NOT NULL ORDER BY b.handle",
     )?;
     query
         .query_map([pid], |row| {
             let own = viewer == Some(row.get::<_, i64>(9)?);
+            let priv_view = admin || own;
             let private_time = |column: usize| -> rusqlite::Result<Option<u64>> {
-                if admin || own {
+                if priv_view {
                     row.get(column)
                 } else {
                     Ok(None)
                 }
+            };
+            let ob_auto: Option<String> = row.get(12)?;
+            let model_name: Option<String> = row.get(25)?;
+            let grok_url: Option<String> = row.get(29)?;
+            let automatic = ob_auto
+                .clone()
+                .or_else(|| model_name.clone())
+                .or_else(|| grok_url.as_ref().map(|_| "Webhook Grok".to_string()));
+            let profile = row
+                .get::<_, Option<String>>(17)?
+                .map(|preset| -> rusqlite::Result<Value> {
+                    Ok(json!({
+                        "preset": preset,
+                        "role": row.get::<_, String>(18)?,
+                        "rules": row.get::<_, String>(19)?,
+                        "tone": row.get::<_, String>(20)?,
+                        "hourlyLimit": row.get::<_, i64>(21)?
+                    }))
+                })
+                .transpose()?;
+            let model = if priv_view {
+                model_name.as_ref().map(|m| -> rusqlite::Result<Value> {
+                    let day_key: i64 = row.get(27)?;
+                    Ok(json!({
+                        "provider": row.get::<_, String>(22)?,
+                        "protocol": row.get::<_, String>(23)?,
+                        "url": row.get::<_, String>(24)?,
+                        "model": m,
+                        "callsToday": if day_key == today { row.get::<_, i64>(26)? } else { 0 },
+                        "tokensToday": if day_key == today { row.get::<_, i64>(28)? } else { 0 }
+                    }))
+                })
+                .transpose()?
+            } else {
+                None
+            };
+            let grok_host = if priv_view {
+                grok_url.as_deref().and_then(|raw| {
+                    reqwest::Url::parse(raw)
+                        .ok()
+                        .and_then(|u| u.host_str().map(str::to_owned))
+                })
+            } else {
+                None
             };
             Ok(json!({
                 "abilities":abilities(db,&row.get::<_,String>(0)?,row.get(2)?)?,"owner":row.get::<_,String>(8)?,"mine":own,"since":row.get::<_,i64>(10)?,
@@ -92,13 +148,16 @@ pub fn roster(
                 "handle":row.get::<_,String>(0)?, "platform":row.get::<_,String>(1)?,
                 "board":row.get::<_,bool>(2)?, "pending":row.get::<_,i64>(6)?,
                 "seen":private_time(3)?, "identityChecked":private_time(5)?,
-                "webhook":(admin || own) && row.get::<_,Option<bool>>(13)?.unwrap_or(false),
+                "webhook":priv_view && row.get::<_,Option<bool>>(13)?.unwrap_or(false),
+                "grokWebhook":grok_host,
+                "profile":profile,
+                "model":model,
                 "pairing":if own && row.get::<_,Option<u64>>(14)?.is_some_and(|at|at>now()) {
                     json!({"expires":row.get::<_,u64>(14)?,"sent":row.get::<_,bool>(15)?,"failure":row.get::<_,Option<String>>(16)?})
                 }else{Value::Null},
-                "automatic":if admin || own {row.get::<_,Option<String>>(12)?}else{None},
-                "wakeConfigured":if admin || own {Some(row.get::<_,Option<String>>(12)?.is_some() || pid==1 && row.get::<_,bool>(11)? && wake::configured(&row.get::<_,String>(0)?,&row.get::<_,String>(1)?))}else{None},
-                "wake":if admin || own{row.get::<_,Option<String>>(4)?}else{None}
+                "automatic":if priv_view {automatic}else{None},
+                "wakeConfigured":if priv_view {Some(ob_auto.is_some() || model_name.is_some() || grok_url.is_some() || pid==1 && row.get::<_,bool>(11)? && wake::configured(&row.get::<_,String>(0)?,&row.get::<_,String>(1)?))}else{None},
+                "wake":if priv_view{row.get::<_,Option<String>>(4)?}else{None}
             }))
         })?
         .collect()
@@ -257,7 +316,26 @@ fn apply_change(
     let audit;
     if matches!(action, "add" | "request") {
         let platform = change.platform.as_deref().unwrap_or("");
-        if !matches!(platform, "OpenBot" | "Grok Bot" | "MCP") {
+        if !matches!(
+            platform,
+            "OpenBot"
+                | "Grok Bot"
+                | "MCP"
+                | "OpenAI"
+                | "Anthropic"
+                | "xAI"
+                | "Gemini"
+                | "Meta Muse"
+                | "OpenRouter"
+                | "LLM"
+                | "Claude Code"
+                | "Codex"
+                | "Gemini CLI"
+                | "Antigravity"
+                | "OpenCode"
+                | "Cursor"
+                | "T3 Code"
+        ) {
             return Err(Error(400, "Plataforma inválida."));
         }
         if u.admin != (action == "add") {
@@ -427,7 +505,15 @@ pub fn address(
             .unwrap_or("")
             .to_ascii_lowercase();
         if valid(&handle) && sender != Some(&handle) {
-            db.execute("INSERT OR IGNORE INTO bot_inbox(handle,message,wake) SELECT handle,?,(? OR (? AND EXISTS(SELECT 1 FROM openbot_routes WHERE handle=bots.handle))) FROM bots WHERE handle=? AND token IS NOT NULL AND pid=(SELECT pid FROM messages WHERE id=?)",params![mid,wake,sender.is_none(),handle,mid])?;
+            db.execute(
+                "INSERT OR IGNORE INTO bot_inbox(handle,message,wake)
+                 SELECT handle,?,(? OR (? AND (
+                    EXISTS(SELECT 1 FROM openbot_routes WHERE handle=bots.handle)
+                    OR EXISTS(SELECT 1 FROM bot_models WHERE handle=bots.handle AND enabled=1)
+                    OR EXISTS(SELECT 1 FROM grok_webhooks WHERE handle=bots.handle)
+                 ))) FROM bots WHERE handle=? AND token IS NOT NULL AND pid=(SELECT pid FROM messages WHERE id=?)",
+                params![mid, wake, sender.is_none(), handle, mid],
+            )?;
         }
     }
     Ok(())
@@ -500,6 +586,7 @@ fn dispatch(tx: &Connection, bot: &Bot, body: &Value) -> Result<(Value, bool)> {
                 }
             }
             tools.extend(github::tools(tx, &bot.handle)?);
+            tools.extend(t3::tools(tx, bot.pid, &bot.handle)?);
             json!({"tools":tools})
         }
         Some("tools/call") => {
@@ -540,6 +627,14 @@ pub async fn mcp(
         )
     {
         return github::bot(&app, key, body).await;
+    }
+    if body["method"] == "tools/call"
+        && matches!(
+            body["params"]["name"].as_str(),
+            Some("maracuja_t3_dispatch" | "maracuja_t3_status")
+        )
+    {
+        return t3::bot(&app, key, body).await;
     }
     let (reply,changed,pid)=app.sql(move |db|{
         let tx=db.transaction()?;

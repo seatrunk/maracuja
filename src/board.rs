@@ -53,6 +53,7 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM password_resets WHERE expires<=unixepoch()", [])?;
     channels::init(&tx)?;
     github::init(&tx)?;
+    t3::init(&tx)?;
     let has_author: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='author')",
         [],
@@ -213,7 +214,9 @@ fn snapshot(db: &Connection, cache: &Cache, pid: i64, channel: i64) -> Result<Ar
                 WHEN EXISTS(SELECT 1 FROM bot_replies r JOIN messages m ON m.id=r.message
                     WHERE r.parent=i.message AND m.bot=1 AND m.author='@'||i.handle) THEN 'replied'
                 ELSE 'ack' END,i.fetched,n.status,n.attempt,n.reason,
-                i.wake AND EXISTS(SELECT 1 FROM openbot_routes WHERE handle=i.handle)
+                i.wake AND (EXISTS(SELECT 1 FROM openbot_routes WHERE handle=i.handle)
+                    OR EXISTS(SELECT 1 FROM bot_models WHERE handle=i.handle AND enabled=1)
+                    OR EXISTS(SELECT 1 FROM grok_webhooks WHERE handle=i.handle))
              FROM bot_inbox i JOIN bots b USING(handle) JOIN messages src ON src.id=i.message
              LEFT JOIN bot_notices n ON n.handle=i.handle AND n.message=i.message
              WHERE i.message>=? AND b.pid=? AND src.channel_id=? AND b.token IS NOT NULL
@@ -324,7 +327,7 @@ pub async fn state(
             .or_else(||channels.first()?.get("id")?.as_i64()).ok_or(Error(500,"Projeto sem canal."))?;
         let shared = snapshot(db, &cache,u.pid,channel)?;
         let private = json!({
-            "channels":channels,"channelId":channel,"integrations":github::summary(db,&u)?,"project":projects::details(db,&u)?,"projects":projects::list(db,&u)?,
+            "channels":channels,"channelId":channel,"integrations":github::summary(db,&u)?,"t3":t3::summary(db,&u)?,"project":projects::details(db,&u)?,"projects":projects::list(db,&u)?,
             "bots":bots::roster(db,u.pid,u.admin,Some(u.id))?,"members":people.len(),"people":people,"agents":providers.available(u.admin && u.pid==1),
             "transports":(u.admin && u.pid==1).then(||json!({"OpenBot":providers.transport("OpenBot"),"GrokBot":providers.transport("GrokBot")})),
             "github":u.admin && u.pid==1 && providers.github_ready(),"name":u.name,"admin":u.admin
