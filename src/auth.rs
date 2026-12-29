@@ -29,10 +29,11 @@ pub struct User {
     pub proposals: bool,
     pub name: String,
     pub admin: bool,
+    pub email: Option<String>,
 }
 fn account(db: &Connection, h: &HeaderMap) -> Result<User> {
-    db.query_row("SELECT name,admin,users.id FROM sessions JOIN users ON users.id=sessions.uid WHERE token=? AND expires>unixepoch()",
-        [cookie(h)],|r|Ok(User{name:r.get(0)?,admin:r.get(1)?,id:r.get(2)?,pid:1,role:"admin".into(),proposals:true})).optional()?.ok_or(Error(401,"Entre novamente."))
+    db.query_row("SELECT name,admin,users.id,email FROM sessions JOIN users ON users.id=sessions.uid WHERE token=? AND expires>unixepoch()",
+        [cookie(h)],|r|Ok(User{name:r.get(0)?,admin:r.get(1)?,id:r.get(2)?,email:r.get(3)?,pid:1,role:"admin".into(),proposals:true})).optional()?.ok_or(Error(401,"Entre novamente."))
 }
 pub fn user(db: &Connection, h: &HeaderMap) -> Result<User> {
     let pid = match h.get("x-maracuja-project") {
@@ -79,7 +80,7 @@ pub async fn session(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
         let first=empty(db)?;
         let me=account(db,&h).ok();
         let projects=me.as_ref().map(|u|projects::list(db,u)).transpose()?;
-        Ok(Json(json!({"projects":projects,"version":env!("CARGO_PKG_VERSION"),"first":first,"setup":first && protected,"shortcuts":me.as_ref().map(|_|board::SHORTCUTS),"name":me.as_ref().map(|u|&u.name),"emailInvites":mail && me.as_ref().is_some_and(|u|u.admin),"admin":me.is_some_and(|u|u.admin)})))
+        Ok(Json(json!({"projects":projects,"version":env!("CARGO_PKG_VERSION"),"first":first,"setup":first && protected,"shortcuts":me.as_ref().map(|_|board::SHORTCUTS),"name":me.as_ref().map(|u|&u.name),"email":me.as_ref().and_then(|u|u.email.as_deref()),"emailInvites":mail && me.as_ref().is_some_and(|u|u.admin),"passwordReset":mail,"admin":me.is_some_and(|u|u.admin)})))
     }).await
 }
 
@@ -88,10 +89,22 @@ pub struct Login {
     name: String,
     password: String,
     invite: Option<String>,
+    email: Option<String>,
 }
 pub async fn enter(State(app): State<App>, Json(data): Json<Login>) -> Result<Response> {
     app.site.check_login_rate()?;
     let name = data.name.trim().to_owned();
+    let email = data
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if let Some(addr) = &email
+        && !mail::valid_address(addr)
+    {
+        return Err(Error(400, "Informe um endereço de e-mail válido."));
+    }
     if !(2..=32).contains(&name.len())
         || !name
             .bytes()
@@ -153,6 +166,7 @@ pub async fn enter(State(app): State<App>, Json(data): Json<Login>) -> Result<Re
     .map_err(|_| Error(500, "Erro ao autenticar."))??;
     let key = random();
     let token = digest(&key);
+    let limits = app.limits.clone();
     let project = app
         .sql(move |db| {
             start_session(
@@ -161,7 +175,9 @@ pub async fn enter(State(app): State<App>, Json(data): Json<Login>) -> Result<Re
                 new.then_some(hash),
                 first,
                 data.invite.as_deref(),
+                email.as_deref(),
                 token,
+                &limits,
             )
         })
         .await?;
@@ -245,18 +261,22 @@ fn redeem(tx: &Connection, name: &str, code: &str) -> Result<i64> {
     Ok(pid)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_session(
     db: &mut Connection,
     name: &str,
     new_hash: Option<String>,
     first: bool,
     invite: Option<&str>,
+    email: Option<&str>,
     token: Vec<u8>,
+    limits: &limits::Limits,
 ) -> Result<Option<i64>> {
     let tx = db.transaction()?;
     let mut project = None;
     tx.execute("DELETE FROM sessions WHERE expires<=unixepoch()", [])?;
     if let Some(hash) = new_hash {
+        limits.check_users(&tx)?;
         if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM bots WHERE handle=lower(?))",
             [&name],
@@ -265,10 +285,44 @@ fn start_session(
             return Err(Error(409, "Nome reservado por um bot."));
         }
         let admin = first && empty(&tx)?;
+        let invited_email = if !admin {
+            invite
+                .filter(|v| !v.is_empty())
+                .map(|code| {
+                    tx.query_row(
+                        "SELECT recipient FROM email_invites WHERE token=?",
+                        [digest(code)],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()
+                })
+                .transpose()?
+                .flatten()
+        } else {
+            None
+        };
+        let env_admin_email = if admin {
+            env::var("MARACUJA_ADMIN_EMAIL")
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| mail::valid_address(v))
+        } else {
+            None
+        };
+        let resolved_email = email
+            .map(str::to_owned)
+            .or(invited_email)
+            .or(env_admin_email);
         tx.execute(
             "INSERT INTO users(name,hash,admin) VALUES(?,?,?)",
             params![name, hash, admin],
         )?;
+        if let Some(addr) = resolved_email {
+            tx.execute(
+                "UPDATE OR IGNORE users SET email=? WHERE name=?",
+                params![addr, name],
+            )?;
+        }
         let pid = if admin {
             1
         } else {
@@ -284,4 +338,185 @@ fn start_session(
     tx.execute("INSERT INTO sessions(token,uid,expires) SELECT ?,id,unixepoch()+604800 FROM users WHERE name=?",params![token,name])?;
     tx.commit()?;
     Ok(project)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmailInput {
+    email: String,
+    name: Option<String>,
+}
+
+pub async fn set_email(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(input): Json<EmailInput>,
+) -> Result<Json<Value>> {
+    let addr = input.email.trim().to_owned();
+    if !mail::valid_address(&addr) {
+        return Err(Error(400, "Informe um endereço de e-mail válido."));
+    }
+    let target = input
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    app.sql(move |db| {
+        let u = account(db, &h)?;
+        let uid = if let Some(name) = target {
+            if !u.admin && !name.eq_ignore_ascii_case(&u.name) {
+                return Err(Error(
+                    403,
+                    "Apenas o administrador altera o e-mail de outra conta.",
+                ));
+            }
+            db.query_row("SELECT id FROM users WHERE name=?", [&name], |r| r.get(0))
+                .optional()?
+                .ok_or(Error(404, "Conta indisponível."))?
+        } else {
+            u.id
+        };
+        if db.execute(
+            "UPDATE OR IGNORE users SET email=? WHERE id=?",
+            params![addr, uid],
+        )? == 0
+        {
+            return Err(Error(409, "Este e-mail já está em uso por outra conta."));
+        }
+        Ok(Json(json!({"email":addr})))
+    })
+    .await
+}
+
+pub async fn request_reset(
+    State(app): State<App>,
+    Json(input): Json<EmailInput>,
+) -> Result<Json<Value>> {
+    if input.name.is_some() {
+        return Err(Error(400, "Campo inválido."));
+    }
+    app.site.check_login_rate()?;
+    let addr = input.email.trim().to_owned();
+    if !mail::valid_address(&addr) {
+        return Err(Error(400, "Informe um endereço de e-mail válido."));
+    }
+    let mail = app.mail.as_ref().ok_or(Error(
+        503,
+        "Redefinição por e-mail indisponível nesta instalação.",
+    ))?;
+    let lookup = addr.clone();
+    let target: Option<(i64, String)> = app
+        .sql(move |db| {
+            Ok(db
+                .query_row(
+                    "SELECT id,name FROM users WHERE email=? COLLATE NOCASE",
+                    [lookup],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?)
+        })
+        .await?;
+    let Some((uid, name)) = target else {
+        return Ok(Json(json!({"sent":true})));
+    };
+    let _permit = app
+        .slots
+        .try_acquire()
+        .map_err(|_| Error(429, "Tente novamente em instantes."))?;
+    let code = random();
+    let token = digest(&code);
+    let limits = app.limits.clone();
+    app.sql(move |db| {
+        let tx = db.transaction()?;
+        limits.reserve_mail(&tx)?;
+        tx.execute(
+            "DELETE FROM password_resets WHERE expires<=unixepoch() OR uid=?",
+            [uid],
+        )?;
+        tx.execute(
+            "INSERT INTO password_resets(token,uid,expires) VALUES(?,?,unixepoch()+1800)",
+            params![token, uid],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })
+    .await?;
+    mail.send_reset(&app.agents.client, &addr, &name, &code)
+        .await?;
+    Ok(Json(json!({"sent":true})))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResetInput {
+    token: String,
+    password: String,
+}
+
+pub async fn confirm_reset(
+    State(app): State<App>,
+    Json(input): Json<ResetInput>,
+) -> Result<Response> {
+    app.site.check_login_rate()?;
+    if !(12..=256).contains(&input.password.len()) {
+        return Err(Error(400, "Use uma senha de 12–256 bytes."));
+    }
+    let expired = || Error(401, "Este link de redefinição expirou ou já foi usado.");
+    let reset_digest = digest(input.token.trim());
+    let check_digest = reset_digest.clone();
+    let exists: bool = app
+        .sql(move |db| {
+            Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM password_resets WHERE token=? AND expires>unixepoch())",
+                [check_digest],
+                |r| r.get(0),
+            )?)
+        })
+        .await?;
+    if !exists {
+        return Err(expired());
+    }
+    let permit = app
+        .hashes
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Error(429, "Outra autenticação em andamento. Aguarde."))?;
+    let hash = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        Argon2::default()
+            .hash_password(input.password.as_bytes(), &SaltString::generate(&mut OsRng))
+            .map(|h| h.to_string())
+            .map_err(|_| Error(500, "Não foi possível atualizar a senha."))
+    })
+    .await
+    .map_err(|_| Error(500, "Erro ao atualizar a senha."))??;
+    let key = random();
+    let session_token = digest(&key);
+    app.sql(move |db| {
+        let tx = db.transaction()?;
+        let uid: i64 = tx
+            .query_row(
+                "DELETE FROM password_resets WHERE token=? AND expires>unixepoch() RETURNING uid",
+                [reset_digest],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(expired)?;
+        tx.execute("UPDATE users SET hash=? WHERE id=?", params![hash, uid])?;
+        tx.execute("DELETE FROM sessions WHERE uid=?", [uid])?;
+        tx.execute(
+            "INSERT INTO sessions(token,uid,expires) VALUES(?,?,unixepoch()+604800)",
+            params![session_token, uid],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })
+    .await?;
+    app.notify(0);
+    Ok((
+        [(header::SET_COOKIE, app.site.cookie(&key, 604800))],
+        Json(json!({"ok":true})),
+    )
+        .into_response())
 }

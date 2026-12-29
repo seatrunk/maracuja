@@ -1513,6 +1513,105 @@ class Workspace(unittest.TestCase):
         self.assertIsNone(snapshot["tasks"][1]["agent"])
         self.assertEqual(snapshot["messages"][0]["author"], "Local")
 
+    def test_password_reset_and_account_email(self):
+        self.assertFalse(self.req("session")["passwordReset"])
+        self.req("password/request", dict(email="admin@example.org"), 503)
+        self.stop(self.app)
+        directory = os.path.dirname(self.db)
+        with open(os.path.join(directory, "resend.key"), "w") as f:
+            f.write("test-provider\n")
+        self.env.update(
+            CREDENTIALS_DIRECTORY=directory,
+            MARACUJA_MAIL_FROM="team@example.org",
+            MARACUJA_TEST_MAIL_URL=self.base + "/emails",
+        )
+        self.start()
+        self.assertTrue(self.req("session")["passwordReset"])
+        self.assertEqual(
+            self.req("account/email", dict(email="admin@example.org")),
+            {"email": "admin@example.org"},
+        )
+        self.assertEqual(self.req("session")["email"], "admin@example.org")
+        self.req("invite", dict(email="lia@example.org"))
+        invite_code = re.search(r"#invite=([0-9a-f]{64})", self.mock.mail["text"])[1]
+        admin_cookie = self.cookie
+        self.cookie = ""
+        self.login("lia", invite_code)
+        lia_old_cookie = self.cookie
+        self.assertEqual(self.req("session")["email"], "lia@example.org")
+        self.req("account/email", dict(email="admin@example.org"), 409)
+        self.req("account/email", dict(name="admin", email="hack@example.org"), 403)
+        self.cookie = admin_cookie
+        self.assertEqual(
+            self.req("account/email", dict(name="lia", email="lia2@example.org")),
+            {"email": "lia2@example.org"},
+        )
+        self.assertEqual(
+            self.req("account/email", dict(name="lia", email="lia@example.org")),
+            {"email": "lia@example.org"},
+        )
+        self.cookie = ""
+        # Unknown email returns 200 without sending mail (no enumeration)
+        prev_mail = self.mock.mail
+        self.assertEqual(
+            self.req("password/request", dict(email="naoexiste@example.org")),
+            {"sent": True},
+        )
+        self.assertIs(self.mock.mail, prev_mail)
+        # Known email sends a single-use reset link
+        self.assertEqual(
+            self.req("password/request", dict(email="lia@example.org")),
+            {"sent": True},
+        )
+        self.assertEqual(self.mock.mail["to"], ["lia@example.org"])
+        reset_code = re.search(r"#reset=([0-9a-f]{64})", self.mock.mail["text"])[1]
+        self.req("password/reset", dict(token=reset_code, password="curta"), 400)
+        self.assertEqual(
+            self.req("password/reset", dict(token=reset_code, password="nova-senha-super-segura")),
+            {"ok": True},
+        )
+        lia_new_cookie = self.cookie
+        self.assertEqual(self.req("session")["name"], "lia")
+        # Old session revoked and reset token cannot be reused
+        self.cookie = lia_old_cookie
+        self.assertIsNone(self.req("session")["name"])
+        self.cookie = ""
+        self.req("password/reset", dict(token=reset_code, password="outra-senha-segura"), 401)
+        # Old password fails, new password works
+        self.req("session", dict(name="lia", password="test-password-123"), 401)
+        self.req("session", dict(name="lia", password="nova-senha-super-segura"), 200)
+        self.cookie = admin_cookie
+        self.assertNotEqual(lia_new_cookie, lia_old_cookie)
+
+    def test_workspace_limits(self):
+        self.stop(self.app)
+        directory = os.path.dirname(self.db)
+        with open(os.path.join(directory, "resend.key"), "w") as f:
+            f.write("test-provider\n")
+        self.env.update(
+            CREDENTIALS_DIRECTORY=directory,
+            MARACUJA_MAIL_FROM="team@example.org",
+            MARACUJA_TEST_MAIL_URL=self.base + "/emails",
+            MARACUJA_MAX_USERS="2",
+            MARACUJA_MAX_BOTS="1",
+            MARACUJA_MAX_PROJECTS="1",
+            MARACUJA_MAX_MAIL_PER_DAY="1",
+        )
+        self.start()
+        self.req("projects", dict(action="create", name="Segundo"), 409)
+        self.register("bot1")
+        self.req("bots", dict(action="add", handle="bot2", platform="MCP"), 409)
+        self.req("invite", dict(email="um@example.org"), 200)
+        self.req("invite", dict(email="dois@example.org"), 429)
+        c1 = self.req("invite", dict())["code"]
+        c2 = self.req("invite", dict())["code"]
+        admin_cookie = self.cookie
+        self.cookie = ""
+        self.login("user2", c1)
+        self.cookie = ""
+        self.req("session", dict(name="user3", password="test-password-123", invite=c2), 409)
+        self.cookie = admin_cookie
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

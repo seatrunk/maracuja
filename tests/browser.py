@@ -2894,6 +2894,29 @@ def entrance(browser,url,width):
         p.click('.dock [data-view=board]')
     expect(p.locator('#projectPicker .fruit' if width>860 else '.top>.fruit')).to_be_visible()
     p.context.close()
+    if width!=820:
+        admin.post("account/email",email="ana@example.org")
+        ctx=browser.new_context(viewport=dict(width=width,height=850))
+        p=ctx.new_page()
+        p.set_default_timeout(5000)
+        p.on('pageerror',lambda error:errors.append(str(error)))
+        p.goto(url)
+        expect(p.locator('#forgot')).to_be_visible()
+        p.click('#forgot')
+        expect(p.locator('#welcome')).to_have_text('Redefinir senha')
+        p.fill('#email','ana@example.org')
+        p.click('#enter')
+        expect(p.locator('#hint')).to_contain_text('Se o e-mail estiver cadastrado')
+        reset_code=re.search(r"#reset=([0-9a-f]{64})",mock.mail["text"])[1]
+        p.goto('about:blank')
+        p.goto(url+'/#reset='+reset_code)
+        expect(p.locator('#welcome')).to_have_text('Nova senha')
+        assert reset_code not in p.url
+        p.fill('#password','nova-senha-do-navegador')
+        p.click('#enter')
+        expect(p.locator('#shell')).to_be_visible()
+        fits(p)
+        ctx.close()
     assert not errors,errors
     print('OK entrada',width)
 

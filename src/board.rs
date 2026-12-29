@@ -29,9 +29,28 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
         token BLOB NOT NULL UNIQUE REFERENCES invites(token) ON DELETE CASCADE,
         pid INTEGER NOT NULL REFERENCES projects(id),
         recipient TEXT NOT NULL COLLATE NOCASE,
-        UNIQUE(pid,recipient));",
+        UNIQUE(pid,recipient));
+        CREATE TABLE IF NOT EXISTS password_resets(
+        token BLOB PRIMARY KEY,
+        uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS mail_log(sent INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS mail_log_sent ON mail_log(sent);",
+    )?;
+    let has_email: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('users') WHERE name='email')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_email {
+        tx.execute("ALTER TABLE users ADD COLUMN email TEXT", [])?;
+    }
+    tx.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS user_email ON users(email COLLATE NOCASE) WHERE email IS NOT NULL",
+        [],
     )?;
     tx.execute("DELETE FROM invites WHERE expires<=unixepoch()", [])?;
+    tx.execute("DELETE FROM password_resets WHERE expires<=unixepoch()", [])?;
     channels::init(&tx)?;
     github::init(&tx)?;
     let has_author: bool = tx.query_row(
@@ -531,10 +550,12 @@ pub async fn command(
     } else {
         None
     };
+    let limits = app.limits.clone();
     let ((id, start), pid) = app
         .sql(move |db| {
             let tx = db.transaction()?;
             let user = auth::user(&tx, &h)?;
+            limits.check_storage(&tx)?;
             let pid = user.pid;
             let result = run(&tx, c, user, &providers)?;
             bump(&tx, pid)?;

@@ -10,7 +10,7 @@ pub struct Mail {
     endpoint: String,
 }
 
-fn valid_address(value: &str) -> bool {
+pub(crate) fn valid_address(value: &str) -> bool {
     let Some((local, domain)) = value.split_once('@') else {
         return false;
     };
@@ -66,6 +66,34 @@ impl Mail {
         })
     }
 
+    async fn deliver(
+        &self,
+        client: &Client,
+        email: &str,
+        subject: &str,
+        text: &str,
+        html: &str,
+        fail_msg: &'static str,
+    ) -> Result<()> {
+        let failed = || Error(502, fail_msg);
+        let response = client
+            .post(&self.endpoint)
+            .bearer_auth(&self.key)
+            .timeout(Duration::from_secs(12))
+            .json(&json!({"from":format!("Maracujá <{}>",self.from),"to":[email],"subject":subject,"text":text,"html":html}))
+            .send()
+            .await
+            .map_err(|_| failed())?;
+        if !response.status().is_success() {
+            return Err(failed());
+        }
+        let result: Value = response.json().await.map_err(|_| failed())?;
+        if !result["id"].as_str().is_some_and(|s| !s.is_empty()) {
+            return Err(failed());
+        }
+        Ok(())
+    }
+
     async fn send(
         &self,
         client: &Client,
@@ -91,24 +119,50 @@ impl Mail {
 <p style="margin:28px 0"><a href="{link}" style="display:inline-block;background:#ffda61;color:#211c10;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold">Aceitar convite</a></p>
 <p style="font-size:13px;color:#bcbcc6">O link vale por 7 dias e só pode ser usado uma vez. Se você não esperava o convite, ignore esta mensagem.</p></div></div>"#
         );
-        let failed = || {
-            Error(
-                502,
-                "Não foi possível enviar o convite. Tente novamente ou compartilhe um link.",
-            )
-        };
-        let response=client.post(&self.endpoint).bearer_auth(&self.key)
-            .timeout(Duration::from_secs(12))
-            .json(&json!({"from":format!("Maracujá <{}>",self.from),"to":[email],"subject":title,"text":text,"html":html}))
-            .send().await.map_err(|_|failed())?;
-        if !response.status().is_success() {
-            return Err(failed());
-        }
-        let result: Value = response.json().await.map_err(|_| failed())?;
-        if !result["id"].as_str().is_some_and(|s| !s.is_empty()) {
-            return Err(failed());
-        }
-        Ok(())
+        self.deliver(
+            client,
+            email,
+            &title,
+            &text,
+            &html,
+            "Não foi possível enviar o convite. Tente novamente ou compartilhe um link.",
+        )
+        .await
+    }
+
+    pub(crate) async fn send_reset(
+        &self,
+        client: &Client,
+        email: &str,
+        user: &str,
+        code: &str,
+    ) -> Result<()> {
+        let link = format!("{}/#reset={code}", self.origin);
+        let title = "Redefinir sua senha no Maracujá";
+        let text = format!(
+            "Olá {user},\n\nRecebemos um pedido para redefinir sua senha no Maracujá.\nUse o link de uso único abaixo em até 30 minutos:\n{link}\n\nSe você não pediu esta troca, ignore esta mensagem."
+        );
+        let safe_user = user
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let html = format!(
+            r#"<div lang="pt-BR" style="background:#111215;padding:36px 24px;color:#f7f6f3;font:16px/1.55 Arial,sans-serif">
+<div style="max-width:480px;margin:auto"><strong style="font-size:21px;color:#ffda61">maracujá</strong>
+<h1 style="font-size:26px;line-height:1.25;margin:30px 0 16px">Redefinir sua senha</h1>
+<p>Olá {safe_user}, recebemos um pedido para trocar a senha da sua conta.</p>
+<p style="margin:28px 0"><a href="{link}" style="display:inline-block;background:#ffda61;color:#211c10;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold">Escolher nova senha</a></p>
+<p style="font-size:13px;color:#bcbcc6">O link vale por 30 minutos e só pode ser usado uma vez. Se você não pediu esta troca, ignore esta mensagem.</p></div></div>"#
+        );
+        self.deliver(
+            client,
+            email,
+            title,
+            &text,
+            &html,
+            "Não foi possível enviar o e-mail de redefinição. Tente novamente em instantes.",
+        )
+        .await
     }
 }
 
@@ -156,6 +210,8 @@ pub async fn invite(
             .slots
             .try_acquire()
             .map_err(|_| Error(429, "Tente novamente em instantes."))?;
+        let limits = app.limits.clone();
+        app.sql(move |db| limits.reserve_mail(db)).await?;
         mail.send(&app.agents.client, address, &project, &u.name, &code)
             .await?;
         Some(permit)

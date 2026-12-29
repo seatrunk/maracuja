@@ -18,11 +18,12 @@
   <div class="fields">
    <p id="hint"></p>
    <label class="field" id="invitation" hidden>Código que você recebeu<input id="code" autocomplete="off"></label>
+   <label class="field" id="recovery" hidden>E-mail<input id="email" type="email" autocomplete="email"></label>
    <label class="field">Usuário<input id="username" autocomplete="username" minlength="2" maxlength="32" required></label>
    <label class="field">Senha<input id="password" type="password" autocomplete="current-password" minlength="12" required></label>
   </div>
   <p role="alert" class="error" id="login-error"></p>
-  <div class="actions"><button class="main" id="enter">Entrar</button><button type="button" class="act" id="join">Tenho um convite</button></div>
+  <div class="actions"><button class="main" id="enter">Entrar</button><button type="button" class="act" id="join">Tenho um convite</button><button type="button" class="act" id="forgot" hidden>Esqueci a senha</button></div>
  </form>
  <section class="gate" id="noProject" hidden>
   <h1>Nenhum projeto por aqui</h1>
