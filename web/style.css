@@ -536,4 +536,11 @@ pre{font:14px/22px ui-monospace,monospace;color:var(--meio);white-space:pre-wrap
 .logRow b{font-weight:600}
 .logRow small{flex:none;font-variant-numeric:tabular-nums}
 @media(max-width:860px){#settings.dash{padding:18px 16px 36px}.cardGrid{grid-template-columns:minmax(0,1fr)}.projBtn{padding:6px 10px!important}}
-@media(prefers-reduced-motion:reduce){.card,.uCard,.pillBtn,.projBtn,.projMenu,.projChev{transition:none;animation:none}}
+@media(prefers-reduced-motion:reduce){.card,.uCard,.pillBtn,.projBtn,.projMenu,.projChev,.langBtn{transition:none;animation:none}}
+.langRow{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;margin-top:12px;border-radius:9px;background:var(--r2);border:1px solid var(--linha)}
+.langBtn{display:inline-flex!important;align-items:center;justify-content:center;gap:5px;padding:4px 6px!important;border-radius:6px;font-size:12px;line-height:16px;font-weight:700;color:var(--meio)!important;transition:background-color 140ms var(--ease),color 140ms var(--ease),transform 120ms var(--ease)}
+.langBtn:hover{color:var(--texto)!important}
+.langBtn[aria-pressed=true]{background:var(--maracuja);color:var(--semente)!important}
+.langBtn:active{transform:scale(.96)}
+.flagIc{width:17px;height:11.5px;border-radius:2px;flex:none;display:block;box-shadow:0 0 0 .5px #0004}
+.projectPicker{padding:10px 0 10px}
