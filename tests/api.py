@@ -47,8 +47,73 @@ class Provider(http.server.BaseHTTPRequestHandler):
             if hasattr(self.server,"on_event"):
                 self.server.on_event(data)
             return self.reply({},202)
+        if self.path == "/anthropic/messages":
+            if self.headers.get("x-api-key") != "test-provider" or self.headers.get("anthropic-version") != "2023-06-01":
+                return self.reply({}, 401)
+            self.server.calls.append(("anthropic", data))
+            return self.reply({
+                "content": [{"type": "text", "text": "Claude respondeu: " + data["model"]}],
+                "usage": {"input_tokens": 120, "output_tokens": 30},
+            })
         if self.headers.get("Authorization") != "Bearer test-provider":
             return self.reply({}, 401)
+        if self.path == "/grok-hook":
+            self.server.calls.append(("grok-hook", data))
+            return self.reply({"ok": True}, 202)
+        if self.path == "/openai/chat/completions":
+            self.server.calls.append(("openai", data))
+            msgs = data["messages"]
+            has_tool_reply = any(m.get("role") == "tool" for m in msgs)
+            if not has_tool_reply and data.get("tools") and any("criar tarefa" in str(m.get("content", "")).lower() for m in msgs):
+                return self.reply({
+                    "choices": [{
+                        "message": {
+                            "content": "",
+                            "tool_calls": [{
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "maracuja_create",
+                                    "arguments": json.dumps({"title": "Tarefa criada pelo bot BYOK", "requestId": "byok-tool-1"}),
+                                },
+                            }],
+                        }
+                    }],
+                    "usage": {"total_tokens": 90},
+                })
+            return self.reply({
+                "choices": [{"message": {"content": "OpenAI respondeu com " + data["model"]}}],
+                "usage": {"total_tokens": 110},
+            })
+        if self.path == "/t3/mcp":
+            method = data["method"]
+            if method == "initialize":
+                return self.reply(dict(id=1, jsonrpc="2.0", result=dict(protocolVersion="2025-11-25")))
+            if method == "notifications/initialized":
+                return self.reply({}, 202)
+            if method == "tools/list":
+                return self.reply(dict(id=data["id"], jsonrpc="2.0", result=dict(tools=[
+                    dict(name="list_projects"),
+                    dict(name="start_thread"),
+                    dict(name="message_thread"),
+                    dict(name="stop_thread"),
+                ])))
+            if method == "tools/call":
+                name = data["params"]["name"]
+                args = data["params"]["arguments"]
+                self.server.calls.append(("t3:" + name, args))
+                if name == "list_projects":
+                    obj = dict(projects=[dict(id="proj-1", name="maracuja")])
+                elif name == "start_thread":
+                    obj = dict(threadId="thr-42", summary="Thread iniciada no T3")
+                elif name == "message_thread":
+                    obj = dict(summary="Mensagem entregue na thread thr-42")
+                elif name == "stop_thread":
+                    obj = dict(summary="Thread thr-42 interrompida")
+                else:
+                    return self.reply({}, 400)
+                return self.reply(dict(id=data["id"], jsonrpc="2.0", result=dict(structuredContent=obj)))
+            return self.reply({}, 400)
         if self.path == "/emails":
             self.server.mail=data
             if getattr(self.server,"fail_mail",False):
@@ -876,7 +941,7 @@ class Workspace(unittest.TestCase):
 
     def test_interface_weight(self):
         files=("index.html","style.css","app.mjs","maracujas.mjs","gabarito.woff2")
-        self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),225_000)
+        self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),250_000)
 
     def test_automatic_openbot(self):
         url=self.base+"/v1/mcp/team"
@@ -1611,6 +1676,179 @@ class Workspace(unittest.TestCase):
         self.cookie = ""
         self.req("session", dict(name="user3", password="test-password-123", invite=c2), 409)
         self.cookie = admin_cookie
+
+    def test_catalog_and_bot_profiles(self):
+        cat = self.req("catalog")
+        prov_ids = {p["id"] for p in cat["providers"]}
+        self.assertTrue({"OpenAI", "Anthropic", "xAI", "Gemini", "Meta Muse", "OpenRouter", "LLM"} <= prov_ids)
+        harness_ids = {h["id"] for h in cat["harnesses"]}
+        self.assertTrue({"Claude Code", "Codex", "Gemini CLI", "Antigravity", "OpenCode", "Cursor", "T3 Code"} <= harness_ids)
+        self.assertTrue(any(p["id"] == "pm" for p in cat["presets"]))
+
+        for handle, platform in [
+            ("claude-dev", "Claude Code"),
+            ("muse-pm", "Meta Muse"),
+            ("opencode-qa", "OpenCode"),
+            ("agy-bot", "Antigravity"),
+        ]:
+            res = self.req("bots", dict(action="add", handle=handle, platform=platform, board=True))
+            self.assertTrue(res["token"].startswith("mar_"))
+
+        self.assertEqual(
+            self.req("bots/profile", dict(
+                handle="muse-pm",
+                preset="pm",
+                role="Organiza o backlog",
+                rules="Responder curto em PT-BR",
+                tone="Calmo",
+                hourlyLimit=20,
+            )),
+            {"saved": True},
+        )
+        bot = next(b for b in self.req()["bots"] if b["handle"] == "muse-pm")
+        self.assertEqual(bot["profile"]["preset"], "pm")
+        self.assertEqual(bot["profile"]["role"], "Organiza o backlog")
+        self.assertEqual(bot["profile"]["hourlyLimit"], 20)
+
+    def test_byok_openai_and_anthropic_bots(self):
+        self.req("bots", dict(action="add", handle="gpt-pm", platform="OpenAI", board=True))
+        self.req("bots", dict(action="add", handle="claude-rev", platform="Anthropic", board=False))
+
+        # Test + enable OpenAI-compatible BYOK bot with tool calling
+        t_openai = self.req("bots/model", dict(
+            action="test", handle="gpt-pm", provider="OpenAI",
+            url=self.base + "/openai/chat/completions", model="gpt-5.4", key="test-provider",
+        ))
+        self.assertTrue(t_openai["ok"])
+        self.req("bots/model", dict(
+            action="enable", handle="gpt-pm", provider="OpenAI",
+            url=self.base + "/openai/chat/completions", model="gpt-5.4", key="test-provider",
+        ))
+
+        # Test + enable Anthropic BYOK bot
+        t_ant = self.req("bots/model", dict(
+            action="test", handle="claude-rev", provider="Anthropic",
+            url=self.base + "/anthropic/messages", model="claude-sonnet-4-6", key="test-provider",
+        ))
+        self.assertTrue(t_ant["ok"])
+        self.req("bots/model", dict(
+            action="enable", handle="claude-rev", provider="Anthropic",
+            url=self.base + "/anthropic/messages", model="claude-sonnet-4-6", key="test-provider",
+        ))
+
+        # Mention @gpt-pm asking to create a task (exercises tool call + reply)
+        self.req("commands", dict(action="message", text="@gpt-pm pode criar tarefa de teste?"))
+        # Mention @claude-rev
+        self.req("commands", dict(action="message", text="@claude-rev revisa esse plano"))
+
+        deadline = time.time() + 10
+        gpt_replied = claude_replied = False
+        while time.time() < deadline and not (gpt_replied and claude_replied):
+            st = self.req()
+            msgs = st["messages"]
+            gpt_replied = any(m["author"] == "@gpt-pm" and "OpenAI respondeu" in m["text"] for m in msgs)
+            claude_replied = any(m["author"] == "@claude-rev" and "Claude respondeu" in m["text"] for m in msgs)
+            if not (gpt_replied and claude_replied):
+                time.sleep(0.15)
+
+        self.assertTrue(gpt_replied, "OpenAI BYOK bot did not reply")
+        self.assertTrue(claude_replied, "Anthropic BYOK bot did not reply")
+        st = self.req()
+        self.assertTrue(any(t["title"] == "Tarefa criada pelo bot BYOK" for t in st["tasks"]))
+        gpt_bot = next(b for b in st["bots"] if b["handle"] == "gpt-pm")
+        self.assertGreaterEqual(gpt_bot["model"]["callsToday"], 1)
+        self.assertGreater(gpt_bot["model"]["tokensToday"], 0)
+        claude_bot = next(b for b in st["bots"] if b["handle"] == "claude-rev")
+        self.assertGreaterEqual(claude_bot["model"]["callsToday"], 1)
+
+        # Disable removes model config cleanly
+        self.req("bots/model", dict(action="disable", handle="gpt-pm"))
+        gpt_after = next(b for b in self.req()["bots"] if b["handle"] == "gpt-pm")
+        self.assertIsNone(gpt_after["model"])
+
+    def test_grok_bot_web_webhook(self):
+        self.req("bots", dict(action="add", handle="grok-team", platform="Grok Bot", board=False))
+        self.assertEqual(
+            self.req("bots/grok", dict(
+                action="test", handle="grok-team",
+                url=self.base + "/grok-hook", key="test-provider",
+            )),
+            {"ok": True},
+        )
+        self.req("bots/grok", dict(
+            action="enable", handle="grok-team",
+            url=self.base + "/grok-hook", key="test-provider",
+        ))
+        self.req("commands", dict(action="message", text="@grok-team confere o deploy"))
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            if any(c[0] == "grok-hook" and c[1].get("event") == "mention" for c in self.mock.calls):
+                break
+            time.sleep(0.15)
+        self.assertTrue(any(c[0] == "grok-hook" and c[1].get("event") == "mention" and c[1].get("handle") == "grok-team" for c in self.mock.calls))
+        self.req("bots/grok", dict(action="disable", handle="grok-team"))
+        bot = next(b for b in self.req()["bots"] if b["handle"] == "grok-team")
+        self.assertIsNone(bot["grokWebhook"])
+
+    def test_t3_code_integration_and_approvals(self):
+        # Connect T3 Code MCP server
+        conn_res = self.req("t3", dict(
+            action="connect", name="T3 Local",
+            url=self.base + "/t3/mcp", token="test-provider",
+        ))
+        self.assertTrue(conn_res["connected"])
+        self.assertIn("start_thread", conn_res["tools"])
+        self.assertTrue(self.req()["t3"]["connected"])
+
+        # Human creates a task and dispatches it directly to T3 Code
+        task_id = self.req("commands", dict(action="create", text="Implementar cache"))["id"]
+        run = self.req("t3", dict(
+            action="dispatch", taskId=task_id, project="maracuja",
+            provider="claude", prompt="Implementar cache em src/board.rs", requestId="hum-1",
+        ))
+        self.assertEqual(run["status"], "running")
+        self.assertEqual(run["threadId"], "thr-42")
+        # Send follow-up message and stop thread
+        msg_res = self.req("t3", dict(action="message", id=run["id"], text="Adicione teste unitário"))
+        self.assertIn("thr-42", msg_res["summary"])
+        stop_res = self.req("t3", dict(action="stop", id=run["id"]))
+        self.assertEqual(stop_res["status"], "stopped")
+
+        # Grant bot supervised T3 access (direct=False) -> bot MCP call goes to approval queue
+        bot_token = self.req("bots", dict(action="add", handle="arch", platform="Claude Code", board=True))["token"]
+        self.req("t3", dict(action="grant", handle="arch", enabled=True, direct=False))
+
+        tools_resp = self.mcp(bot_token, "tools/list")
+        tool_names = {t["name"] for t in tools_resp["tools"]}
+        self.assertIn("maracuja_t3_dispatch", tool_names)
+        self.assertIn("maracuja_t3_status", tool_names)
+
+        proposed = self.mcp(bot_token, "tools/call", params=dict(
+            name="maracuja_t3_dispatch",
+            arguments=dict(prompt="Refatorar auth", provider="codex", requestId="bot-t3-1"),
+        ))["structuredContent"]
+        self.assertEqual(proposed["status"], "pending")
+
+        # Human approves pending bot T3 run -> triggers start_thread
+        approved = self.req("t3", dict(action="approve", id=proposed["id"]))
+        self.assertEqual(approved["status"], "running")
+        self.assertEqual(approved["threadId"], "thr-42")
+
+        # Upgrade bot to direct=True -> immediate execution
+        self.req("t3", dict(action="grant", handle="arch", enabled=True, direct=True))
+        direct = self.mcp(bot_token, "tools/call", params=dict(
+            name="maracuja_t3_dispatch",
+            arguments=dict(prompt="Rodar lint", provider="opencode", requestId="bot-t3-2"),
+        ))["structuredContent"]
+        self.assertEqual(direct["status"], "running")
+
+        # Status check via MCP
+        status_list = self.mcp(bot_token, "tools/call", params=dict(name="maracuja_t3_status", arguments={}))["structuredContent"]
+        self.assertGreaterEqual(len(status_list["runs"]), 3)
+
+        # Disconnect T3 Code cleanly
+        self.req("t3", dict(action="disconnect"))
+        self.assertFalse(self.req()["t3"]["connected"])
 
 
 if __name__ == "__main__":

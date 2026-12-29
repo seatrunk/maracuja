@@ -50,6 +50,7 @@ pub(super) fn configured(handle: &str, platform: &str) -> bool {
 
 pub fn start(app: &App) {
     automatic::start(app);
+    models::start_runners(app);
     for (handle, route) in ROUTES.iter() {
         let app = app.clone();
         let mut changes = app.changes.subscribe();
