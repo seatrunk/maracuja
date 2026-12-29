@@ -2470,17 +2470,22 @@ function agentsPage(){
   const {bots,admin,project:{requests,squads,proposals}}=state
   const waiting=requests.filter(b=>admin&&b.phase==='pending')
   const rows=[...bots.map(botLine),...requests.filter(b=>!waiting.includes(b)).map(requestLine)]
+  const legacyPlanners=admin&&projectId===1&&state.agents.length?[
+    heading('Planejadores do servidor',null,null,'sub'),
+    ...state.agents.map(plannerLine),
+    ['planning','',()=>el('p','Configurados no servidor. Escrevem planos quando você clica em Pedir plano dentro de uma tarefa em A fazer.','note after')]
+  ]:[]
   return [
     strip('agents','Agentes',bots.length,proposals&&button(admin?'Conectar bot':'Solicitar bot',()=>addBot()),...rows,
-      !rows.length&&nothing(proposals?'Conecte um bot do OpenBot ou do Grok Bot para conversar nos canais usando @menções.':'Nenhum bot conectado a este projeto.')),
+      !rows.length&&nothing(proposals?'Conecte um bot do OpenBot, Grok Bot, harness de código ou chave de API para conversar nos canais usando @menções.':'Nenhum bot conectado a este projeto.')),
     (admin||squads.length)&&strip('squads','Equipes',squads.length,admin&&bots.length&&button('Nova equipe',()=>squadForm()),
+      ['squad-hint','',()=>el('p','Atalho para mencionar vários bots de uma vez no canal.','note')],
       ...squads.map(squad=>{
         const call=button('Mencionar',()=>mentionSquad(squad))
         call.ariaLabel='Mencionar equipe '+squad.name
         return line('squad-'+squad.name,squad,squad.name,[squad.handles.map(h=>'@'+h)],!readOnly()&&call,admin&&button('Editar',()=>squadForm(squad)))
-      }),!squads.length&&nothing('Nenhuma equipe ainda.'),
-      ...(admin&&projectId===1?[heading('Planejamento',null,null,'sub'),...['OpenBot','GrokBot','LLM'].map(plannerLine),
-        ['planning','',()=>el('p','Estes só escrevem planos. Para pedir um, abra uma tarefa em A fazer.','note after')]]:[])),
+      }),!squads.length&&nothing('Crie uma equipe para chamar vários bots juntos no canal com um clique.'),
+      ...legacyPlanners),
     waiting.length&&strip('requests','Pedidos de acesso',waiting.length,null,...waiting.map(requestItem))
   ].filter(Boolean)
 }
@@ -2913,17 +2918,22 @@ async function t3Action(b,data,finish,done){
   finally{b.disabled=false}
 }
 function t3ConnectModal(){
-  const t3Prompt='Preciso conectar este ambiente T3 Code ao Maracujá.\n1. Rode `t3 mcp url` (ou verifique o endereço HTTPS do MCP em Settings → Sharing & access).\n2. Gere um token com `t3 auth session issue`.\n3. Me devolva apenas a URL MCP e o token Bearer para eu colar no Maracujá.'
+  const t3Prompt='Preciso conectar este ambiente T3 Code ao Maracujá via MCP.\nVerifique se o T3 Connect está ativo (endereço HTTPS público terminando em /mcp) e gere um código de pareamento de uso único com `t3 auth pairing create` (não use `t3 auth session issue`, pois o /mcp exige sessão de cliente MCP).\nMe devolva apenas a URL MCP e o código gerado para eu colar no Maracujá.'
   const name=formField('Nome do ambiente',state.t3?.connection?.name||'T3 Code','Ex. T3 Code da equipe')
   const url=formField('URL MCP do T3 Code','','https://…/mcp','url')
-  const token=formField('Token Bearer','','Opcional se local sem auth','password')
+  const token=formField('Código de aprovação ou Token MCP','','AUTO-… ou código de pareamento','password')
+  const steps=el('ol')
+  steps.append(
+    el('li','No T3 Code, abra Use T3 Code in another app (MCP) ou Settings -> Access.'),
+    el('li','Escolha Something else…, selecione o nível de acesso (ex.: Auto ou Supervised) e clique em Get code.'),
+    el('li','Cole abaixo a URL MCP e o código gerado (ex.: AUTO-…).')
+  )
   modal('T3 Code',state.t3?.connected?'Atualizar conexão T3 Code':'Conectar T3 Code',
-    el('p','Permite que o time e os bots autorizados disparem, acompanhem e controlem threads de Claude Code, Codex, OpenCode e outros agentes no T3 Code.'),
-    promptBox('Jeito mais rápido: cole este prompt numa thread do T3 Code','Copiar prompt para o T3 Code',t3Prompt,true),
-    section('Onde achar manualmente',
-      note('URL: abra T3 Code → Settings → Sharing & access (ou rode t3 mcp url no terminal).'),
-      note('Token: rode t3 auth session issue no terminal (ou copie em Sharing & access).'),
-      name.label,url.label,token.label,note('O token fica cifrado no servidor. Em ambiente hospedado, use um endereço HTTPS público (T3 Connect ou túnel HTTPS).')))
+    el('p','Permite que o time e os bots autorizados disparem, acompanhem e controlem threads no T3 Code.'),
+    section('Como gerar os dados no T3 Code',steps,
+      disclosure('Prefere pedir numa thread do T3 Code? Copie este prompt',promptBox('Prompt para o T3 Code','Copiar prompt',t3Prompt,true))),
+    section('Dados da conexão',name.label,url.label,token.label,
+      note('O Maracujá faz a troca OAuth do código de aprovação automaticamente e guarda o token cifrado no servidor. Em ambiente hospedado, use o endereço HTTPS público do T3 Connect.')))
   formBar(state.t3?.connected&&button('Desconectar',e=>{
     if(confirm('Desconectar o T3 Code deste projeto?'))t3Action(e.currentTarget,{action:'disconnect'},null,'T3 Code desconectado.')
   }),submitButton('Testar e conectar',b=>t3Action(b,{action:'connect',name:name.input.value,url:url.input.value,token:token.input.value},null,'T3 Code conectado.')))
@@ -2946,8 +2956,8 @@ function t3GrantsModal(){
 }
 function t3DispatchModal(task=null){
   const prompt=formField('Instrução para o T3 Code',task?task.id+': '+task.title:'','Descreva a tarefa de código','textarea')
-  const project=formField('Projeto no T3 Code (opcional)','','Nome ou ID do projeto')
-  const provider=formField('Agente / modelo (opcional)','','Ex. claude, codex, opencode, antigravity')
+  const project=formField('Projeto no T3 Code (opcional)','','Em branco usa o primeiro projeto aberto no T3 Code')
+  const provider=formField('Agente / modelo (opcional)','','Ex. claude, codex, opencode ou nome do modelo')
   modal('T3 Code',task?'Rodar '+task.id+' no T3 Code':'Nova execução no T3 Code',prompt,project,provider)
   formBar(submitButton('Iniciar no T3 Code',b=>t3Action(b,{
     action:'dispatch',prompt:prompt.input.value,taskId:task?.id||'',project:project.input.value,provider:provider.input.value,requestId:crypto.randomUUID()
