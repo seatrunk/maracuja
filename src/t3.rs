@@ -1,10 +1,16 @@
-// T3 Code (t3.codes) MCP integration: project connection, per-bot permissions,
-// human-approved or direct thread dispatch, status inspection, and stop/message actions.
+// T3 Code (t3.codes) MCP integration: project connection (with automatic OAuth
+// approval/pairing code exchange), per-bot permissions, human-approved or direct
+// thread dispatch, status inspection, and stop/message actions.
 use super::*;
 use crate::board::{bump, history, load, now, post, save};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use rand::RngCore as _;
 use rusqlite::{OptionalExtension, params};
+use sha2::{Digest as _, Sha256};
 
 const DENIED: Error = Error(403, "Acesso ao T3 Code indisponível.");
+const T3_PROTOCOL_VERSION: &str = "2025-06-18";
+const T3_REDIRECT_URI: &str = "http://127.0.0.1/maracuja-t3-callback";
 
 pub fn init(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
@@ -163,13 +169,35 @@ struct Session {
     next: u8,
 }
 
+async fn t3_send(req: reqwest::RequestBuilder) -> agents::Reply<reqwest::Response> {
+    let resp = req
+        .send()
+        .await
+        .map_err(|_| "Não foi possível alcançar o T3 Code. Confira a URL HTTPS e se o T3 Connect está ativo.")?;
+    match resp.status().as_u16() {
+        200..=299 => Ok(resp),
+        401 => Err(
+            "O T3 Code recusou a credencial (401). Gere um código em T3 Code -> Use in another app (MCP) ou 't3 auth pairing create' (tokens de 't3 auth session issue' não funcionam no /mcp).",
+        ),
+        403 => Err(
+            "Acesso negado pelo T3 Code (403). Confira as permissões de acesso remoto no T3 Code.",
+        ),
+        404 => Err("Endpoint MCP não encontrado (404). Confira se a URL termina em /mcp."),
+        429 => Err("O T3 Code limitou as chamadas. Aguarde um instante e tente novamente."),
+        500..=599 => Err(
+            "O túnel ou servidor do T3 Code não respondeu (HTTP 5xx). Verifique se o T3 Code está aberto e o T3 Connect ativo.",
+        ),
+        _ => Err("O T3 Code retornou um erro inesperado. Confira a URL e tente novamente."),
+    }
+}
+
 impl Session {
     async fn send(&mut self, body: Value) -> agents::Reply<reqwest::Response> {
         let req = self
             .base
             .try_clone()
             .ok_or("Falha ao preparar chamada ao T3 Code.")?;
-        agents::request(req.json(&body)).await
+        t3_send(req.json(&body)).await
     }
 
     async fn call(&mut self, method: &str, params: Value) -> agents::Reply<Value> {
@@ -189,6 +217,291 @@ impl Session {
     }
 }
 
+fn origin_of(url: &reqwest::Url) -> Result<String> {
+    let host = url
+        .host_str()
+        .ok_or(Error(400, "URL do T3 Code sem servidor."))?;
+    let host_part = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    Ok(match url.port() {
+        Some(port) => format!("{}://{host_part}:{port}", url.scheme()),
+        None => format!("{}://{host_part}", url.scheme()),
+    })
+}
+
+fn normalize_t3_url_parsed(mut url: reqwest::Url) -> Result<(String, String)> {
+    let path = url.path().trim_end_matches('/');
+    if path.is_empty() {
+        url.set_path("/mcp");
+    } else if path != url.path() {
+        let trimmed = path.to_string();
+        url.set_path(&trimmed);
+    }
+    let issuer = origin_of(&url)?;
+    Ok((issuer, url.to_string()))
+}
+
+async fn validate_t3_url(raw: &str, public: bool) -> Result<(String, String)> {
+    let validated = net::validate_url(raw, public).await.map_err(|e| {
+        if public {
+            let lower = raw.trim().to_ascii_lowercase();
+            if lower.starts_with("http://")
+                || lower.contains("localhost")
+                || lower.contains("127.0.0.1")
+                || lower.contains("[::1]")
+            {
+                return Error(
+                    400,
+                    "Em ambiente hospedado, use o endereço HTTPS público do T3 Code (ative o T3 Connect em Settings -> Access).",
+                );
+            }
+        }
+        e
+    })?;
+    normalize_t3_url_parsed(validated)
+}
+
+/// Parses T3 Code's one-time MCP approval codes (`AUTO-...`, `FULL-...`, `SUPERVISED-...`, `EDITS-...`, `READ-...`).
+fn parse_t3_approval_code(raw: &str) -> Option<(&'static str, String)> {
+    let trimmed = raw.trim();
+    let (prefix, rest) = trimmed.split_once('-')?;
+    if rest.len() < 8 || !rest.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let (access, canonical_prefix) = match prefix.to_ascii_uppercase().as_str() {
+        "READ" => ("read-only", "READ"),
+        "SUPERVISED" => ("approval-required", "SUPERVISED"),
+        "EDITS" => ("auto-accept-edits", "EDITS"),
+        "AUTO" => ("auto", "AUTO"),
+        "FULL" => ("full-access", "FULL"),
+        _ => return None,
+    };
+    Some((
+        access,
+        format!("{canonical_prefix}-{}", rest.to_ascii_uppercase()),
+    ))
+}
+
+fn form_urlencoded(pairs: &[(&str, &str)]) -> String {
+    let mut url = reqwest::Url::parse("http://localhost/").expect("static url");
+    {
+        let mut q = url.query_pairs_mut();
+        for (k, v) in pairs {
+            q.append_pair(k, v);
+        }
+    }
+    url.query().unwrap_or("").to_string()
+}
+
+fn random_b64url(len: usize) -> String {
+    let mut bytes = vec![0u8; len];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+enum ExchangeErr {
+    NotOAuthServer,
+    Failed(&'static str),
+}
+
+/// Exchanges a one-time T3 Code approval/pairing code for a long-lived `mcp-client` Bearer token
+/// via T3 Code's headless OAuth 2.1 + PKCE flow (`/oauth/mcp/register` -> `/oauth/mcp/decision` -> `/oauth/mcp/token`).
+async fn exchange_t3_pairing_code(
+    client: &reqwest::Client,
+    issuer: &str,
+    mcp_url: &str,
+    code: &str,
+    access: &str,
+) -> std::result::Result<String, ExchangeErr> {
+    let reg_resp = client
+        .post(format!("{issuer}/oauth/mcp/register"))
+        .json(&json!({
+            "client_name": "Maracujá",
+            "redirect_uris": [T3_REDIRECT_URI]
+        }))
+        .send()
+        .await
+        .map_err(|_| {
+            ExchangeErr::Failed(
+                "Não foi possível alcançar o T3 Code para registrar a conexão MCP. Confira a URL e se o T3 Connect está ativo.",
+            )
+        })?;
+    let reg_status = reg_resp.status().as_u16();
+    if matches!(reg_status, 404 | 405) {
+        return Err(ExchangeErr::NotOAuthServer);
+    }
+    if !(200..=299).contains(&reg_status) {
+        return Err(ExchangeErr::Failed(if reg_status >= 500 {
+            "O túnel ou servidor do T3 Code não respondeu (HTTP 5xx). Verifique se o T3 Code está aberto e o T3 Connect ativo."
+        } else {
+            "O T3 Code recusou o registro da conexão MCP."
+        }));
+    }
+    let reg_json: Value = reg_resp
+        .json()
+        .await
+        .map_err(|_| ExchangeErr::Failed("Resposta inesperada ao registrar cliente no T3 Code."))?;
+    let client_id = reg_json["client_id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(ExchangeErr::Failed(
+            "O T3 Code não retornou client_id no registro OAuth.",
+        ))?;
+
+    let verifier = random_b64url(32);
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let state = random_b64url(16);
+
+    let dec_resp = client
+        .post(format!("{issuer}/oauth/mcp/decision"))
+        .json(&json!({
+            "authorization": {
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": T3_REDIRECT_URI,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "state": state,
+                "resource": mcp_url
+            },
+            "decision": {
+                "_tag": "pairing-code",
+                "access": access,
+                "code": code
+            }
+        }))
+        .send()
+        .await
+        .map_err(|_| {
+            ExchangeErr::Failed("A conexão caiu ao validar o código de aprovação no T3 Code.")
+        })?;
+    let dec_status = dec_resp.status().as_u16();
+    if !(200..=299).contains(&dec_status) {
+        return Err(ExchangeErr::Failed(if dec_status >= 500 {
+            "O túnel ou servidor do T3 Code retornou erro (HTTP 5xx) ao validar o código."
+        } else {
+            "Código de aprovação inválido, expirado ou já usado. Gere um novo código no T3 Code (Use in another app -> Get code) e tente novamente."
+        }));
+    }
+    let dec_json: Value = dec_resp
+        .json()
+        .await
+        .map_err(|_| ExchangeErr::Failed("Resposta inesperada ao aprovar código no T3 Code."))?;
+    let redirect_to = dec_json["redirectTo"].as_str().ok_or(ExchangeErr::Failed(
+        "O T3 Code não retornou o redirecionamento de aprovação.",
+    ))?;
+    let redirect_url = reqwest::Url::parse(redirect_to)
+        .map_err(|_| ExchangeErr::Failed("Endereço de retorno inválido recebido do T3 Code."))?;
+    let mut auth_code = None;
+    let mut returned_state = None;
+    let mut oauth_error = None;
+    for (k, v) in redirect_url.query_pairs() {
+        match k.as_ref() {
+            "code" => auth_code = Some(v.into_owned()),
+            "state" => returned_state = Some(v.into_owned()),
+            "error" => oauth_error = Some(v.into_owned()),
+            _ => {}
+        }
+    }
+    if oauth_error.is_some() || returned_state.as_deref() != Some(state.as_str()) {
+        return Err(ExchangeErr::Failed(
+            "O T3 Code recusou a autorização. Confira o código de aprovação e tente novamente.",
+        ));
+    }
+    let auth_code = auth_code.ok_or(ExchangeErr::Failed(
+        "O T3 Code não retornou o código de autorização OAuth.",
+    ))?;
+
+    let token_body = form_urlencoded(&[
+        ("grant_type", "authorization_code"),
+        ("code", &auth_code),
+        ("redirect_uri", T3_REDIRECT_URI),
+        ("client_id", client_id),
+        ("code_verifier", &verifier),
+        ("resource", mcp_url),
+    ]);
+    let tok_resp = client
+        .post(format!("{issuer}/oauth/mcp/token"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(token_body)
+        .send()
+        .await
+        .map_err(|_| {
+            ExchangeErr::Failed("A conexão caiu ao trocar o código pelo token no T3 Code.")
+        })?;
+    if !tok_resp.status().is_success() {
+        return Err(ExchangeErr::Failed(
+            "O T3 Code recusou a troca do código pelo token MCP. Gere um novo código e tente novamente.",
+        ));
+    }
+    let tok_json: Value = tok_resp
+        .json()
+        .await
+        .map_err(|_| ExchangeErr::Failed("Resposta inválida ao emitir token MCP do T3 Code."))?;
+    tok_json["access_token"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or(ExchangeErr::Failed("O T3 Code não retornou access_token."))
+}
+
+async fn resolve_t3_credential(
+    client: &reqwest::Client,
+    issuer: &str,
+    mcp_url: &str,
+    raw_token: &str,
+) -> agents::Reply<String> {
+    let cred = raw_token.trim_start_matches("Bearer ").trim();
+    if cred.is_empty() {
+        return Ok(String::new());
+    }
+    if let Some((access, canonical)) = parse_t3_approval_code(cred) {
+        return match exchange_t3_pairing_code(client, issuer, mcp_url, &canonical, access).await {
+            Ok(tok) => Ok(tok),
+            Err(ExchangeErr::NotOAuthServer) => Err(
+                "Este servidor não expõe o fluxo OAuth do T3 Code (/oauth/mcp/register). Confira se a URL aponta para um servidor T3 Code.",
+            ),
+            Err(ExchangeErr::Failed(msg)) => Err(msg),
+        };
+    }
+    // T3 Code MCP client session tokens are `<payload>.<signature>` (always contain `.`).
+    // A bare secret without `.` may be a plain T3 pairing code (`t3 auth pairing create`)
+    // or a static Bearer token for a custom/local MCP server.
+    if !cred.contains('.') {
+        match exchange_t3_pairing_code(client, issuer, mcp_url, cred, "auto").await {
+            Ok(tok) => return Ok(tok),
+            Err(ExchangeErr::NotOAuthServer) => return Ok(cred.to_string()),
+            Err(ExchangeErr::Failed(msg)) => return Err(msg),
+        }
+    }
+    Ok(cred.to_string())
+}
+
+async fn revoke_t3_token(client: &reqwest::Client, mcp_url: &str, token: &str) {
+    if token.is_empty() {
+        return;
+    }
+    let Ok(parsed) = reqwest::Url::parse(mcp_url) else {
+        return;
+    };
+    let Ok(issuer) = origin_of(&parsed) else {
+        return;
+    };
+    let body = form_urlencoded(&[("token", token), ("token_type_hint", "access_token")]);
+    let _ = tokio::time::timeout(
+        Duration::from_secs(5),
+        client
+            .post(format!("{issuer}/oauth/mcp/revoke"))
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body)
+            .send(),
+    )
+    .await;
+}
+
 async fn connect_mcp(client: &reqwest::Client, url: &str, token: &str) -> agents::Reply<Session> {
     let mut base = client
         .post(url)
@@ -202,7 +515,7 @@ async fn connect_mcp(client: &reqwest::Client, url: &str, token: &str) -> agents
         "id": 1,
         "method": "initialize",
         "params": {
-            "protocolVersion": "2025-11-25",
+            "protocolVersion": T3_PROTOCOL_VERSION,
             "capabilities": {},
             "clientInfo": {"name": "maracuja", "version": env!("CARGO_PKG_VERSION")}
         }
@@ -217,8 +530,13 @@ async fn connect_mcp(client: &reqwest::Client, url: &str, token: &str) -> agents
     }
     let version = hello["result"]["protocolVersion"]
         .as_str()
-        .filter(|v| matches!(*v, "2025-11-25" | "2025-06-18" | "2025-03-26"))
-        .unwrap_or("2025-11-25");
+        .filter(|v| {
+            matches!(
+                *v,
+                "2026-07-28" | "2025-11-25" | "2025-06-18" | "2025-03-26"
+            )
+        })
+        .unwrap_or(T3_PROTOCOL_VERSION);
     session.base = session.base.header("MCP-Protocol-Version", version);
     let _ = session
         .send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
@@ -261,6 +579,104 @@ fn pick_tool<'a>(names: &'a [String], candidates: &[&str]) -> Option<&'a str> {
     None
 }
 
+async fn list_t3_projects(session: &mut Session, names: &[String]) -> Vec<Value> {
+    let Some(list_proj) = pick_tool(
+        names,
+        &[
+            "t3_project_list",
+            "list_projects",
+            "projects_list",
+            "get_projects",
+        ],
+    ) else {
+        return vec![];
+    };
+    let Ok(res) = session
+        .call("tools/call", json!({"name": list_proj, "arguments": {}}))
+        .await
+    else {
+        return vec![];
+    };
+    let Ok(v) = unwrap_mcp_result(&res) else {
+        return vec![];
+    };
+    v.get("projects")
+        .and_then(Value::as_array)
+        .or_else(|| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn resolve_project_id(projects: &[Value], wanted: &str) -> Option<String> {
+    let needle = wanted.trim();
+    if !needle.is_empty() {
+        let lower = needle.to_ascii_lowercase();
+        for p in projects {
+            if let Some(id) = p["id"].as_str()
+                && id == needle
+            {
+                return Some(id.to_string());
+            }
+        }
+        for p in projects {
+            let title = p["title"]
+                .as_str()
+                .or_else(|| p["name"].as_str())
+                .unwrap_or("");
+            if title.to_ascii_lowercase() == lower
+                && let Some(id) = p["id"].as_str()
+            {
+                return Some(id.to_string());
+            }
+        }
+        for p in projects {
+            let hay = format!(
+                "{} {}",
+                p["title"]
+                    .as_str()
+                    .or_else(|| p["name"].as_str())
+                    .unwrap_or(""),
+                p["workspaceRoot"].as_str().unwrap_or("")
+            )
+            .to_ascii_lowercase();
+            if hay.contains(&lower)
+                && let Some(id) = p["id"].as_str()
+            {
+                return Some(id.to_string());
+            }
+        }
+        return Some(needle.to_string());
+    }
+    projects
+        .first()
+        .and_then(|p| p["id"].as_str())
+        .map(str::to_owned)
+}
+
+fn apply_provider_target(target: &mut Value, provider: &str) {
+    let p = provider.trim();
+    if p.is_empty() {
+        return;
+    }
+    match p.to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" | "claude code" | "claudeagent" => {
+            target["driverKind"] = json!("claudeAgent");
+        }
+        "codex" => {
+            target["driverKind"] = json!("codex");
+        }
+        "opencode" => {
+            target["driverKind"] = json!("opencode");
+        }
+        "gemini" | "gemini-cli" | "gemini cli" => {
+            target["driverKind"] = json!("gemini");
+        }
+        _ => {
+            target["model"] = json!(p);
+        }
+    }
+}
+
 async fn probe_t3(client: &reqwest::Client, url: &str, token: &str) -> agents::Reply<Value> {
     let mut session = connect_mcp(client, url, token).await?;
     let listed = session.call("tools/list", json!({})).await?;
@@ -270,15 +686,7 @@ async fn probe_t3(client: &reqwest::Client, url: &str, token: &str) -> agents::R
         .iter()
         .filter_map(|t| t["name"].as_str().map(str::to_owned))
         .collect();
-    let mut projects = Value::Array(vec![]);
-    if let Some(list_proj) = pick_tool(&names, &["list_projects", "projects_list", "get_projects"])
-        && let Ok(res) = session
-            .call("tools/call", json!({"name": list_proj, "arguments": {}}))
-            .await
-        && let Ok(v) = unwrap_mcp_result(&res)
-    {
-        projects = v.get("projects").cloned().unwrap_or(v);
-    }
+    let projects = list_t3_projects(&mut session, &names).await;
     Ok(json!({
         "tools": names,
         "projects": projects
@@ -301,6 +709,50 @@ async fn exec_t3_start(
         .iter()
         .filter_map(|t| t["name"].as_str().map(str::to_owned))
         .collect();
+
+    if names.iter().any(|n| n == "t3_create_threads") {
+        let projects = list_t3_projects(&mut session, &names).await;
+        let project_id = resolve_project_id(&projects, project).ok_or(
+            "Nenhum projeto aberto no T3 Code. Abra um projeto lá ou informe o ID do projeto.",
+        )?;
+        let mut target = json!({"projectId": project_id});
+        apply_provider_target(&mut target, provider);
+        let raw = session
+            .call(
+                "tools/call",
+                json!({
+                    "name": "t3_create_threads",
+                    "arguments": {
+                        "threads": [{
+                            "prompt": prompt,
+                            "target": target
+                        }]
+                    }
+                }),
+            )
+            .await?;
+        let v = unwrap_mcp_result(&raw)?;
+        let first = v["threads"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .unwrap_or(&v);
+        let thread_id = first["threadId"]
+            .as_str()
+            .or_else(|| first["id"].as_str())
+            .map(|s| s.chars().take(128).collect::<String>());
+        let title = first["title"].as_str().unwrap_or("").trim();
+        let status = first["status"].as_str().unwrap_or("iniciada").trim();
+        let summary = if !title.is_empty() {
+            format!("{title} ({status})")
+        } else {
+            format!("Thread no T3 Code ({status}).")
+        }
+        .chars()
+        .take(500)
+        .collect::<String>();
+        return Ok((thread_id, summary));
+    }
+
     let tool = pick_tool(
         &names,
         &[
@@ -312,7 +764,7 @@ async fn exec_t3_start(
             "send_message",
         ],
     )
-    .ok_or("O servidor T3 Code não expôs ferramenta para iniciar threads. Confira as permissões no T3 Code.")?;
+    .ok_or("O servidor T3 Code não expôs ferramenta para iniciar threads. Confira o nível de acesso no T3 Code (use Auto ou Supervised, não Read-only).")?;
 
     let mut args = json!({"prompt": prompt, "text": prompt});
     if !project.is_empty() {
@@ -358,31 +810,50 @@ async fn exec_t3_control(
         .iter()
         .filter_map(|t| t["name"].as_str().map(str::to_owned))
         .collect();
-    let (candidates, args) = if action == "stop" {
+
+    let (tool, args) = if action == "stop" {
+        if names.iter().any(|n| n == "t3_thread_interrupt") {
+            (
+                "t3_thread_interrupt",
+                json!({"threadId": thread_id, "stop": true}),
+            )
+        } else {
+            let found = pick_tool(
+                &names,
+                &["stop_thread", "cancel_thread", "abort_thread", "stop_task"],
+            )
+            .ok_or("Ferramenta para interromper threads indisponível neste ambiente T3 Code.")?;
+            (found, json!({"threadId": thread_id, "id": thread_id}))
+        }
+    } else if names.iter().any(|n| n == "t3_thread_send") {
         (
-            ["stop_thread", "cancel_thread", "abort_thread", "stop_task"].as_slice(),
-            json!({"threadId": thread_id, "id": thread_id}),
+            "t3_thread_send",
+            json!({"threadId": thread_id, "message": message}),
         )
     } else {
-        (
-            [
+        let found = pick_tool(
+            &names,
+            &[
                 "message_thread",
                 "send_thread_message",
                 "send_message",
                 "reply_thread",
-            ]
-            .as_slice(),
+            ],
+        )
+        .ok_or("Ferramenta para enviar mensagens indisponível neste ambiente T3 Code.")?;
+        (
+            found,
             json!({"threadId": thread_id, "id": thread_id, "text": message, "prompt": message}),
         )
     };
-    let tool = pick_tool(&names, candidates)
-        .ok_or("Ferramenta de controle indisponível neste ambiente T3 Code.")?;
+
     let raw = session
         .call("tools/call", json!({"name": tool, "arguments": args}))
         .await?;
     let v = unwrap_mcp_result(&raw)?;
     Ok(v["summary"]
         .as_str()
+        .or_else(|| v["delivery"].as_str())
         .or_else(|| v["status"].as_str())
         .or_else(|| v["text"].as_str())
         .unwrap_or(if action == "stop" {
@@ -745,13 +1216,8 @@ pub async fn api(
 
     let out = match action {
         "connect" => {
-            let url = net::validate_url(text(&v, "url"), public)
-                .await?
-                .to_string();
-            let token = text(&v, "token")
-                .trim_start_matches("Bearer ")
-                .trim()
-                .to_string();
+            let (issuer, url) = validate_t3_url(text(&v, "url"), public).await?;
+            let raw_token = text(&v, "token").to_string();
             let label = {
                 let raw = text(&v, "name");
                 if raw.is_empty() {
@@ -764,6 +1230,13 @@ pub async fn api(
                 .slots
                 .try_acquire()
                 .map_err(|_| Error(429, "Aguarde as execuções atuais."))?;
+            let token = tokio::time::timeout(
+                Duration::from_secs(20),
+                resolve_t3_credential(&app.agents.client, &issuer, &url, &raw_token),
+            )
+            .await
+            .map_err(|_| Error(504, "Tempo esgotado ao autenticar no T3 Code."))?
+            .map_err(|s| Error(502, s))?;
             let info = tokio::time::timeout(
                 Duration::from_secs(20),
                 probe_t3(&app.agents.client, &url, &token),
@@ -808,6 +1281,15 @@ pub async fn api(
             .map_err(|s| Error(502, s))?
         }
         "disconnect" => {
+            let vault = app.vault.clone();
+            let old = app
+                .sql(move |db| Ok(load_conn(db, &vault, pid).ok()))
+                .await?;
+            if let Some((url, token)) = old
+                && net::validate_url(&url, public).await.is_ok()
+            {
+                revoke_t3_token(&app.agents.client, &url, &token).await;
+            }
             let actor = u.name.clone();
             app.sql(move |db| {
                 let tx = db.transaction()?;
@@ -981,4 +1463,77 @@ pub async fn api(
         _ => return Err(Error(400, "Ação inválida.")),
     };
     Ok(Json(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_t3_approval_codes() {
+        assert_eq!(
+            parse_t3_approval_code("AUTO-Q8RZ3NWD5KTC"),
+            Some(("auto", "AUTO-Q8RZ3NWD5KTC".into()))
+        );
+        assert_eq!(
+            parse_t3_approval_code("  supervised-q8rz3nwd5ktc  "),
+            Some(("approval-required", "SUPERVISED-Q8RZ3NWD5KTC".into()))
+        );
+        assert_eq!(
+            parse_t3_approval_code("FULL-ABCDEF123456"),
+            Some(("full-access", "FULL-ABCDEF123456".into()))
+        );
+        assert_eq!(
+            parse_t3_approval_code("READ-ABCDEF123456"),
+            Some(("read-only", "READ-ABCDEF123456".into()))
+        );
+        assert_eq!(
+            parse_t3_approval_code("EDITS-ABCDEF123456"),
+            Some(("auto-accept-edits", "EDITS-ABCDEF123456".into()))
+        );
+        assert_eq!(parse_t3_approval_code("payload.signature"), None);
+        assert_eq!(parse_t3_approval_code("AUTO-123"), None);
+    }
+
+    #[test]
+    fn normalizes_t3_urls_and_origins() {
+        let u1 = reqwest::Url::parse("https://demo.t3.codes").unwrap();
+        assert_eq!(
+            normalize_t3_url_parsed(u1).unwrap(),
+            (
+                "https://demo.t3.codes".into(),
+                "https://demo.t3.codes/mcp".into()
+            )
+        );
+        let u2 = reqwest::Url::parse("http://127.0.0.1:4123/mcp").unwrap();
+        assert_eq!(
+            normalize_t3_url_parsed(u2).unwrap(),
+            (
+                "http://127.0.0.1:4123".into(),
+                "http://127.0.0.1:4123/mcp".into()
+            )
+        );
+    }
+
+    #[test]
+    fn resolves_project_ids_and_providers() {
+        let projects = vec![
+            json!({"id": "proj-1", "title": "Maracujá", "workspaceRoot": "/srv/maracuja"}),
+            json!({"id": "proj-2", "title": "Site", "workspaceRoot": "/srv/site"}),
+        ];
+        assert_eq!(resolve_project_id(&projects, ""), Some("proj-1".into()));
+        assert_eq!(resolve_project_id(&projects, "site"), Some("proj-2".into()));
+        assert_eq!(
+            resolve_project_id(&projects, "proj-2"),
+            Some("proj-2".into())
+        );
+
+        let mut target = json!({"projectId": "proj-1"});
+        apply_provider_target(&mut target, "claude");
+        assert_eq!(target["driverKind"], "claudeAgent");
+
+        let mut target2 = json!({"projectId": "proj-1"});
+        apply_provider_target(&mut target2, "gpt-5.4");
+        assert_eq!(target2["model"], "gpt-5.4");
+    }
 }

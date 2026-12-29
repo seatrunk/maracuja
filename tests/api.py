@@ -1,5 +1,6 @@
 """Integration tests of the release binary with isolated SQLite and local protocol fixtures."""
 from contextlib import closing
+import base64
 import http.client
 import hashlib
 import hmac
@@ -15,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 
 
 class Provider(http.server.BaseHTTPRequestHandler):
@@ -32,7 +34,99 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body=self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/oauth/mcp/token":
+            form = {k: v[0] for k, v in urllib.parse.parse_qs(body.decode()).items()}
+            saved = getattr(self.server, "t3_auth", None) or {}
+            verifier = form.get("code_verifier", "")
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+            if (
+                form.get("grant_type") != "authorization_code"
+                or form.get("code") != "t3-auth-code-1"
+                or form.get("client_id") != saved.get("client_id")
+                or form.get("redirect_uri") != saved.get("redirect_uri")
+                or form.get("resource") != saved.get("resource")
+                or challenge != saved.get("code_challenge")
+            ):
+                return self.reply({"error": "invalid_grant", "error_description": "Invalid PKCE or code"}, 400)
+            self.server.calls.append(("t3:oauth_token", form))
+            return self.reply({
+                "access_token": "t3mcp-payload.signature",
+                "token_type": "Bearer",
+                "expires_in": 2592000,
+                "scope": "orchestration:read orchestration:operate",
+            })
+        if self.path == "/oauth/mcp/revoke":
+            form = {k: v[0] for k, v in urllib.parse.parse_qs(body.decode()).items()}
+            self.server.calls.append(("t3:revoke", form))
+            self.send_response(200)
+            self.end_headers()
+            return
         data=json.loads(body)
+        if self.path == "/oauth/mcp/register":
+            self.server.calls.append(("t3:oauth_register", data))
+            return self.reply({
+                "client_id": "t3-client-1",
+                "client_name": data.get("client_name", "MCP"),
+                "redirect_uris": data.get("redirect_uris", []),
+                "grant_types": ["authorization_code"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none",
+            }, 201)
+        if self.path == "/oauth/mcp/decision":
+            dec = data.get("decision", {})
+            auth = data.get("authorization", {})
+            if dec.get("_tag") != "pairing-code" or dec.get("code") != "AUTO-Q8RZ3NWD5KTC" or dec.get("access") != "auto":
+                return self.reply({"message": "The code is invalid or expired."}, 400)
+            self.server.t3_auth = auth
+            self.server.calls.append(("t3:oauth_decision", dec))
+            qs = urllib.parse.urlencode({
+                "code": "t3-auth-code-1",
+                "state": auth.get("state", ""),
+                "iss": f"http://127.0.0.1:{self.server.server_port}",
+            })
+            return self.reply({"redirectTo": f"{auth['redirect_uri']}?{qs}"})
+        if self.path == "/t3code/mcp":
+            if self.headers.get("Authorization") != "Bearer t3mcp-payload.signature":
+                return self.reply({}, 401)
+            method = data["method"]
+            if method == "initialize":
+                if data["params"].get("protocolVersion") != "2025-06-18":
+                    return self.reply({}, 400)
+                return self.reply(dict(id=1, jsonrpc="2.0", result=dict(protocolVersion="2025-06-18")))
+            if self.headers.get("Mcp-Session-Id") != "session-123" or self.headers.get("Mcp-Protocol-Version") != "2025-06-18":
+                return self.reply({}, 400)
+            if method == "notifications/initialized":
+                return self.reply({}, 202)
+            if method == "tools/list":
+                return self.reply(dict(id=data["id"], jsonrpc="2.0", result=dict(tools=[
+                    dict(name="t3_project_list"),
+                    dict(name="t3_create_threads"),
+                    dict(name="t3_thread_send"),
+                    dict(name="t3_thread_interrupt"),
+                ])))
+            if method == "tools/call":
+                name = data["params"]["name"]
+                args = data["params"]["arguments"]
+                self.server.calls.append(("t3code:" + name, args))
+                if name == "t3_project_list":
+                    obj = dict(projects=[dict(id="proj-real-1", title="Maracujá", workspaceRoot="/srv/maracuja")], nextCursor=None)
+                elif name == "t3_create_threads":
+                    th = args["threads"][0]
+                    if th["target"].get("projectId") != "proj-real-1":
+                        return self.reply({}, 400)
+                    obj = dict(threads=[dict(threadId="thr-real-99", runId="run-1", status="running", title="Implementar cache")])
+                elif name == "t3_thread_send":
+                    if args.get("threadId") != "thr-real-99" or not args.get("message"):
+                        return self.reply({}, 400)
+                    obj = dict(threadId="thr-real-99", runId="run-2", status="running", delivery="started")
+                elif name == "t3_thread_interrupt":
+                    if args.get("threadId") != "thr-real-99" or args.get("stop") is not True:
+                        return self.reply({}, 400)
+                    obj = dict(threadId="thr-real-99", runId="run-2", status="interrupt_requested")
+                else:
+                    return self.reply({}, 400)
+                return self.reply(dict(id=data["id"], jsonrpc="2.0", result=dict(structuredContent=obj)))
+            return self.reply({}, 400)
         if self.path=="/v1/webhooks/agent":
             timestamp=self.headers["X-OpenBot-Timestamp"]
             event=self.headers["X-OpenBot-Delivery-Id"]
@@ -1791,26 +1885,36 @@ class Workspace(unittest.TestCase):
         self.assertIsNone(bot["grokWebhook"])
 
     def test_t3_code_integration_and_approvals(self):
-        # Connect T3 Code MCP server
+        # Bad approval code is rejected clearly
+        self.req("t3", dict(
+            action="connect", name="T3 Code",
+            url=self.base + "/t3code/mcp", token="AUTO-INVALID12345",
+        ), 502)
+
+        # Connect real T3 Code MCP server using one-time approval code (automatic OAuth + PKCE exchange)
         conn_res = self.req("t3", dict(
-            action="connect", name="T3 Local",
-            url=self.base + "/t3/mcp", token="test-provider",
+            action="connect", name="T3 Code",
+            url=self.base + "/t3code/mcp", token="AUTO-Q8RZ3NWD5KTC",
         ))
         self.assertTrue(conn_res["connected"])
-        self.assertIn("start_thread", conn_res["tools"])
+        self.assertIn("t3_create_threads", conn_res["tools"])
+        self.assertEqual(conn_res["projects"][0]["id"], "proj-real-1")
         self.assertTrue(self.req()["t3"]["connected"])
 
-        # Human creates a task and dispatches it directly to T3 Code
+        # Human creates a task and dispatches it directly to T3 Code (resolves project by title + maps claude -> claudeAgent)
         task_id = self.req("commands", dict(action="create", text="Implementar cache"))["id"]
         run = self.req("t3", dict(
-            action="dispatch", taskId=task_id, project="maracuja",
+            action="dispatch", taskId=task_id, project="maracujá",
             provider="claude", prompt="Implementar cache em src/board.rs", requestId="hum-1",
         ))
         self.assertEqual(run["status"], "running")
-        self.assertEqual(run["threadId"], "thr-42")
-        # Send follow-up message and stop thread
+        self.assertEqual(run["threadId"], "thr-real-99")
+        create_call = next(c[1] for c in self.mock.calls if c[0] == "t3code:t3_create_threads")
+        self.assertEqual(create_call["threads"][0]["target"]["driverKind"], "claudeAgent")
+
+        # Send follow-up message (t3_thread_send) and stop thread (t3_thread_interrupt)
         msg_res = self.req("t3", dict(action="message", id=run["id"], text="Adicione teste unitário"))
-        self.assertIn("thr-42", msg_res["summary"])
+        self.assertEqual(msg_res["summary"], "started")
         stop_res = self.req("t3", dict(action="stop", id=run["id"]))
         self.assertEqual(stop_res["status"], "stopped")
 
@@ -1829,10 +1933,10 @@ class Workspace(unittest.TestCase):
         ))["structuredContent"]
         self.assertEqual(proposed["status"], "pending")
 
-        # Human approves pending bot T3 run -> triggers start_thread
+        # Human approves pending bot T3 run -> triggers t3_create_threads
         approved = self.req("t3", dict(action="approve", id=proposed["id"]))
         self.assertEqual(approved["status"], "running")
-        self.assertEqual(approved["threadId"], "thr-42")
+        self.assertEqual(approved["threadId"], "thr-real-99")
 
         # Upgrade bot to direct=True -> immediate execution
         self.req("t3", dict(action="grant", handle="arch", enabled=True, direct=True))
@@ -1846,9 +1950,10 @@ class Workspace(unittest.TestCase):
         status_list = self.mcp(bot_token, "tools/call", params=dict(name="maracuja_t3_status", arguments={}))["structuredContent"]
         self.assertGreaterEqual(len(status_list["runs"]), 3)
 
-        # Disconnect T3 Code cleanly
+        # Disconnect T3 Code cleanly (also invokes best-effort /oauth/mcp/revoke)
         self.req("t3", dict(action="disconnect"))
         self.assertFalse(self.req()["t3"]["connected"])
+        self.assertTrue(any(c[0] == "t3:revoke" and c[1].get("token") == "t3mcp-payload.signature" for c in self.mock.calls))
 
     def test_account_profile_avatar_password_and_2fa(self):
         import base64, struct
