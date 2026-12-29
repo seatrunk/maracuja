@@ -2054,6 +2054,8 @@ MARKS="""()=>[...document.querySelectorAll('#messages article')].map(row=>{
   }
 })"""
 
+EDGES="""rows=>rows.map(row=>[row,...row.querySelectorAll('*')].filter(node=>getComputedStyle(node).borderLeftStyle!=='none').map(node=>node.className+' '+getComputedStyle(node).borderLeftWidth))"""
+
 
 def replies(browser,url,width):
     errors=[]
@@ -2076,6 +2078,7 @@ def replies(browser,url,width):
         else:
             expect(found.locator('.quote')).to_have_count(0)
         expect(found.locator('.mine')).to_have_count(1 if marked else 0)
+        assert found.evaluate_all(EDGES)==[['mine 2px'] if marked else []],text
 
     def seen(text,for_ana,for_bia,marked=None):
         shown(ana,text,for_ana,marked is ana)
@@ -2131,6 +2134,7 @@ def replies(browser,url,width):
     for p in (ana,bia,third):
         expect(row(p,'Plano lido.').locator('.quote')).to_contain_text('em resposta a Grok: ')
         expect(row(p,'Plano lido.').locator('.mine')).to_have_count(0)
+        assert row(p,'Plano lido.').evaluate_all(EDGES)==[[]]
     third.context.close()
 
     say(admin,'@editor revisa o título?')
@@ -2192,6 +2196,7 @@ def replies(browser,url,width):
     expect(context).to_have_count(2)
     expect(context.locator('.quote')).to_have_count(0)
     expect(context.locator('.mine')).to_have_count(0)
+    assert context.evaluate_all(EDGES)==[[],[]]
     ana.click('#close')
 
     n=0
