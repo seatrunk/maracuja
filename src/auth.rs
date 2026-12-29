@@ -118,7 +118,7 @@ pub struct User {
     pub avatar: Option<String>,
     pub totp: bool,
 }
-fn account(db: &Connection, h: &HeaderMap) -> Result<User> {
+pub fn account(db: &Connection, h: &HeaderMap) -> Result<User> {
     db.query_row(
         "SELECT name,admin,users.id,email,avatar,totp_secret IS NOT NULL
          FROM sessions JOIN users ON users.id=sessions.uid

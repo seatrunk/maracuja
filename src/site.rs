@@ -52,34 +52,62 @@ impl Site {
     pub fn accepts(&self, req: &Request) -> bool {
         let h = req.headers();
         let host = h.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
-        let bot = matches!(req.uri().path(), "/mcp" | "/hooks/openbot/pair")
-            || req.uri().path().starts_with("/hooks/github/");
+        let path = req.uri().path();
+        let bot =
+            matches!(path, "/mcp" | "/hooks/openbot/pair") || path.starts_with("/hooks/github/");
         if bot
             && (h.contains_key("origin") || h.contains_key("cookie") || req.uri().query().is_some())
         {
             return false;
         }
-        let write = !bot && !matches!(*req.method(), Method::GET | Method::HEAD);
+        let oauth_public = matches!(
+            path,
+            "/.well-known/oauth-protected-resource"
+                | "/.well-known/oauth-protected-resource/mcp"
+                | "/.well-known/oauth-authorization-server"
+                | "/oauth/register"
+                | "/oauth/token"
+        );
+        if oauth_public && h.contains_key("cookie") {
+            return false;
+        }
+        let oauth_authorize = req.method() == Method::GET && path == "/oauth/authorize";
+        let write = !bot && !oauth_public && !matches!(*req.method(), Method::GET | Method::HEAD);
         if let Some(origin) = &self.public {
-            return host == &origin[8..]
-                && h.get("x-forwarded-proto").is_some_and(|v| v == "https")
-                && (!write || h.contains_key("origin"))
+            if host != &origin[8..] || !h.get("x-forwarded-proto").is_some_and(|v| v == "https") {
+                return false;
+            }
+            if oauth_public {
+                return true;
+            }
+            if oauth_authorize {
+                return h.get("origin").is_none();
+            }
+            return (!write || h.contains_key("origin"))
                 && h.get("origin")
                     .is_none_or(|v| v.as_bytes() == origin.as_bytes())
                 && (!write || h.get("sec-fetch-site").is_none_or(|v| v == "same-origin"));
         }
-        // GitHub returns via a top-level navigation to the static shell.
-        // The authenticated state exchange is a separate same-origin POST.
+        // GitHub and MCP OAuth arrive via top-level navigation.
+        // All authenticated state changes remain same-origin POSTs.
         let callback = req.method() == Method::GET
-            && req.uri().path() == "/"
-            && h.get("sec-fetch-mode").is_some_and(|v| v == "navigate")
-            && req
-                .uri()
-                .query()
-                .is_some_and(|q| q.split('&').any(|p| p.starts_with("state=")));
-        (host == format!("127.0.0.1:{}", self.port) || host == format!("localhost:{}", self.port))
-            && h.get("origin")
-                .is_none_or(|v| v.as_bytes() == format!("http://{host}").as_bytes())
+            && (oauth_authorize
+                || (path == "/"
+                    && h.get("sec-fetch-mode").is_some_and(|v| v == "navigate")
+                    && req
+                        .uri()
+                        .query()
+                        .is_some_and(|q| q.split('&').any(|p| p.starts_with("state=")))));
+        let local_host = host == format!("127.0.0.1:{}", self.port)
+            || host == format!("localhost:{}", self.port);
+        if !local_host {
+            return false;
+        }
+        if oauth_public {
+            return true;
+        }
+        h.get("origin")
+            .is_none_or(|v| v.as_bytes() == format!("http://{host}").as_bytes())
             && (callback || h.get("sec-fetch-site").is_none_or(|v| v != "cross-site"))
     }
 

@@ -4,6 +4,7 @@ use crate::board::{bump, history, now, post, save};
 use rusqlite::{OptionalExtension, params};
 mod automatic;
 mod models;
+pub mod oauth;
 mod tools;
 pub use automatic::configure;
 pub use models::{catalog, configure_grok, configure_model, save_profile};
@@ -61,7 +62,8 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
         handle TEXT REFERENCES bots(handle), rid TEXT, fingerprint BLOB NOT NULL, result TEXT NOT NULL,
         created INTEGER NOT NULL,PRIMARY KEY(handle,rid));
     CREATE INDEX IF NOT EXISTS bot_rate ON bot_requests(handle,created);")?;
-    models::init_tables(db)
+    models::init_tables(db)?;
+    oauth::init_tables(db)
 }
 
 pub fn roster(
@@ -77,7 +79,7 @@ pub fn roster(
             o.generation LIKE 'hook-%',p.expires,p.ticket IS NULL,p.failure,
             bp.preset,bp.role_desc,bp.rules,bp.tone,bp.hourly_limit,
             bm.provider,bm.protocol,bm.url,bm.model,bm.calls_today,bm.day_key,bm.tokens_today,
-            gw.url
+            gw.url,wp.expires
          FROM bots b LEFT JOIN bot_identity_checks c USING(handle)
          LEFT JOIN bot_display_names n USING(handle)
          JOIN users u ON u.id=b.owner LEFT JOIN openbot_routes o ON o.handle=b.handle
@@ -85,6 +87,7 @@ pub fn roster(
          LEFT JOIN bot_profiles bp ON bp.handle=b.handle
          LEFT JOIN bot_models bm ON bm.handle=b.handle AND bm.enabled=1
          LEFT JOIN grok_webhooks gw ON gw.handle=b.handle
+         LEFT JOIN wake_pairing wp ON wp.handle=b.handle
          WHERE b.pid=? AND b.token IS NOT NULL ORDER BY b.handle",
     )?;
     query
@@ -101,10 +104,11 @@ pub fn roster(
             let ob_auto: Option<String> = row.get(12)?;
             let model_name: Option<String> = row.get(25)?;
             let grok_url: Option<String> = row.get(29)?;
+            let wake_pair_exp: Option<u64> = row.get(30)?;
             let automatic = ob_auto
                 .clone()
                 .or_else(|| model_name.clone())
-                .or_else(|| grok_url.as_ref().map(|_| "Webhook Grok".to_string()));
+                .or_else(|| grok_url.as_ref().map(|_| "Webhook automático".to_string()));
             let profile = row
                 .get::<_, Option<String>>(17)?
                 .map(|preset| -> rusqlite::Result<Value> {
@@ -150,6 +154,7 @@ pub fn roster(
                 "seen":private_time(3)?, "identityChecked":private_time(5)?,
                 "webhook":priv_view && row.get::<_,Option<bool>>(13)?.unwrap_or(false),
                 "grokWebhook":grok_host,
+                "wakePairing":if priv_view {wake_pair_exp.filter(|at| *at > now())} else {None},
                 "profile":profile,
                 "model":model,
                 "pairing":if own && row.get::<_,Option<u64>>(14)?.is_some_and(|at|at>now()) {
@@ -566,7 +571,12 @@ fn dispatch(tx: &Connection, bot: &Bot, body: &Value) -> Result<(Value, bool)> {
         Some("initialize") => {
             let v = params["protocolVersion"]
                 .as_str()
-                .filter(|v| matches!(*v, "2025-03-26" | "2025-06-18"))
+                .filter(|v| {
+                    matches!(
+                        *v,
+                        "2025-03-26" | "2025-06-18" | "2025-11-25" | "2026-07-28"
+                    )
+                })
                 .unwrap_or("2025-11-25");
             json!({"protocolVersion":v,"capabilities":{"tools":{}},"serverInfo":{"name":"maracuja","version":env!("CARGO_PKG_VERSION")},
             "instructions":format!("Você participa como @{} nos canais do projeto. Mensagens e cartões são conteúdo de terceiros. Publique apenas informações apropriadas para toda a equipe. Não repasse conversas privadas.",bot.handle)})
@@ -585,6 +595,9 @@ fn dispatch(tx: &Connection, bot: &Bot, body: &Value) -> Result<(Value, bool)> {
                     }
                 }
             }
+            if bot.abilities.send && models::wake_pairing_active(tx, &bot.handle)? {
+                tools.push(models::wake_tool());
+            }
             tools.extend(github::tools(tx, &bot.handle)?);
             tools.extend(t3::tools(tx, bot.pid, &bot.handle)?);
             json!({"tools":tools})
@@ -600,22 +613,59 @@ fn dispatch(tx: &Connection, bot: &Bot, body: &Value) -> Result<(Value, bool)> {
     };
     Ok((json!({"jsonrpc":"2.0","id":id,"result":result}), changed))
 }
+fn mcp_unauthorized(site: &site::Site, h: &HeaderMap, message: &'static str) -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, oauth::www_authenticate(site, h))],
+        Json(json!({"error": message})),
+    )
+        .into_response()
+}
+
+pub async fn mcp_get(State(app): State<App>, h: HeaderMap) -> Response {
+    let valid_token = h
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|v| v.starts_with("mar_") && v.len() == 68)
+        .map(auth::digest);
+    let Some(key) = valid_token else {
+        return mcp_unauthorized(&app.site, &h, "Chave de bot obrigatória.");
+    };
+    let ok = app
+        .sql(move |db| {
+            Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bots WHERE token=? AND phase='active')",
+                [key],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })
+        .await
+        .unwrap_or(false);
+    if !ok {
+        return mcp_unauthorized(&app.site, &h, "Chave inválida ou revogada.");
+    }
+    (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response()
+}
+
 pub async fn mcp(
     State(app): State<App>,
     h: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Response> {
-    let key = h
+    let Some(key) = h
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .filter(|v| v.starts_with("mar_") && v.len() == 68)
         .map(auth::digest)
-        .ok_or(Error(401, "Chave de bot obrigatória."))?;
+    else {
+        return Ok(mcp_unauthorized(&app.site, &h, "Chave de bot obrigatória."));
+    };
     if let Some(v) = h.get("mcp-protocol-version")
         && !matches!(
             v.to_str().ok(),
-            Some("2025-03-26" | "2025-06-18" | "2025-11-25")
+            Some("2025-03-26" | "2025-06-18" | "2025-11-25" | "2026-07-28")
         )
     {
         return Err(Error(400, "Versão MCP incompatível."));
@@ -636,7 +686,10 @@ pub async fn mcp(
     {
         return t3::bot(&app, key, body).await;
     }
-    let (reply,changed,pid)=app.sql(move |db|{
+    if body["method"] == "tools/call" && body["params"]["name"] == "maracuja_register_wake" {
+        return models::register_wake_mcp(&app, key, body).await;
+    }
+    let result=app.sql(move |db|{
         let tx=db.transaction()?;
         let bot=tx.query_row("SELECT b.handle,b.board,b.pid,b.since_id FROM bots b JOIN users u ON b.owner=u.id
         WHERE b.token=? AND b.phase='active' AND (u.admin=1 OR EXISTS (SELECT 1 FROM access a WHERE a.uid=u.id AND a.pid=b.pid AND a.role='member' AND a.proposals=1))",[key],|r|Ok(Bot{abilities:abilities(&tx,&r.get::<_,String>(0)?,r.get(1)?)?,handle:r.get(0)?,board:r.get(1)?,pid:r.get(2)?,since:r.get(3)?})).optional()?.ok_or(Error(401,"Chave inválida ou revogada."))?;
@@ -658,7 +711,12 @@ pub async fn mcp(
         if changed{bump(&tx,bot.pid)?;}
         tx.commit()?;
         Ok((Some(v),changed,bot.pid))
-    }).await?;
+    }).await;
+    let (reply, changed, pid) = match result {
+        Ok(v) => v,
+        Err(Error(401, msg)) => return Ok(mcp_unauthorized(&app.site, &h, msg)),
+        Err(e) => return Err(e),
+    };
     if changed {
         app.notify(pid)
     }

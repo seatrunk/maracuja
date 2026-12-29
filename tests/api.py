@@ -2028,6 +2028,166 @@ class Workspace(unittest.TestCase):
         )
         self.assertFalse(self.req("session")["totp"])
 
+    def test_mcp_oauth_pkce_and_register_wake(self):
+        # 1. Unauthorized POST and GET /mcp advertise RFC 9728 WWW-Authenticate resource_metadata
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("POST", "/mcp", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}), {"Content-Type": "application/json"})
+        r_post = conn.getresponse()
+        r_post.read()
+        self.assertEqual(r_post.status, 401)
+        www_auth = r_post.getheader("WWW-Authenticate") or ""
+        self.assertIn("/.well-known/oauth-protected-resource/mcp", www_auth)
+
+        conn.request("GET", "/mcp")
+        r_get = conn.getresponse()
+        r_get.read()
+        self.assertEqual(r_get.status, 401)
+        self.assertIn("/.well-known/oauth-protected-resource/mcp", r_get.getheader("WWW-Authenticate") or "")
+
+        # 2. Well-known metadata endpoints (RFC 9728 & RFC 8414)
+        conn.request("GET", "/.well-known/oauth-protected-resource/mcp")
+        prm = json.loads(conn.getresponse().read())
+        self.assertTrue(prm["resource"].endswith("/mcp"))
+        self.assertEqual(prm["authorization_servers"], [f"http://127.0.0.1:{self.port}"])
+
+        conn.request("GET", "/.well-known/oauth-authorization-server")
+        asm = json.loads(conn.getresponse().read())
+        self.assertTrue(asm["registration_endpoint"].endswith("/oauth/register"))
+        self.assertTrue(asm["authorization_endpoint"].endswith("/oauth/authorize"))
+        self.assertTrue(asm["token_endpoint"].endswith("/oauth/token"))
+        self.assertIn("S256", asm["code_challenge_methods_supported"])
+
+        # 3. Dynamic client registration (RFC 7591)
+        reg_body = json.dumps({"client_name": "Grok Bot", "redirect_uris": ["https://grok.com/oauth/cb"]})
+        conn.request("POST", "/oauth/register", reg_body, {"Content-Type": "application/json"})
+        r_reg = conn.getresponse()
+        reg = json.loads(r_reg.read())
+        self.assertEqual(r_reg.status, 201)
+        client_id = reg["client_id"]
+        self.assertIn(".", client_id)
+
+        # 4. GET /oauth/authorize rejects bad redirect_uri and serves consent shell for valid PKCE request
+        verifier = "maracuja-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        auth_params = {
+            "client_id": client_id,
+            "redirect_uri": "https://grok.com/oauth/cb",
+            "response_type": "code",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "st-123",
+            "resource": f"http://127.0.0.1:{self.port}/mcp",
+        }
+        bad_qs = urllib.parse.urlencode({**auth_params, "redirect_uri": "https://evil.example/cb"})
+        conn.request("GET", f"/oauth/authorize?{bad_qs}")
+        r_bad = conn.getresponse()
+        r_bad.read()
+        self.assertEqual(r_bad.status, 400)
+
+        good_qs = urllib.parse.urlencode(auth_params)
+        conn.request("GET", f"/oauth/authorize?{good_qs}")
+        r_ok = conn.getresponse()
+        html = r_ok.read().decode()
+        self.assertEqual(r_ok.status, 200)
+        self.assertIn("/oauth.mjs", html)
+
+        # 5. Same-origin authenticated inspect & decision (creating a new bot with allowWake=True)
+        insp = self.req("oauth/inspect", auth_params)
+        self.assertEqual(insp["clientName"], "Grok Bot")
+        self.assertEqual(insp["suggestedPlatform"], "Grok Bot")
+        self.assertTrue(insp["projects"][0]["canCreate"])
+
+        dec = self.req("oauth/decision", {
+            "authorization": auth_params,
+            "action": "approve",
+            "project": insp["projects"][0]["id"],
+            "mode": "new",
+            "handle": "grok-oauth",
+            "displayName": "Grok OAuth",
+            "board": True,
+            "allowWake": True,
+        })
+        parsed_redir = urllib.parse.urlparse(dec["redirectTo"])
+        redir_qs = {k: v[0] for k, v in urllib.parse.parse_qs(parsed_redir.query).items()}
+        self.assertEqual(redir_qs["state"], "st-123")
+        auth_code = redir_qs["code"]
+
+        # 6. Wrong PKCE verifier fails AND burns the code
+        bad_tok = urllib.parse.urlencode({
+            "grant_type": "authorization_code",
+            "code": auth_code,
+            "redirect_uri": "https://grok.com/oauth/cb",
+            "client_id": client_id,
+            "code_verifier": "wrong-verifier-0123456789abcdefghijklmnopqrstuvwxyz",
+            "resource": f"http://127.0.0.1:{self.port}/mcp",
+        })
+        conn.request("POST", "/oauth/token", bad_tok, {"Content-Type": "application/x-www-form-urlencoded"})
+        r_fail = conn.getresponse()
+        r_fail.read()
+        self.assertEqual(r_fail.status, 400)
+
+        # 7. Fresh approval + valid PKCE verifier yields a working mar_... bot token
+        dec2 = self.req("oauth/decision", {
+            "authorization": auth_params,
+            "action": "approve",
+            "project": insp["projects"][0]["id"],
+            "mode": "existing",
+            "handle": "grok-oauth",
+            "allowWake": True,
+        })
+        code2 = urllib.parse.parse_qs(urllib.parse.urlparse(dec2["redirectTo"]).query)["code"][0]
+        good_tok = urllib.parse.urlencode({
+            "grant_type": "authorization_code",
+            "code": code2,
+            "redirect_uri": "https://grok.com/oauth/cb",
+            "client_id": client_id,
+            "code_verifier": verifier,
+            "resource": f"http://127.0.0.1:{self.port}/mcp",
+        })
+        conn.request("POST", "/oauth/token", good_tok, {"Content-Type": "application/x-www-form-urlencoded"})
+        r_tok = conn.getresponse()
+        tok_data = json.loads(r_tok.read())
+        self.assertEqual(r_tok.status, 200)
+        bot_token = tok_data["access_token"]
+        self.assertTrue(bot_token.startswith("mar_"))
+
+        # Authenticated GET /mcp returns 405 Allow: POST
+        conn.request("GET", "/mcp", headers={"Authorization": f"Bearer {bot_token}"})
+        r_get_auth = conn.getresponse()
+        r_get_auth.read()
+        self.assertEqual(r_get_auth.status, 405)
+        self.assertEqual(r_get_auth.getheader("Allow"), "POST")
+        conn.close()
+
+        # 8. Bot connects to /mcp, sees maracuja_register_wake during pairing window, registers webhook, and window closes
+        self.assertEqual(self.tool(bot_token, "members")["you"], "grok-oauth")
+        listed_before = {t["name"] for t in self.mcp(bot_token, "tools/list")["tools"]}
+        self.assertIn("maracuja_register_wake", listed_before)
+
+        reg_res = self.mcp(bot_token, "tools/call", params={
+            "name": "maracuja_register_wake",
+            "arguments": {"url": self.base + "/grok-hook", "token": "test-provider", "requestId": "wake-reg-1"},
+        })["structuredContent"]
+        self.assertTrue(reg_res["registered"])
+
+        # Pairing window is single-use: maracuja_register_wake is no longer exposed
+        listed_after = {t["name"] for t in self.mcp(bot_token, "tools/list")["tools"]}
+        self.assertNotIn("maracuja_register_wake", listed_after)
+
+        # Mentioning @grok-oauth dispatches the registered webhook automatically
+        self.req("commands", dict(action="message", text="@grok-oauth confere o OAuth"))
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            if any(c[0] == "grok-hook" and c[1].get("handle") == "grok-oauth" and c[1].get("event") == "mention" for c in self.mock.calls):
+                break
+            time.sleep(0.15)
+        self.assertTrue(any(c[0] == "grok-hook" and c[1].get("handle") == "grok-oauth" and c[1].get("event") == "mention" for c in self.mock.calls))
+
+        # Also check BYOK OpenAI gpt-5.4 uses max_completion_tokens
+        openai_calls = [c[1] for c in self.mock.calls if c[0] == "openai"]
+        if openai_calls:
+            self.assertIn("max_completion_tokens", openai_calls[0])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

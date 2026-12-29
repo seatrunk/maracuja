@@ -33,8 +33,200 @@ pub(super) fn init_tables(db: &Connection) -> rusqlite::Result<()> {
             credential BLOB NOT NULL,
             generation TEXT NOT NULL);
         CREATE TRIGGER IF NOT EXISTS remove_grok_webhook AFTER UPDATE OF token ON bots WHEN NEW.token IS NULL
-            BEGIN DELETE FROM grok_webhooks WHERE handle=NEW.handle; END;",
+            BEGIN DELETE FROM grok_webhooks WHERE handle=NEW.handle; END;
+        CREATE TABLE IF NOT EXISTS wake_pairing(
+            handle TEXT PRIMARY KEY REFERENCES bots(handle),
+            expires INTEGER NOT NULL,
+            pending INTEGER NOT NULL DEFAULT 0);
+        CREATE TRIGGER IF NOT EXISTS drop_wake_pairing AFTER UPDATE OF token ON bots WHEN NEW.token IS NULL
+            BEGIN DELETE FROM wake_pairing WHERE handle=NEW.handle; END;",
     )
+}
+
+pub(super) fn wake_pairing_active(db: &Connection, handle: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM wake_pairing WHERE handle=? AND expires>?)",
+        params![handle, now()],
+        |r| r.get(0),
+    )
+}
+
+pub(super) fn wake_tool() -> Value {
+    json!({
+        "name": "maracuja_register_wake",
+        "description": "Registra o webhook de respostas automáticas deste bot no Maracujá (disponível somente na janela de 15 min autorizada pelo responsável). Envia um teste antes de ativar.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "minLength": 8, "maxLength": 512, "description": "URL HTTPS pública do webhook do bot."},
+                "token": {"type": "string", "minLength": 8, "maxLength": 256, "description": "Token Bearer secreto que o Maracujá enviará no cabeçalho Authorization ao chamar o webhook."},
+                "requestId": {"type": "string", "minLength": 1, "maxLength": 96, "description": "Identificador único da ação."}
+            },
+            "required": ["url", "token", "requestId"],
+            "additionalProperties": false
+        },
+        "annotations": {"readOnlyHint": false, "idempotentHint": true, "destructiveHint": false, "openWorldHint": true}
+    })
+}
+
+pub(super) async fn register_wake_mcp(app: &App, key: Vec<u8>, body: Value) -> Result<Response> {
+    let id = body.get("id").cloned().unwrap_or(Value::Null);
+    let args = body["params"]
+        .get("arguments")
+        .cloned()
+        .unwrap_or(json!({}));
+    let err_reply = |msg: &str| {
+        Ok(Json(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {"isError": true, "content": [{"type": "text", "text": msg}]}
+        }))
+        .into_response())
+    };
+    let raw_url = args["url"].as_str().unwrap_or("").trim().to_string();
+    let raw_tok = args["token"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches("Bearer ")
+        .trim()
+        .to_string();
+    let rid = args["requestId"].as_str().unwrap_or("").trim().to_string();
+    if raw_url.is_empty()
+        || raw_tok.len() < 8
+        || raw_tok.len() > 256
+        || rid.is_empty()
+        || rid.len() > 96
+    {
+        return err_reply("Informe url, token (8 a 256 caracteres) e requestId.");
+    }
+
+    let ctx = app
+        .sql(move |db| {
+            let row: (String, i64, bool) = db
+                .query_row(
+                    "SELECT b.handle,b.pid,b.board FROM bots b JOIN users u ON b.owner=u.id
+                     WHERE b.token=? AND b.phase='active'
+                     AND (u.admin=1 OR EXISTS(SELECT 1 FROM access a WHERE a.uid=u.id AND a.pid=b.pid AND a.role='member' AND a.proposals=1))",
+                    [key],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?
+                .ok_or(Error(401, "Chave inválida ou revogada."))?;
+            let ab = abilities(db, &row.0, row.2)?;
+            if !ab.send {
+                return Err(Error(403, "Este bot não tem permissão para publicar mensagens."));
+            }
+            let pending: Option<bool> = db
+                .query_row(
+                    "SELECT pending FROM wake_pairing WHERE handle=? AND expires>?",
+                    params![row.0, now()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(pending) = pending else {
+                return Err(Error(
+                    403,
+                    "Janela de pareamento do webhook fechada ou expirada. Abra o pareamento em Agentes -> Gerenciar -> Respostas automáticas.",
+                ));
+            };
+            Ok((row.0, row.1, pending))
+        })
+        .await;
+
+    let (handle, pid, pending) = match ctx {
+        Ok(v) => v,
+        Err(Error(401, msg)) => return Err(Error(401, msg)),
+        Err(Error(_, msg)) => return err_reply(msg),
+    };
+
+    let url = match net::validate_url(&raw_url, app.site.public.is_some()).await {
+        Ok(u) => u,
+        Err(Error(_, msg)) => return err_reply(msg),
+    };
+    let host = url.host_str().unwrap_or("").to_string();
+    let url_str = url.to_string();
+
+    let Ok(_slot) = app.slots.try_acquire() else {
+        return err_reply("Aguarde as execuções atuais e tente novamente.");
+    };
+    let resp = app
+        .agents
+        .client
+        .post(&url_str)
+        .timeout(Duration::from_secs(15))
+        .bearer_auth(&raw_tok)
+        .json(&json!({
+            "event": "test",
+            "handle": handle,
+            "requestId": format!("maracuja-pair-{}", auth::random())
+        }))
+        .send()
+        .await;
+    match resp {
+        Ok(r) if r.status().is_success() => {}
+        Ok(_) => {
+            return err_reply(
+                "O webhook recusou o teste inicial. Confira URL, token Bearer e se a rotina está ativa.",
+            );
+        }
+        Err(_) => {
+            return err_reply("Não foi possível alcançar a URL do webhook para o teste inicial.");
+        }
+    }
+
+    let secret = app.vault.seal(&format!("grok/{pid}/{handle}"), &raw_tok)?;
+    let handle_copy = handle.clone();
+    app.sql(move |db| {
+        let tx = db.transaction()?;
+        let still_open: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM wake_pairing WHERE handle=? AND expires>?)",
+            params![handle_copy, now()],
+            |r| r.get(0),
+        )?;
+        if !still_open {
+            return Err(Error(409, "A janela de pareamento expirou antes da confirmação."));
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO grok_webhooks(handle,url,credential,generation) VALUES(?,?,?,?)",
+            params![handle_copy, url_str, secret, format!("grok-{}", auth::random())],
+        )?;
+        tx.execute("DELETE FROM wake_pairing WHERE handle=?", [&handle_copy])?;
+        tx.execute(
+            "UPDATE bot_inbox SET wake=(? AND message IN
+                (SELECT id FROM messages WHERE pid=? AND bot=0))
+             WHERE handle=? AND pending=1",
+            params![pending, pid, handle_copy],
+        )?;
+        tx.execute(
+            "UPDATE bots SET wake_status=NULL,last_wake=NULL WHERE handle=?",
+            [&handle_copy],
+        )?;
+        projects::log(
+            &tx,
+            pid,
+            &format!("@{handle_copy}"),
+            "Registrou webhook automático",
+            &format!("@{handle_copy}"),
+        )?;
+        bump(&tx, pid)?;
+        tx.commit()?;
+        Ok(())
+    })
+    .await?;
+    app.notify(pid);
+
+    let out = json!({
+        "registered": true,
+        "host": host,
+        "message": "Webhook testado e ativado. Menções humanas agora acionam este bot automaticamente."
+    });
+    Ok(Json(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {"content": [{"type": "text", "text": out.to_string()}], "structuredContent": out}
+    }))
+    .into_response())
 }
 
 pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
@@ -116,58 +308,66 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
             {
                 "id": "Claude Code",
                 "label": "Claude Code",
-                "hint": "Rode o comando abaixo no terminal onde você usa o Claude Code.",
-                "where": "Terminal (ou cole o prompt direto no Claude Code).",
-                "cmd": "claude mcp add --transport http maracuja {url} --header \"Authorization: Bearer {token}\""
+                "hint": "Rode o comando abaixo (usa OAuth sem chave no terminal) ou abra as opções manuais.",
+                "where": "Terminal (claude mcp add --transport http maracuja URL).",
+                "cmd": "claude mcp add --transport http maracuja {url}",
+                "manualCmd": "claude mcp add --transport http maracuja {url} --header \"Authorization: Bearer {token}\""
             },
             {
                 "id": "Codex",
                 "label": "OpenAI Codex CLI",
-                "hint": "Salve o token em MARACUJA_TOKEN e rode o comando abaixo no terminal.",
-                "where": "Terminal (export MARACUJA_TOKEN={token} && comando abaixo).",
-                "cmd": "codex mcp add maracuja --url {url} --bearer-token-env-var MARACUJA_TOKEN"
+                "hint": "Conecte via OAuth com codex mcp add ou use token estático em MARACUJA_TOKEN.",
+                "where": "Terminal (codex mcp add maracuja --url URL).",
+                "cmd": "codex mcp add maracuja --url {url}",
+                "manualCmd": "codex mcp add maracuja --url {url} --bearer-token-env-var MARACUJA_TOKEN"
             },
             {
                 "id": "Gemini CLI",
                 "label": "Gemini CLI",
                 "hint": "Rode o comando abaixo no terminal onde você usa o Gemini CLI.",
                 "where": "Terminal (ou em ~/.gemini/settings.json).",
-                "cmd": "gemini mcp add --transport http maracuja {url} --header \"Authorization: Bearer {token}\""
+                "cmd": "gemini mcp add --transport http maracuja {url}",
+                "manualCmd": "gemini mcp add --transport http maracuja {url} --header \"Authorization: Bearer {token}\""
             },
             {
                 "id": "Antigravity",
                 "label": "Google Antigravity",
-                "hint": "Abra MCP Servers → Manage MCP Servers → View raw config e cole o JSON abaixo.",
-                "where": "Antigravity → MCP Servers → mcp_config.json.",
-                "cmd": "{\"mcpServers\":{\"maracuja\":{\"serverUrl\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}"
+                "hint": "Abra MCP Servers -> Manage MCP Servers -> View raw config e cole o JSON abaixo.",
+                "where": "Antigravity -> MCP Servers -> mcp_config.json.",
+                "cmd": "{\"mcpServers\":{\"maracuja\":{\"serverUrl\":\"{url}\"}}}",
+                "manualCmd": "{\"mcpServers\":{\"maracuja\":{\"serverUrl\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}"
             },
             {
                 "id": "OpenCode",
                 "label": "OpenCode",
                 "hint": "Abra o arquivo opencode.json do projeto (ou ~/.config/opencode/opencode.json) e cole abaixo.",
                 "where": "Arquivo opencode.json na raiz do projeto ou pasta de config.",
-                "cmd": "{\"mcp\":{\"maracuja\":{\"type\":\"remote\",\"url\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}"
+                "cmd": "{\"mcp\":{\"maracuja\":{\"type\":\"remote\",\"url\":\"{url}\"}}}",
+                "manualCmd": "{\"mcp\":{\"maracuja\":{\"type\":\"remote\",\"url\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}"
             },
             {
                 "id": "Cursor",
                 "label": "Cursor",
-                "hint": "Abra Cursor Settings → Tools & MCP → New MCP Server (ou .cursor/mcp.json) e cole abaixo.",
-                "where": "Cursor → Settings → MCP (.cursor/mcp.json).",
-                "cmd": "{\"mcpServers\":{\"maracuja\":{\"url\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}"
+                "hint": "Abra Cursor Settings -> Tools & MCP -> New MCP Server (suporta OAuth automático pela URL).",
+                "where": "Cursor -> Settings -> MCP (.cursor/mcp.json).",
+                "cmd": "{\"mcpServers\":{\"maracuja\":{\"url\":\"{url}\"}}}",
+                "manualCmd": "{\"mcpServers\":{\"maracuja\":{\"url\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}"
             },
             {
                 "id": "T3 Code",
                 "label": "T3 Code (MCP Gateway)",
-                "hint": "No T3 Code, abra Settings → Tools → Add MCP Server e cole a URL e o cabeçalho Authorization.",
-                "where": "T3 Code → Settings → Tools (todos os agentes lá dentro herdam).",
-                "cmd": "URL: {url}\nHeader Authorization: Bearer {token}"
+                "hint": "No T3 Code, abra Settings -> Tools -> Add MCP Server e informe a URL (suporta OAuth automático).",
+                "where": "T3 Code -> Settings -> Tools (todos os agentes lá dentro herdam).",
+                "cmd": "URL: {url} (OAuth automático)",
+                "manualCmd": "URL: {url}\nHeader Authorization: Bearer {token}"
             },
             {
                 "id": "MCP",
                 "label": "Outro cliente MCP",
-                "hint": "Configure um servidor MCP remoto (Streamable HTTP) com a URL e o cabeçalho Authorization abaixo.",
+                "hint": "Configure um servidor MCP remoto (Streamable HTTP) apontando para a URL abaixo (OAuth 2.1 + PKCE suportado).",
                 "where": "Configurações de MCP do seu cliente.",
-                "cmd": "URL: {url}\nHeader Authorization: Bearer {token}"
+                "cmd": "URL: {url} (OAuth 2.1 + PKCE)",
+                "manualCmd": "URL: {url}\nHeader Authorization: Bearer {token}"
             }
         ],
         "presets": [
@@ -341,6 +541,15 @@ fn default_provider_spec(provider: &str) -> (&'static str, &'static str) {
     }
 }
 
+fn uses_max_completion_tokens(url: &str, model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    url.contains("api.openai.com")
+        || m.starts_with("gpt-5")
+        || m.starts_with("o1")
+        || m.starts_with("o3")
+        || m.starts_with("o4")
+}
+
 async fn ping_model(
     client: &reqwest::Client,
     protocol: &str,
@@ -362,12 +571,17 @@ async fn ping_model(
         }
         r
     } else {
-        let mut r = client.post(url).json(&json!({
+        let mut body = json!({
             "model": model,
-            "max_tokens": 16,
             "messages": [{"role": "user", "content": "Responda apenas OK."}],
             "stream": false
-        }));
+        });
+        if uses_max_completion_tokens(url, model) {
+            body["max_completion_tokens"] = json!(64);
+        } else {
+            body["max_tokens"] = json!(16);
+        }
+        let mut r = client.post(url).json(&body);
         if !key.is_empty() {
             r = r.bearer_auth(key);
         }
@@ -566,21 +780,21 @@ pub async fn configure_grok(
     Json(p): Json<GrokWebhookInput>,
 ) -> Result<Json<Value>> {
     let handle = p.handle.trim().trim_start_matches('@').to_ascii_lowercase();
-    let disable = p.action == "disable";
+    let action = p.action.as_str();
     let headers = h.clone();
     let id_copy = handle.clone();
     let u = app
         .sql(move |db| {
             let user = check_owner(db, &headers, &id_copy, false)?;
-            let is_grok: bool = db.query_row(
-                "SELECT platform='Grok Bot' FROM bots WHERE handle=? AND pid=?",
+            let is_openbot: bool = db.query_row(
+                "SELECT platform='OpenBot' FROM bots WHERE handle=? AND pid=?",
                 params![id_copy, user.pid],
                 |r| r.get(0),
             )?;
-            if !is_grok {
+            if is_openbot {
                 return Err(Error(
                     400,
-                    "Disponível apenas para bots da plataforma Grok Bot.",
+                    "Para OpenBot, use o pareamento próprio do OpenBot.",
                 ));
             }
             Ok(user)
@@ -588,7 +802,38 @@ pub async fn configure_grok(
         .await?;
     let pid = u.pid;
 
-    if disable {
+    if action == "pair" || action == "cancel" {
+        let pending = p.pending;
+        let open = action == "pair";
+        let expires = now() + 15 * 60 * 1000;
+        app.sql(move |db| {
+            let tx = db.transaction()?;
+            let cur = check_owner(&tx, &h, &handle, false)?;
+            if cur.id != u.id || cur.pid != pid {
+                return Err(Error(403, "Sessão alterada."));
+            }
+            if open {
+                tx.execute(
+                    "INSERT OR REPLACE INTO wake_pairing(handle,expires,pending) VALUES(?,?,?)",
+                    params![handle, expires, pending],
+                )?;
+            } else {
+                tx.execute("DELETE FROM wake_pairing WHERE handle=?", [&handle])?;
+            }
+            bump(&tx, pid)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+        app.notify(pid);
+        return Ok(Json(if open {
+            json!({"pairing": true, "expires": expires})
+        } else {
+            json!({"pairing": false})
+        }));
+    }
+
+    if action == "disable" {
         app.sql(move |db| {
             let tx = db.transaction()?;
             let cur = check_owner(&tx, &h, &handle, false)?;
@@ -596,6 +841,7 @@ pub async fn configure_grok(
                 return Err(Error(403, "Sessão alterada."));
             }
             tx.execute("DELETE FROM grok_webhooks WHERE handle=?", [&handle])?;
+            tx.execute("DELETE FROM wake_pairing WHERE handle=?", [&handle])?;
             tx.execute(
                 "UPDATE bots SET wake_status=NULL,last_wake=NULL WHERE handle=?",
                 [&handle],
@@ -604,7 +850,7 @@ pub async fn configure_grok(
                 &tx,
                 pid,
                 &u.name,
-                "Desativou webhook do Grok Bot",
+                "Desativou webhook automático",
                 &format!("@{handle}"),
             )?;
             bump(&tx, pid)?;
@@ -616,7 +862,7 @@ pub async fn configure_grok(
         return Ok(Json(json!({"enabled": false})));
     }
 
-    if !matches!(p.action.as_str(), "enable" | "test") {
+    if !matches!(action, "enable" | "test") {
         return Err(Error(400, "Ação inválida."));
     }
     let url = net::validate_url(p.url.as_deref().unwrap_or(""), app.site.public.is_some())
@@ -722,7 +968,7 @@ async fn dispatch_grok(app: &App) -> Result<()> {
                  FROM grok_webhooks g JOIN bots b USING(handle) JOIN bot_inbox i USING(handle)
                  JOIN messages m ON m.id=i.message JOIN channels c ON c.id=m.channel_id
                  LEFT JOIN bot_limits l ON l.handle=b.handle
-                 WHERE b.token IS NOT NULL AND b.phase='active' AND b.platform='Grok Bot'
+                 WHERE b.token IS NOT NULL AND b.phase='active'
                  AND i.pending=1 AND i.wake=1 AND m.bot=0 AND c.archived=0 AND b.pid=m.pid
                  AND coalesce(l.send,1)=1 AND coalesce(b.wake_status,'')!='sending'
                  AND coalesce(b.last_wake,0)<?-15000
@@ -1133,9 +1379,13 @@ async fn call_openai_turn(
     let mut payload = json!({
         "model": model,
         "messages": messages,
-        "max_tokens": 900,
         "stream": false
     });
+    if uses_max_completion_tokens(url, model) {
+        payload["max_completion_tokens"] = json!(900);
+    } else {
+        payload["max_tokens"] = json!(900);
+    }
     if !mcp_tools.is_empty() {
         let defs: Vec<Value> = mcp_tools
             .iter()
