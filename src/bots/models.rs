@@ -47,7 +47,9 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 "protocol": "openai",
                 "url": "https://api.openai.com/v1/chat/completions",
                 "models": ["gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex", "o4-mini"],
-                "keyHint": "sk-..."
+                "keyHint": "sk-...",
+                "keyUrl": "https://platform.openai.com/api-keys",
+                "where": "Em platform.openai.com → API keys → Create new secret key."
             },
             {
                 "id": "Anthropic",
@@ -55,7 +57,9 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 "protocol": "anthropic",
                 "url": "https://api.anthropic.com/v1/messages",
                 "models": ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"],
-                "keyHint": "sk-ant-..."
+                "keyHint": "sk-ant-...",
+                "keyUrl": "https://console.anthropic.com/settings/keys",
+                "where": "Em console.anthropic.com → Settings → API Keys → Create Key."
             },
             {
                 "id": "xAI",
@@ -63,7 +67,9 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 "protocol": "openai",
                 "url": "https://api.x.ai/v1/chat/completions",
                 "models": ["grok-4", "grok-4-fast", "grok-code-fast-1"],
-                "keyHint": "xai-..."
+                "keyHint": "xai-...",
+                "keyUrl": "https://console.x.ai",
+                "where": "Em console.x.ai → API Keys → Create API Key."
             },
             {
                 "id": "Gemini",
@@ -71,7 +77,9 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 "protocol": "openai",
                 "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
                 "models": ["gemini-2.5-pro", "gemini-2.5-flash"],
-                "keyHint": "AIza..."
+                "keyHint": "AIza...",
+                "keyUrl": "https://aistudio.google.com/apikey",
+                "where": "Em aistudio.google.com → Get API key → Create API key."
             },
             {
                 "id": "Meta Muse",
@@ -79,7 +87,9 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 "protocol": "openai",
                 "url": "https://api.llama.com/compat/v1/chat/completions",
                 "models": ["muse-spark", "muse-wonder", "Llama-4-Maverick-17B-128E-Instruct-FP8"],
-                "keyHint": "LLM|..."
+                "keyHint": "LLM|...",
+                "keyUrl": "https://dev.meta.ai",
+                "where": "Em dev.meta.ai → API Keys (use o endpoint compatível ou ajuste abaixo)."
             },
             {
                 "id": "OpenRouter",
@@ -87,7 +97,9 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 "protocol": "openai",
                 "url": "https://openrouter.ai/api/v1/chat/completions",
                 "models": ["anthropic/claude-sonnet-4.6", "openai/gpt-5.4", "google/gemini-2.5-pro", "deepseek/deepseek-r1"],
-                "keyHint": "sk-or-..."
+                "keyHint": "sk-or-...",
+                "keyUrl": "https://openrouter.ai/keys",
+                "where": "Em openrouter.ai → Keys → Create Key."
             },
             {
                 "id": "LLM",
@@ -95,56 +107,66 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 "protocol": "openai",
                 "url": "http://127.0.0.1:11434/v1/chat/completions",
                 "models": ["qwen2.5-coder", "llama3.3", "deepseek-r1"],
-                "keyHint": "Opcional para local"
+                "keyHint": "Opcional para local",
+                "keyUrl": "",
+                "where": "No Ollama ou LM Studio local, use o endereço http://127.0.0.1:11434/v1/chat/completions (sem chave)."
             }
         ],
         "harnesses": [
             {
                 "id": "Claude Code",
                 "label": "Claude Code",
-                "hint": "Anthropic CLI com MCP HTTP nativo",
+                "hint": "Rode o comando abaixo no terminal onde você usa o Claude Code.",
+                "where": "Terminal (ou cole o prompt direto no Claude Code).",
                 "cmd": "claude mcp add --transport http maracuja {url} --header \"Authorization: Bearer {token}\""
             },
             {
                 "id": "Codex",
                 "label": "OpenAI Codex CLI",
-                "hint": "Codex CLI com conector MCP HTTP",
+                "hint": "Salve o token em MARACUJA_TOKEN e rode o comando abaixo no terminal.",
+                "where": "Terminal (export MARACUJA_TOKEN={token} && comando abaixo).",
                 "cmd": "codex mcp add maracuja --url {url} --bearer-token-env-var MARACUJA_TOKEN"
             },
             {
                 "id": "Gemini CLI",
                 "label": "Gemini CLI",
-                "hint": "Google Gemini CLI com MCP Streamable HTTP",
+                "hint": "Rode o comando abaixo no terminal onde você usa o Gemini CLI.",
+                "where": "Terminal (ou em ~/.gemini/settings.json).",
                 "cmd": "gemini mcp add --transport http maracuja {url} --header \"Authorization: Bearer {token}\""
             },
             {
                 "id": "Antigravity",
                 "label": "Google Antigravity",
-                "hint": "Adicione como servidor MCP HTTP nas configurações de MCP",
+                "hint": "Abra MCP Servers → Manage MCP Servers → View raw config e cole o JSON abaixo.",
+                "where": "Antigravity → MCP Servers → mcp_config.json.",
                 "cmd": "{\"mcpServers\":{\"maracuja\":{\"serverUrl\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}"
             },
             {
                 "id": "OpenCode",
                 "label": "OpenCode",
-                "hint": "Adicione em opencode.json na chave mcp",
+                "hint": "Abra o arquivo opencode.json do projeto (ou ~/.config/opencode/opencode.json) e cole abaixo.",
+                "where": "Arquivo opencode.json na raiz do projeto ou pasta de config.",
                 "cmd": "{\"mcp\":{\"maracuja\":{\"type\":\"remote\",\"url\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}"
             },
             {
                 "id": "Cursor",
                 "label": "Cursor",
-                "hint": "Adicione em .cursor/mcp.json",
+                "hint": "Abra Cursor Settings → Tools & MCP → New MCP Server (ou .cursor/mcp.json) e cole abaixo.",
+                "where": "Cursor → Settings → MCP (.cursor/mcp.json).",
                 "cmd": "{\"mcpServers\":{\"maracuja\":{\"url\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}"
             },
             {
                 "id": "T3 Code",
                 "label": "T3 Code (MCP Gateway)",
-                "hint": "Adicione uma vez em Settings > Tools no T3 Code; todos os agentes lá dentro herdam",
+                "hint": "No T3 Code, abra Settings → Tools → Add MCP Server e cole a URL e o cabeçalho Authorization.",
+                "where": "T3 Code → Settings → Tools (todos os agentes lá dentro herdam).",
                 "cmd": "URL: {url}\nHeader Authorization: Bearer {token}"
             },
             {
                 "id": "MCP",
                 "label": "Outro cliente MCP",
-                "hint": "Qualquer agente com suporte a Streamable HTTP",
+                "hint": "Configure um servidor MCP remoto (Streamable HTTP) com a URL e o cabeçalho Authorization abaixo.",
+                "where": "Configurações de MCP do seu cliente.",
                 "cmd": "URL: {url}\nHeader Authorization: Bearer {token}"
             }
         ],
