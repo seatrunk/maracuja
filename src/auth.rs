@@ -344,6 +344,7 @@ fn start_session(
 #[serde(deny_unknown_fields)]
 pub struct EmailInput {
     email: String,
+    name: Option<String>,
 }
 
 pub async fn set_email(
@@ -355,11 +356,30 @@ pub async fn set_email(
     if !mail::valid_address(&addr) {
         return Err(Error(400, "Informe um endereço de e-mail válido."));
     }
+    let target = input
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     app.sql(move |db| {
         let u = account(db, &h)?;
+        let uid = if let Some(name) = target {
+            if !u.admin && !name.eq_ignore_ascii_case(&u.name) {
+                return Err(Error(
+                    403,
+                    "Apenas o administrador altera o e-mail de outra conta.",
+                ));
+            }
+            db.query_row("SELECT id FROM users WHERE name=?", [&name], |r| r.get(0))
+                .optional()?
+                .ok_or(Error(404, "Conta indisponível."))?
+        } else {
+            u.id
+        };
         if db.execute(
             "UPDATE OR IGNORE users SET email=? WHERE id=?",
-            params![addr, u.id],
+            params![addr, uid],
         )? == 0
         {
             return Err(Error(409, "Este e-mail já está em uso por outra conta."));
@@ -373,6 +393,9 @@ pub async fn request_reset(
     State(app): State<App>,
     Json(input): Json<EmailInput>,
 ) -> Result<Json<Value>> {
+    if input.name.is_some() {
+        return Err(Error(400, "Campo inválido."));
+    }
     app.site.check_login_rate()?;
     let addr = input.email.trim().to_owned();
     if !mail::valid_address(&addr) {

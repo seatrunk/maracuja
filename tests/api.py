@@ -1540,6 +1540,16 @@ class Workspace(unittest.TestCase):
         lia_old_cookie = self.cookie
         self.assertEqual(self.req("session")["email"], "lia@example.org")
         self.req("account/email", dict(email="admin@example.org"), 409)
+        self.req("account/email", dict(name="admin", email="hack@example.org"), 403)
+        self.cookie = admin_cookie
+        self.assertEqual(
+            self.req("account/email", dict(name="lia", email="lia2@example.org")),
+            {"email": "lia2@example.org"},
+        )
+        self.assertEqual(
+            self.req("account/email", dict(name="lia", email="lia@example.org")),
+            {"email": "lia@example.org"},
+        )
         self.cookie = ""
         # Unknown email returns 200 without sending mail (no enumeration)
         prev_mail = self.mock.mail
