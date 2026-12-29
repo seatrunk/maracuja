@@ -90,9 +90,10 @@ async function api(route,body,method=body?'POST':'GET'){
   if(!res.ok)throw Object.assign(Error((await res.json().catch(()=>null))?.error || 'Não foi possível concluir a ação.'),{status:res.status})
   return res.headers.get('Content-Type')?.includes('application/json')?res.json():null
 }
-let emailInvites=false
-const inviteToken=location.hash.match(/^#invite=([a-f0-9]{64})$/)?.[1]
-if(inviteToken)history.replaceState(null,'',location.pathname+location.search)
+let emailInvites=false,canReset=false,forgetting=false
+const hashToken=k=>location.hash.match(new RegExp(`^#${k}=([a-f0-9]{64})$`))?.[1]
+const inviteToken=hashToken('invite'),setupToken=hashToken('setup'),resetToken=hashToken('reset')
+if(inviteToken||setupToken||resetToken)history.replaceState(null,'',location.pathname+location.search)
 function openDoor(){
   splash.remove()
   $('#landing').hidden=false
@@ -141,28 +142,46 @@ async function openInvitation(session){
     submit.hidden=true
   }
 }
-function loginForm(){
-  const code=$('#code')
-  porta(first?'Criar a primeira conta':joining?'Entrar com convite':'Entrar',
-    setup?'O código de ativação foi gerado na VPS.':first?'Esta conta administra a equipe e as integrações.':'',
-    first?'Criar conta e entrar':joining?'Aceitar convite':'Entrar',first?'':joining?'Já tenho conta':'Tenho um convite')
-  $('#invitation').hidden=!(setup||joining)
-  code.required=setup||joining
-  if(setup){
-    $('#invitation').firstChild.textContent='Código de ativação'
-    code.type='password'
-    code.autocomplete='one-time-code'
+function openReset(){
+  porta('Nova senha','Escolha uma nova senha.','Salvar senha','Voltar')
+  $('#username').disabled=$('#username').parentElement.hidden=true
+  $('#invitation').hidden=$('#recovery').hidden=$('#forgot').hidden=true
+  $('#password').parentElement.firstChild.textContent=passwordRule
+  $('#password').autocomplete='new-password'
+  $('#join').onclick=()=>location.replace('/')
+  $('#login').onsubmit=async e=>{
+    e.preventDefault();$('#enter').disabled=true
+    try{await api('password/reset',{token:resetToken,password:$('#password').value});location.replace('/')}
+    catch(err){$('#login-error').textContent=err.message;$('#enter').disabled=false}
   }
+}
+function loginForm(){
+  const code=$('#code'),email=$('#email'),linked=setup&&!!setupToken
+  porta(forgetting?'Redefinir senha':first?'Criar a primeira conta':joining?'Entrar com convite':'Entrar',
+    forgetting?'Informe seu e-mail cadastrado.':linked?'Ativação pelo link. Esta conta administra a equipe.':setup?'O código de ativação foi gerado na VPS.':first?'Esta conta administra a equipe e as integrações.':'',
+    forgetting?'Enviar link':first?'Criar conta e entrar':joining?'Aceitar convite':'Entrar',
+    forgetting?'Voltar':first?'':joining?'Já tenho conta':'Tenho um convite')
+  for(const f of [$('#username'),$('#password')])f.disabled=f.parentElement.hidden=forgetting
+  $('#recovery').hidden=!forgetting;email.disabled=!(email.required=forgetting)
+  $('#forgot').hidden=first||joining||forgetting||!canReset
+  $('#invitation').hidden=forgetting||linked||!(setup||joining)
+  code.required=!forgetting&&!linked&&(setup||joining)
+  if(setup&&!linked){$('#invitation').firstChild.textContent='Código de ativação';code.type='password';code.autocomplete='one-time-code'}
   $('#password').parentElement.firstChild.textContent=first||joining?passwordRule:'Senha'
   $('#password').autocomplete=first||joining?'new-password':'current-password'
   $('#login-error').textContent=''
 }
-$('#join').onclick=()=>{joining=!joining;loginForm()}
+$('#join').onclick=()=>{if(forgetting)forgetting=false;else joining=!joining;loginForm()}
+$('#forgot').onclick=()=>{forgetting=true;loginForm()}
 $('#login').onsubmit=async e=>{
-  e.preventDefault()
-  $('#enter').disabled=true
+  e.preventDefault();$('#enter').disabled=true
   try{
-    await api('session',{name:$('#username').value,password:$('#password').value,invite:(joining||setup)?$('#code').value:null})
+    if(forgetting){
+      await api('password/request',{email:$('#email').value})
+      $('#hint').textContent='Se o e-mail estiver cadastrado, enviaremos um link válido por 30 minutos.'
+      $('#login-error').textContent='';return
+    }
+    await api('session',{name:$('#username').value,password:$('#password').value,invite:setup&&setupToken?setupToken:(joining||setup)?$('#code').value:null})
     location.reload()
   }catch(error){$('#login-error').textContent=error.message}
   finally{$('#enter').disabled=false}
@@ -2552,6 +2571,8 @@ async function boot(){
   first=session.first
   setup=session.setup
   emailInvites=session.emailInvites
+  canReset=!!session.passwordReset
+  if(resetToken&&!first)return openReset()
   if(inviteToken&&!first)return openInvitation(session)
   if(!session.name)return loginForm()
   if(!session.projects.length){

@@ -123,12 +123,20 @@ pub async fn manage(
     h: HeaderMap,
     Json(change): Json<Change>,
 ) -> Result<Json<Value>> {
-    let pid = app.sql(move |db| apply_change(db, &h, change)).await?;
+    let limits = app.limits.clone();
+    let pid = app
+        .sql(move |db| apply_change(db, &h, change, &limits))
+        .await?;
     // Other tabs may be viewing a different project. Refresh the list without sending names.
     app.notify(0);
     Ok(Json(json!({"id":pid})))
 }
-fn apply_change(db: &mut Connection, h: &HeaderMap, change: Change) -> Result<i64> {
+fn apply_change(
+    db: &mut Connection,
+    h: &HeaderMap,
+    change: Change,
+    limits: &limits::Limits,
+) -> Result<i64> {
     let tx = db.transaction()?;
     let u = auth::user(&tx, h)?;
     if !u.admin {
@@ -142,6 +150,7 @@ fn apply_change(db: &mut Connection, h: &HeaderMap, change: Change) -> Result<i6
                 return Err(Error(400, "Use de 2 a 48 caracteres."));
             }
             if change.action == "create" {
+                limits.check_projects(&tx)?;
                 if tx.execute("INSERT OR IGNORE INTO projects(name) VALUES(?)", [name])? == 0 {
                     return Err(Error(409, "Nome já utilizado."));
                 }

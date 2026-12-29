@@ -198,12 +198,20 @@ pub async fn manage(
     h: HeaderMap,
     Json(change): Json<Change>,
 ) -> Result<Json<Value>> {
-    let (result, pid) = app.sql(move |db| apply_change(db, &h, change)).await?;
+    let limits = app.limits.clone();
+    let (result, pid) = app
+        .sql(move |db| apply_change(db, &h, change, &limits))
+        .await?;
     app.notify(pid);
     Ok(Json(result))
 }
 
-fn apply_change(db: &mut Connection, h: &HeaderMap, change: Change) -> Result<(Value, i64)> {
+fn apply_change(
+    db: &mut Connection,
+    h: &HeaderMap,
+    change: Change,
+    limits: &limits::Limits,
+) -> Result<(Value, i64)> {
     let tx = db.transaction()?;
     let u = auth::user(&tx, h)?;
     let pid = u.pid;
@@ -235,9 +243,16 @@ fn apply_change(db: &mut Connection, h: &HeaderMap, change: Change) -> Result<(V
             "SELECT count(*) FROM bots WHERE token IS NOT NULL",
             [],
             |r| r.get::<_, usize>(0),
-        )? >= 50
+        )? >= limits.bot_cap()
     {
-        return Err(Error(409, "Limite de 50 bots ativos."));
+        return Err(Error(
+            409,
+            if limits.max_bots.is_some() {
+                "Limite de bots ativos deste workspace atingido."
+            } else {
+                "Limite de 50 bots ativos."
+            },
+        ));
     }
     let audit;
     if matches!(action, "add" | "request") {

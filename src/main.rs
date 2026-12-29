@@ -4,6 +4,7 @@ mod board;
 mod bots;
 mod channels;
 mod github;
+mod limits;
 mod mail;
 mod projects;
 mod site;
@@ -41,6 +42,7 @@ struct App {
     agents: Arc<agents::Providers>,
     mail: Option<Arc<mail::Mail>>,
     vault: Arc<github::Vault>,
+    limits: Arc<limits::Limits>,
 }
 type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
@@ -168,6 +170,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         slots: Arc::new(Semaphore::new(3)),
         vault: Arc::new(github::Vault::load(&dir)?),
         agents: Arc::new(agents::Providers::load()?),
+        limits: Arc::new(limits::Limits::load()),
     };
     board::recover(&app).await.map_err(|e| e.1)?;
     bots::start(&app);
@@ -241,6 +244,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             "/api/session",
             get(auth::session).post(auth::enter).delete(auth::logout),
         )
+        .route("/api/account/email", post(auth::set_email))
+        .route("/api/password/request", post(auth::request_reset))
+        .route("/api/password/reset", post(auth::confirm_reset))
         .route("/api/invite", post(mail::invite))
         .route("/api/invite/cancel", post(mail::cancel))
         .route("/api/invite/preview", post(auth::preview))
