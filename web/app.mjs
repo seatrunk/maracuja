@@ -333,11 +333,41 @@ let projectId
 const projectName=()=>state.projects.find(p=>p.id===projectId).name
 const readOnly=()=>state.project.role==='viewer'
 const switchProject=id=>location.assign('/?project='+id)
-$('#workspace').onchange=e=>{
-  if(e.target.value!=='new')return switchProject(e.target.value)
-  e.target.value=projectId
-  projectForm(false)
+function toggleProjectMenu(open){
+  const btn=$('#projectBtn'),menu=$('#projectMenu')
+  if(!btn||!menu)return
+  const show=open??menu.hidden
+  menu.hidden=!show
+  btn.ariaExpanded=String(show)
 }
+function renderProjectMenu(){
+  const menu=$('#projectMenu')
+  if(!menu)return
+  const items=[...state.projects.map((p,idx)=>{
+    const opt=button('',()=>{toggleProjectMenu(false);if(p.id!==projectId)switchProject(p.id)},'projOpt')
+    opt.role='option'
+    opt.ariaSelected=String(p.id===projectId)
+    const dot=el('span','','projDot v'+((idx+1)%6))
+    opt.append(dot,el('span',p.name,'grow'))
+    if(p.id===projectId){
+      const chk=svg('svg',{class:'projChk',viewBox:'0 0 20 20','aria-hidden':'true'})
+      svg('path',{d:'M16.5 5.5 8.2 13.8 4 9.6'},chk)
+      opt.append(chk)
+    }
+    return opt
+  })]
+  if(state.admin){
+    items.push(el('div','','projSep'))
+    const add=button('+ Novo projeto',()=>{toggleProjectMenu(false);projectForm(false)},'projOpt projAdd')
+    items.push(add)
+  }
+  menu.replaceChildren(...items)
+}
+$('#projectBtn').onclick=e=>{e.stopPropagation();toggleProjectMenu()}
+document.addEventListener('click',e=>{
+  const picker=$('#projectPicker')
+  if(picker&&!picker.contains(e.target))toggleProjectMenu(false)
+})
 function checkbox(text,on=false,hint='',type='checkbox'){
   const label=el('label','',type==='checkbox'?'check':'')
   const input=el('input')
@@ -544,8 +574,55 @@ function requestItem(bot){
   }]
 }
 const memberRole=person=>({admin:'Administrador',member:person.proposals?'Membro, pode solicitar bots':'Membro',viewer:'Observador'})[person.role]
+function openAccessLogs(){
+  const logs=state.project.log||[]
+  let cat='all',q=''
+  const kindOf=e=>{
+    const txt=(e.action+' '+e.subject).toLowerCase()
+    if(txt.includes('@')||txt.includes('bot')||txt.includes('webhook')||txt.includes('equipe')||txt.includes('modelo')||txt.includes('oauth'))return 'bots'
+    if(txt.includes('github')||txt.includes('t3')||txt.includes('reposit'))return 'integrations'
+    if(txt.includes('projeto')||txt.includes('canal'))return 'project'
+    return 'people'
+  }
+  const searchIn=formField('Buscar no histórico','','Pessoa, bot, ação ou assunto…','search')
+  const chipRow=el('div','','logChips')
+  const countEl=el('p','','note')
+  const listEl=el('div','','logList')
+  const cats=[['all','Todos'],['bots','Bots'],['people','Pessoas'],['integrations','Integrações'],['project','Projeto']]
+  const btns=cats.map(([id,label])=>{
+    const b=button(label,()=>{cat=id;paint()},'logChip')
+    b.ariaPressed=String(id==='all')
+    return [id,b]
+  })
+  chipRow.append(...btns.map(([,b])=>b))
+  const paint=()=>{
+    for(const [id,b] of btns)b.ariaPressed=String(id===cat)
+    const term=fold(q.trim())
+    const shown=logs.filter(e=>(cat==='all'||kindOf(e)===cat)&&(!term||fold(e.actor+' '+e.action+' '+e.subject).includes(term)))
+    countEl.textContent=shown.length===logs.length?(logs.length+' registros recentes neste projeto'):('Exibindo '+shown.length+' de '+logs.length+' registros')
+    if(!shown.length){
+      listEl.replaceChildren(el('p','Nenhum registro encontrado para esse filtro.','note'))
+      return
+    }
+    listEl.replaceChildren(...shown.map(entry=>{
+      const row=el('div','','logRow'),at=new Date(entry.created)
+      const txt=el('span')
+      txt.append(el('b',entry.actor),' ',entry.action[0].toLowerCase()+entry.action.slice(1),' ',...breakable(entry.subject.replaceAll(' · ',', ')))
+      row.append(txt,el('small',dayMonth(at)+' '+clock.format(at)))
+      return row
+    }))
+  }
+  searchIn.input.oninput=()=>{q=searchIn.input.value;paint()}
+  const bar=el('div','','logFilterBar')
+  bar.append(searchIn.label,chipRow,countEl)
+  modal(projectName(),'Histórico de acessos',bar,listEl)
+  dialog.classList.add('wide')
+  formBar(button('Fechar',()=>dialog.close(),'main'))
+  paint()
+  searchIn.input.focus()
+}
 function accessPage(){
-  const {directory,invitations=[],log}=state.project
+  const {directory,invitations=[],log=[]}=state.project
   const members=[{name:state.name,role:'admin'},...directory.filter(p=>p.role)]
   const others=directory.filter(p=>!p.role)
   const include=()=>{
@@ -553,32 +630,92 @@ function accessPage(){
     list.append(...others.map(p=>optionRow(p.name,'','Incluir','Incluir '+p.name,()=>accessForm(p))))
     modal(projectName(),'Incluir alguém que já tem conta',list)
   }
-  const cancel=row=>button('Cancelar',async e=>{
+  const cancel=row=>button('Cancelar convite',async e=>{
     const b=e.currentTarget
     if(!confirm('Cancelar o convite de '+row.email+'?'))return
     b.disabled=true
     try{await api('invite/cancel',{id:row.id});await refresh()}
     catch(e){showError(e.message);b.disabled=false}
-  })
-  return [
-    strip('people','Pessoas',members.length,button('Convidar',()=>accessForm()),
-      ...members.map(p=>line('person-'+p.name,p,p.name,[[memberRole(p)]],p.role!=='admin'&&button('Editar acesso',()=>accessForm(p)))),
-      others.length&&['include',JSON.stringify(others),()=>{
-        const more=el('p','','after')
-        more.append(button('Incluir alguém que já tem conta',include))
-        return more
-      }]),
-    strip('invites','Convites',invitations.length,null,
-      ...invitations.map(row=>line('invite-'+row.id,row,row.email,[[memberRole(row),'até '+dayMonth(new Date(row.expires*1000))]],cancel(row))),
-      !invitations.length&&nothing('Nenhum convite pendente.')),
-    strip('project','Projeto',null,button('Renomear',()=>projectForm(true)),
-      ['name',projectName(),()=>el('p',projectName())],heading('Mudanças de acesso',null,null,'sub'),
-      ...log.map((entry,index)=>['log-'+(log.length-index),JSON.stringify(entry),()=>{
-        const row=el('div','','log'),at=new Date(entry.created)
-        row.append(...breakable(entry.actor+' '+entry.action[0].toLowerCase()+entry.action.slice(1)+' '+entry.subject.replaceAll(' · ',', ')),details(dayMonth(at)+' '+clock.format(at)))
-        return row
-      }]),!log.length&&nothing('As alterações de acesso aparecerão aqui.'))
-  ]
+  },'pillBtn sm dangerBtn')
+  return [['access-dash',JSON.stringify([projectName(),members,others,invitations,log.length,state.avatars]),()=>{
+    const wrap=el('div','','dashWrap')
+    const head=el('div','','dashHead')
+    const left=el('div','','dashTitle')
+    const f=fruit()
+    left.append(f)
+    const tBox=el('div')
+    tBox.append(el('h1','Acessos · '+projectName()))
+    const stats=el('div','','dashStats')
+    stats.append(el('span',members.length+(members.length===1?' pessoa':' pessoas'),'chip m'),
+      el('span',invitations.length+(invitations.length===1?' convite pendente':' convites pendentes'),'chip m'))
+    tBox.append(stats)
+    left.append(tBox)
+    const ops=el('div','','dashOps')
+    ops.append(
+      button('Renomear projeto',()=>projectForm(true),'pillBtn'),
+      button('Histórico ('+log.length+')',openAccessLogs,'pillBtn'),
+      button('+ Convidar',()=>accessForm(),'pillBtn primary')
+    )
+    head.append(left,ops)
+    head.onpointerenter=()=>f.spin(true)
+    head.onpointerleave=()=>f.spin(false)
+
+    const pSec=el('section','','dashSec')
+    const pHead=el('div','','dashSecHead')
+    const pH2=el('h2','Pessoas ');pH2.append(el('span',String(members.length)))
+    pHead.append(pH2,...(others.length?[button('+ Incluir quem já tem conta',include,'pillBtn sm soft')]:[]))
+    const pGrid=el('div','','cardGrid')
+    for(const p of members){
+      const card=el('article','','uCard v'+variety(p.name))
+      const top=el('div','','uCardHead')
+      const av=el('span','','uCardAvatar')
+      if(state.avatars?.[p.name]){const img=el('img');img.src=state.avatars[p.name];img.alt='';av.append(img)}
+      else av.append(mark(p.name))
+      const nm=el('div','','uCardName')
+      nm.append(el('b',p.name),el('small',p.name===state.name?'Você neste projeto':'Acesso restrito a este projeto'))
+      top.append(av,nm)
+      const chips=el('div','','chips')
+      const roleCls=p.role==='admin'?'y':p.proposals?'g':p.role==='viewer'?'m':''
+      chips.append(el('span',memberRole(p),'chip '+roleCls))
+      card.append(top,chips)
+      if(p.role!=='admin'){
+        const cOps=el('div','','cardOps')
+        cOps.append(button('Editar acesso',()=>accessForm(p),'pillBtn sm'))
+        card.append(cOps)
+      }
+      pGrid.append(card)
+    }
+    pSec.append(pHead,pGrid)
+
+    const iSec=el('section','','dashSec')
+    const iHead=el('div','','dashSecHead')
+    const iH2=el('h2','Convites pendentes ');iH2.append(el('span',String(invitations.length)))
+    iHead.append(iH2)
+    if(!invitations.length){
+      const empty=el('div','','emptyCard')
+      empty.append(fruit(),el('span','Nenhum convite pendente. Clique em + Convidar para trazer alguém para este projeto.'))
+      iSec.append(iHead,empty)
+    }else{
+      const iGrid=el('div','','cardGrid')
+      for(const row of invitations){
+        const card=el('article','','uCard')
+        const top=el('div','','uCardHead')
+        const nm=el('div','','uCardName')
+        nm.append(el('b',row.email),el('small','Válido até '+dayMonth(new Date(row.expires*1000))))
+        top.append(fruit(),nm)
+        const chips=el('div','','chips')
+        chips.append(el('span',memberRole(row),'chip w'))
+        const cOps=el('div','','cardOps')
+        cOps.append(cancel(row))
+        card.append(top,chips,cOps)
+        iGrid.append(card)
+      }
+      iSec.append(iHead,iGrid)
+    }
+
+    wrap.append(head,pSec,iSec)
+    return wrap
+  }]]
 }
 let formKey,holding
 function modal(ref,title,...content){
@@ -819,7 +956,7 @@ async function refresh(){
   state=data
   renderChannels()
   renderTeam()
-  setOptions($('#workspace'),[...state.projects.map(p=>[p.id,p.name]),...(state.admin?[['new','Novo projeto…']]:[])],projectId)
+  renderProjectMenu()
   setText($('#currentProject'),projectName())
   $('[data-view=access]').hidden=$('[data-view=github]').hidden=!state.admin
   const t3Pending=(state.t3?.runs||[]).filter(r=>r.status==='pending').length
@@ -931,18 +1068,24 @@ function marked(text,tag,cls=''){
 const adjusting=new Map()
 let tab,searching=false,allDone=false
 const shownChannel=t=>view==='chat'&&state.channels.find(c=>c.id===t.channel)?.name
+function taskHeadline(raw){
+  const first=raw.split(/\r?\n/)[0].trim()
+  return first||raw
+}
 function taskCard(t){
   const card=button('',()=>openTask(t.id),'card')
   card.dataset.open=t.id
   const status=statusOf(t),channel=shownChannel(t)
   const tries=status==='review'&&proposalsOf(t).length
-  const foot=[assigned(t)&&pill(t,holder(t)+(t.status==='running'?' escrevendo o plano':'')),tries&&seeds(tries,tries+'ª proposta')].filter(Boolean)
-  card.append(details(t.id,t.tag||'Produto',ageLabel(since(t),status==='done'?'day':'age'),channel&&el('span','#'+channel,'place')),marked(t.title,'b'))
-  if(foot.length){
-    const row=el('span','','foot')
-    row.append(...foot)
-    card.append(row)
-  }
+  const headline=taskHeadline(t.title)
+  const hasMore=t.title.length>86||t.title.includes('\n')
+  const top=el('span','','cardTop')
+  top.append(el('span',t.id,'cardCode'),el('span',t.tag||'Produto','cardTag'),ageLabel(since(t),status==='done'?'day':'age'))
+  const foot=el('span','','foot')
+  foot.append(assigned(t)?pill(t,holder(t)+(t.status==='running'?' escrevendo…':'')):el('span','Sem responsável','ownerFree'))
+  if(tries)foot.append(seeds(tries,tries+'ª proposta'))
+  if(hasMore)foot.append(el('span','Ver detalhes','cardMore'))
+  card.append(top,marked(headline,'b','cardTitle'),...(channel?[el('span','#'+channel,'place')]:[]),foot)
   return card
 }
 const adjustOpen=()=>sheet&&adjusting.get(sheet.id)?.form.isConnected
@@ -1141,7 +1284,8 @@ document.onkeydown=e=>{
     search.focus()
   }
   if(e.key!=='Escape'||e.defaultPrevented)return
-  if('menu' in shell.dataset)closeMenu()
+  if(!$('#projectMenu').hidden){toggleProjectMenu(false);$('#projectBtn').focus()}
+  else if('menu' in shell.dataset)closeMenu()
   else if(search.value||searching)clearSearch()
   else if(creation.offsetParent&&creation.classList.contains('on')){
     toggleCreation(false)
@@ -2452,65 +2596,185 @@ function editBot(bot){
     button('Revogar acesso',step('revoke','O acesso será encerrado e o identificador ficará reservado.')))
   bar()
 }
-function botLine(bot){
-  const {handle,seen}=bot
-  const known=state.admin||bot.mine
-  const canRemove=state.admin||(bot.mine&&state.project.proposals&&!readOnly())
-  const visit=seen&&el('span',bot.identityChecked?'consultou ':'fez contato ')
-  if(visit)visit.append(ageLabel(seen,'moment'))
-  return line('bot-'+handle,bot,['@'+handle,bot.displayName],
-    [[bot.platform+' de '+bot.owner,known&&(visit||'ainda não conectou')],[reach(bot),bot.automatic&&'responde sozinho',bot.pending&&bot.pending+' na caixa']],
-    !readOnly()&&button('Mencionar',()=>mention(handle)),
-    known&&button(seen||!bot.mine?'Gerenciar':'Vincular',()=>editBot(bot)),
-    canRemove&&button('Remover',async e=>{
-      if(!confirm('Remover @'+handle+' deste projeto? A chave será revogada e o histórico preservado.'))return
-      const b=e.currentTarget;b.disabled=true
-      try{await api('bots',{action:'revoke',handle});await refresh();showToast('@'+handle+' removido.')}
-      catch(err){showError(err.message);b.disabled=false}
-    },'act danger'))
-}
 function plannerLine(name){
   const via=state.transports?.[name],enabled=state.agents.includes(name)
   const probe=enabled&&['MCP','xAI'].includes(via)
   const result=el('span')
   result.role='status'
   const check=button('Testar conexão',async()=>{
-    check.disabled=true
-    result.className=''
-    loading(result,'Verificando acesso…')
-    try{
-      const info=await api('agents/check',{agent:name})
-      result.textContent=(info.via==='MCP'?'Agente autorizado, ':'Modelo disponível, ')+info.name+(info.busy?', ocupado':'')
-    }catch(error){
-      result.textContent=error.message
-      result.className='error'
-    }finally{check.disabled=false}
-  })
-  check.ariaLabel='Testar conexão com '+name
+    check.disabled=true;result.className='';loading(result,'Verificando acesso…')
+    try{const info=await api('agents/check',{agent:name});result.textContent=(info.via==='MCP'?'Agente autorizado, ':'Modelo disponível, ')+info.name+(info.busy?', ocupado':'')}
+    catch(error){result.textContent=error.message;result.className='error'}
+    finally{check.disabled=false}
+  },'pillBtn sm')
   return line('planner-'+name,[via,enabled],plan(name),[[enabled?via?'via '+via:'configurado':'não configurado',result]],probe&&check)
+}
+function botCard(bot){
+  const {handle,seen}=bot
+  const known=state.admin||bot.mine
+  const canRemove=state.admin||(bot.mine&&state.project.proposals&&!readOnly())
+  const card=el('article','','uCard v'+variety('@'+handle))
+  const top=el('div','','uCardHead')
+  const av=mark('@'+handle)
+  const nm=el('div','','uCardName')
+  nm.append(el('b',bot.displayName||'@'+handle),el('small',bot.displayName?'@'+handle+' · '+bot.platform:bot.platform))
+  const dot=el('span','','dot '+(seen?'live':'wait'))
+  dot.title=seen?'Conectado':'Aguardando primeiro contato'
+  top.append(av,nm,dot)
+  card.onpointerenter=()=>av.spin(true)
+  card.onpointerleave=()=>av.spin(false)
+  const chips=el('div','','chips')
+  chips.append(el('span',bot.board?'Canal e tarefas':'Só canal','chip m'))
+  if(bot.automatic)chips.append(el('span','Responde sozinho','chip g'))
+  if(bot.pending)chips.append(el('span',bot.pending+' na caixa','chip w'))
+  const meta=el('div','','uCardMeta')
+  meta.append(el('span','Por '+bot.owner))
+  if(known){
+    const visit=el('span',seen?(bot.identityChecked?'Consultou ':'Contato '):'Ainda não conectou')
+    if(seen)visit.append(ageLabel(seen,'moment'))
+    meta.append(visit)
+  }
+  const ops=el('div','','cardOps')
+  if(!readOnly())ops.append(button('Mencionar',()=>mention(handle),'pillBtn sm soft'))
+  if(known)ops.append(button(seen||!bot.mine?'Gerenciar':'Vincular',()=>editBot(bot),'pillBtn sm'))
+  if(canRemove)ops.append(button('Remover',async e=>{
+    if(!confirm('Remover @'+handle+' deste projeto? A chave será revogada e o histórico preservado.'))return
+    const b=e.currentTarget;b.disabled=true
+    try{await api('bots',{action:'revoke',handle});await refresh();showToast('@'+handle+' removido.')}
+    catch(err){showError(err.message);b.disabled=false}
+  },'pillBtn sm dangerBtn'))
+  card.append(top,chips,meta,ops)
+  return card
 }
 function agentsPage(){
   const {bots,admin,project:{requests,squads,proposals}}=state
   const waiting=requests.filter(b=>admin&&b.phase==='pending')
-  const rows=[...bots.map(botLine),...requests.filter(b=>!waiting.includes(b)).map(requestLine)]
-  const legacyPlanners=admin&&projectId===1&&state.agents.length?[
-    heading('Planejadores do servidor',null,null,'sub'),
-    ...state.agents.map(plannerLine),
-    ['planning','',()=>el('p','Configurados no servidor. Escrevem planos quando você clica em Pedir plano dentro de uma tarefa em A fazer.','note after')]
-  ]:[]
-  return [
-    strip('agents','Agentes',bots.length,proposals&&button(admin?'Conectar bot':'Solicitar bot',()=>addBot()),...rows,
-      !rows.length&&nothing(proposals?'Conecte um bot do OpenBot, Grok Bot, harness de código ou chave de API para conversar nos canais usando @menções.':'Nenhum bot conectado a este projeto.')),
-    (admin||squads.length)&&strip('squads','Equipes',squads.length,admin&&bots.length&&button('Nova equipe',()=>squadForm()),
-      ['squad-hint','',()=>el('p','Atalho para mencionar vários bots de uma vez no canal.','note')],
-      ...squads.map(squad=>{
-        const call=button('Mencionar',()=>mentionSquad(squad))
-        call.ariaLabel='Mencionar equipe '+squad.name
-        return line('squad-'+squad.name,squad,squad.name,[squad.handles.map(h=>'@'+h)],!readOnly()&&call,admin&&button('Editar',()=>squadForm(squad)))
-      }),!squads.length&&nothing('Crie uma equipe para chamar vários bots juntos no canal com um clique.'),
-      ...legacyPlanners),
-    waiting.length&&strip('requests','Pedidos de acesso',waiting.length,null,...waiting.map(requestItem))
-  ].filter(Boolean)
+  const otherReqs=requests.filter(b=>!waiting.includes(b))
+  return [['agents-dash',JSON.stringify([bots,requests,squads,admin,proposals,state.agents,state.transports]),()=>{
+    const wrap=el('div','','dashWrap')
+    const head=el('div','','dashHead')
+    const left=el('div','','dashTitle')
+    const f=fruit()
+    left.append(f)
+    const tBox=el('div')
+    tBox.append(el('h1','Agentes'))
+    const stats=el('div','','dashStats')
+    stats.append(el('span',bots.length+(bots.length===1?' bot ativo':' bots ativos'),'chip m'),
+      el('span',squads.length+(squads.length===1?' equipe':' equipes'),'chip m'))
+    tBox.append(stats)
+    left.append(tBox)
+    const ops=el('div','','dashOps')
+    if(admin&&bots.length)ops.append(button('+ Nova equipe',()=>squadForm(),'pillBtn'))
+    if(proposals)ops.append(button(admin?'+ Conectar bot':'+ Solicitar bot',()=>addBot(),'pillBtn primary'))
+    head.append(left,ops)
+    head.onpointerenter=()=>f.spin(true)
+    head.onpointerleave=()=>f.spin(false)
+    wrap.append(head)
+
+    if(waiting.length){
+      const rSec=el('section','','dashSec')
+      const rH2=el('h2','Pedidos de acesso ');rH2.append(el('span',String(waiting.length)))
+      const rGrid=el('div','','cardGrid')
+      for(const bot of waiting){
+        const card=el('article','','uCard reqCard')
+        const nm=el('div','','uCardName')
+        nm.append(el('b','@'+bot.handle),el('small',bot.platform+' · pedido por '+bot.owner))
+        const top=el('div','','uCardHead')
+        top.append(fruit(),nm)
+        const cOps=el('div','','cardOps')
+        cOps.append(button('Analisar pedido',()=>reviewBot(bot),'main'))
+        card.append(top,el('p',(bot.displayName||'Bot')+(bot.board?' com canal e tarefas.':' só no canal.'),'note'),cOps)
+        rGrid.append(card)
+      }
+      rSec.append(el('div','','dashSecHead'),rGrid)
+      rSec.firstChild.append(rH2)
+      wrap.append(rSec)
+    }
+
+    const bSec=el('section','','dashSec')
+    const bHead=el('div','','dashSecHead')
+    const bH2=el('h2','Bots conectados ');bH2.append(el('span',String(bots.length)))
+    bHead.append(bH2)
+    if(!bots.length&&!otherReqs.length){
+      const empty=el('div','','emptyCard')
+      empty.append(fruit(),el('span',proposals?'Conecte um bot do Grok Bot, OpenBot, harness MCP ou chave de API para trabalhar junto no canal.':'Nenhum bot conectado a este projeto.'))
+      bSec.append(bHead,empty)
+    }else{
+      const bGrid=el('div','','cardGrid')
+      for(const bot of bots)bGrid.append(botCard(bot))
+      for(const req of otherReqs){
+        const card=el('article','','uCard')
+        const status={pending:'Aguardando aprovação',ready:'Aprovado, falta gerar chave',denied:'Recusado'}[req.phase]
+        const top=el('div','','uCardHead')
+        const nm=el('div','','uCardName')
+        nm.append(el('b','@'+req.handle),el('small',req.platform+' · '+req.owner))
+        top.append(fruit(),nm)
+        const chips=el('div','','chips')
+        chips.append(el('span',status,'chip w'))
+        const cOps=el('div','','cardOps')
+        if(req.phase==='ready'&&req.owner===state.name)cOps.append(button('Gerar chave',e=>changeBot({action:'claim',handle:req.handle,platform:req.platform},e.currentTarget),'pillBtn sm primary'))
+        cOps.append(button(req.phase==='denied'?'Dispensar':'Cancelar',e=>{
+          if(confirm('Encerrar a solicitação de @'+req.handle+'?'))changeBot({action:'revoke',handle:req.handle},e.currentTarget)
+        },'pillBtn sm dangerBtn'))
+        card.append(top,chips,cOps)
+        bGrid.append(card)
+      }
+      bSec.append(bHead,bGrid)
+    }
+    wrap.append(bSec)
+
+    if(admin||squads.length){
+      const sSec=el('section','','dashSec')
+      const sHead=el('div','','dashSecHead')
+      const sH2=el('h2','Equipes ');sH2.append(el('span',String(squads.length)))
+      const sTitle=el('div')
+      sTitle.append(sH2,el('p','Atalho para mencionar vários bots de uma vez no canal.','note'))
+      sHead.append(sTitle,...(admin&&bots.length?[button('+ Nova equipe',()=>squadForm(),'pillBtn sm')]:[]))
+      if(!squads.length){
+        const empty=el('div','','emptyCard')
+        empty.append(fruit(),el('span','Crie uma equipe para chamar vários bots juntos no canal com um clique.'))
+        sSec.append(sHead,empty)
+      }else{
+        const sGrid=el('div','','cardGrid')
+        for(const squad of squads){
+          const card=el('article','','uCard')
+          const top=el('div','','uCardHead')
+          const f2=fruit()
+          const nm=el('div','','uCardName')
+          nm.append(el('b',squad.name),el('small',squad.handles.length+(squad.handles.length===1?' bot':' bots')))
+          top.append(f2,nm)
+          card.onpointerenter=()=>f2.spin(true)
+          card.onpointerleave=()=>f2.spin(false)
+          const chips=el('div','','chips')
+          for(const h of squad.handles){
+            const c=el('span','','chip')
+            c.append(mark('@'+h),el('span','@'+h))
+            chips.append(c)
+          }
+          const cOps=el('div','','cardOps')
+          if(!readOnly()){
+            const call=button('Mencionar equipe',()=>mentionSquad(squad),'pillBtn sm soft')
+            call.ariaLabel='Mencionar equipe '+squad.name
+            cOps.append(call)
+          }
+          if(admin)cOps.append(button('Editar',()=>squadForm(squad),'pillBtn sm'))
+          card.append(top,chips,cOps)
+          sGrid.append(card)
+        }
+        sSec.append(sHead,sGrid)
+      }
+      wrap.append(sSec)
+    }
+
+    if(admin&&projectId===1&&state.agents.length){
+      const pSec=el('section','','dashSec')
+      const pH2=el('h2','Planejadores do servidor')
+      pSec.append(pH2,...state.agents.map(a=>plannerLine(a)[2]()),
+        el('p','Configurados no servidor. Escrevem planos quando você clica em Pedir plano dentro de uma tarefa em A fazer.','note'))
+      wrap.append(pSec)
+    }
+    return wrap
+  }]]
 }
 
 const gitLabels={issue:'Criar issue',branch:'Criar branch',pr:'Abrir pull request',comment:'Comentar',merge:'Fazer merge',commit:'Salvar arquivo'}
@@ -3041,7 +3305,9 @@ function gitPage(){
 }
 
 function settings(){
-  fill($('#settings'),view==='github'?gitPage():view==='access'?accessPage():agentsPage())
+  const box=$('#settings')
+  box.classList.toggle('dash',view==='access'||view==='agents')
+  fill(box,view==='github'?gitPage():view==='access'?accessPage():agentsPage())
 }
 const brand=fruit()
 const places={board:'Tarefas',agents:'Agentes',access:'Acessos',github:'Integrações'}
@@ -3049,14 +3315,14 @@ function renderFrame(){
   const small=phone.matches
   const menu=small&&'menu' in shell.dataset
   const finding=searching||!!search.value
-  const picker=$('#projectPicker'),find=$('#find')
+  const picker=$('#projectPicker'),find=$('#find'),pbtn=$('#projectBtn')
   const home=$(small?'.top':'aside')
   if(picker.parentElement!==home){
     const focused=document.activeElement
     home.prepend(picker,find)
     if(picker.contains(focused)||find.contains(focused))focused.focus()
   }
-  const holds=small?home:picker
+  const holds=small?home:pbtn
   if(brand.parentElement!==holds){
     holds.prepend(brand)
     brand.spin(true)
