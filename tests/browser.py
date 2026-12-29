@@ -2022,11 +2022,19 @@ def talk(browser,url,width):
 
 
 MARKS="""()=>[...document.querySelectorAll('#messages article')].map(row=>{
-  const body=row.lastElementChild,box=body.getBoundingClientRect(),style=getComputedStyle(body)
+  const body=row.lastElementChild
+  const line=[body,...body.querySelectorAll('*')].find(node=>getComputedStyle(node).borderLeftStyle!=='none')||body
+  const box=line.getBoundingClientRect(),style=getComputedStyle(line)
   const range=document.createRange()
+  const byline=row.querySelector('.byline')
+  const name=Math.max(...[...byline.children].map(node=>{
+    range.selectNodeContents(node)
+    const right=node.getBoundingClientRect().right
+    return node.matches('svg')?right:Math.min(right,range.getBoundingClientRect().right)
+  }))
   range.selectNodeContents(body.querySelector('p'))
   const quote=body.querySelector('.quote')
-  const flow=[...body.children].filter(node=>getComputedStyle(node).position==='static')
+  const tools=body.querySelector('.tools'),place=tools&&tools.getBoundingClientRect()
   return {
     tone:row.classList.contains('b'),
     marked:style.borderLeftStyle!=='none',
@@ -2035,7 +2043,13 @@ MARKS="""()=>[...document.querySelectorAll('#messages article')].map(row=>{
     text:range.getBoundingClientRect().left-row.getBoundingClientRect().left,
     right:box.right,
     above:quote&&quote.getBoundingClientRect().top+parseFloat(getComputedStyle(quote).paddingTop)-box.top,
-    below:box.bottom-flow.at(-1).getBoundingClientRect().bottom,
+    below:box.bottom-[...body.querySelectorAll('p,.tie')].at(-1).getBoundingClientRect().bottom,
+    height:box.height,
+    name:box.left-name,
+    under:box.top-byline.getBoundingClientRect().bottom,
+    open:!!tools&&getComputedStyle(tools).opacity==='1'&&getComputedStyle(tools).position==='static',
+    drop:tools&&place.top-box.bottom,
+    shift:tools&&place.left-range.getBoundingClientRect().left,
     tools:[...body.querySelectorAll('.tools')].every(node=>node.offsetParent===row)
   }
 })"""
@@ -2061,7 +2075,7 @@ def replies(browser,url,width):
             expect(found.locator('.quote')).to_have_text(quote)
         else:
             expect(found.locator('.quote')).to_have_count(0)
-        expect(found.locator('xpath=./div[2]')).to_have_css('border-left-width','2px' if marked else '0px')
+        expect(found.locator('.mine')).to_have_count(1 if marked else 0)
 
     def seen(text,for_ana,for_bia,marked=None):
         shown(ana,text,for_ana,marked is ana)
@@ -2116,7 +2130,7 @@ def replies(browser,url,width):
     to_chat(third)
     for p in (ana,bia,third):
         expect(row(p,'Plano lido.').locator('.quote')).to_contain_text('em resposta a Grok: ')
-        expect(row(p,'Plano lido.').locator('xpath=./div[2]')).to_have_css('border-left-width','0px')
+        expect(row(p,'Plano lido.').locator('.mine')).to_have_count(0)
     third.context.close()
 
     say(admin,'@editor revisa o título?')
@@ -2125,7 +2139,21 @@ def replies(browser,url,width):
     say(admin,'Outro aviso.')
     say(member,'Título aprovado.',replyTo=title)
     seen('Título aprovado.','em resposta a você: @editor revisa o título?','em resposta a Ana: @editor revisa o título?',ana)
-    for p,count in ((ana,3),(bia,1)):
+
+    engineer=admin.post("bots",action="add",handle="assistente-engenharia",displayName="Assistente de Engenharia",board=True,platform="MCP")["token"]
+    call(url,engineer,"send",text='Certo.',requestId='certo',replyTo=title)
+    seen('Certo.','em resposta a você: @editor revisa o título?','em resposta a Ana: @editor revisa o título?',ana)
+
+    key=crew.deliver('Aviso de férias','Primeira versão.')
+    member.act("revise",id=key,version=2,text="Falta a data.")
+    crew.again(key,3,'Segunda versão.')
+    admin.act("revise",id=key,version=5,text="Falta o saldo.")
+    crew.again(key,6,'Terceira versão.')
+    seen('Primeira versão.',None,None)
+    seen('Segunda versão.','em resposta a Bia: Falta a data.','em resposta a você: Falta a data.',bia)
+    seen('Terceira versão.','em resposta a você: Falta o saldo.','em resposta a Ana: Falta o saldo.',ana)
+
+    for p,count in ((ana,5),(bia,2)):
         p.mouse.move(2,2)
         rows=p.evaluate(MARKS)
         marked=[found for found in rows if found["marked"]]
@@ -2135,14 +2163,35 @@ def replies(browser,url,width):
         for found in marked:
             assert found["edge"]=='2px rgb(255, 209, 46)' and abs(found["gap"]-12)<.1,found
             assert abs(found["above"])<.1 and abs(found["below"])<.1,found
+            assert found["under"]>=-.1 if width<=860 else found["name"]>=8,found
         assert not p.evaluate(OVERFLOW)
     assert {found["tone"] for p in windows for found in p.evaluate(MARKS) if found["marked"]}=={True,False}
+
+    if width<=860:
+        for text in ('Certo.','Terceira versão.'):
+            touched=row(ana,text)
+            place=touched.evaluate("node=>[...document.querySelectorAll('#messages article')].indexOf(node)")
+            before=ana.evaluate(MARKS)[place]
+            assert before["marked"] and not before["open"],before
+            touched.locator('p').click()
+            expect(touched).to_have_class(re.compile(r'\bon\b'))
+            after=ana.evaluate(MARKS)[place]
+            assert after["open"] and after["drop"]>=-.1 and abs(after["shift"])<.1,after
+            assert abs(after["height"]-before["height"])<.1 and abs(after["below"])<.1,(before,after)
+            assert not ana.evaluate(OVERFLOW)
+            touched.locator('p').click()
+            expect(touched).not_to_have_class(re.compile(r'\bon\b'))
+
+    kept=[row(ana,'Certo.').element_handle(),row(ana,'Certo.').locator('.mine').element_handle()]
+    say(member,'Chegou mais uma fala.')
+    expect(row(ana,'Chegou mais uma fala.')).to_have_count(1)
+    assert all(node.evaluate("node=>node.isConnected") for node in kept)
 
     tool(ana,row(ana,'Sexta-feira.'),'Ver conversa')
     context=ana.locator('dialog article')
     expect(context).to_have_count(2)
     expect(context.locator('.quote')).to_have_count(0)
-    assert context.evaluate_all("nodes=>nodes.every(node=>getComputedStyle(node.lastElementChild).borderLeftStyle==='none')")
+    expect(context.locator('.mine')).to_have_count(0)
     ana.click('#close')
 
     n=0
