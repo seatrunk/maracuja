@@ -21,6 +21,7 @@
    <label class="field" id="recovery" hidden>E-mail<input id="email" type="email" autocomplete="email"></label>
    <label class="field">Usuário<input id="username" autocomplete="username" minlength="2" maxlength="32" required></label>
    <label class="field">Senha<input id="password" type="password" autocomplete="current-password" minlength="12" required></label>
+   <label class="field" id="totpField" hidden>Código 2FA (6 dígitos ou recuperação)<input id="totp" autocomplete="one-time-code" maxlength="16"></label>
   </div>
   <p role="alert" class="error" id="login-error"></p>
   <div class="actions"><button class="main" id="enter">Entrar</button><button type="button" class="act" id="join">Tenho um convite</button><button type="button" class="act" id="forgot" hidden>Esqueci a senha</button></div>
@@ -36,14 +37,23 @@
   <div class="projectPicker" id="projectPicker"><span id="currentProject"></span><select id="workspace" aria-label="Projeto atual"></select></div>
   <div class="find" id="find"><input type="search" id="search" placeholder="Buscar" aria-label="Buscar tarefas" autocomplete="off"><kbd>/</kbd><button type="button" class="act" id="clearSearch" hidden>Limpar</button></div>
   <nav aria-label="Projeto">
-   <button data-view="board">Quadro</button>
+   <button data-view="board">Tarefas</button>
    <button data-view="agents">Agentes<b id="requestCount" hidden></b></button>
    <button data-view="access" hidden>Acessos</button>
    <button data-view="github" hidden>Integrações<b id="gitCount" hidden></b></button>
   </nav>
   <nav id="channels" aria-label="Canais"><button class="act" id="addChannel" hidden>Novo canal</button></nav>
-  <div id="team"><button class="act" id="invite" hidden>Convidar</button></div>
-  <div class="profile"><strong id="who"></strong><span id="role"></span><button id="exit">Sair</button></div>
+  <div id="team"><button type="button" class="btnInvite" id="invite" hidden><svg class="icInv" viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 16v-1a3 3 0 0 0-3-3H5.5a3 3 0 0 0-3 3v1"/><circle cx="7.5" cy="6.5" r="2.6"/><path d="M15.5 7v5M13 9.5h5"/></svg><span>Convidar</span></button></div>
+  <div class="profileWrap">
+   <div class="profile">
+    <button type="button" class="profileCard" id="openProfile" title="Editar perfil, foto, senha e 2FA">
+     <span class="avatar" id="myAvatar" aria-hidden="true"></span>
+     <span class="profileMeta"><strong id="who"></strong><span id="role"></span></span>
+    </button>
+    <button type="button" id="exit" class="exitBtn">Sair</button>
+   </div>
+   <span class="appVer" id="appVersion"></span>
+  </div>
  </aside>
  <header class="top">
   <span class="grow" id="place"></span>
@@ -83,7 +93,7 @@
    <div class="decide" id="decide" hidden></div>
   </dialog>
  </main>
- <nav class="dock" aria-label="Principal"><button data-view="board">Quadro</button><button data-view="chat">Conversa</button><button id="menu">Menu<b id="menuCount" hidden></b></button></nav>
+ <nav class="dock" aria-label="Principal"><button data-view="board">Tarefas</button><button data-view="chat">Conversa</button><button id="menu">Menu<b id="menuCount" hidden></b></button></nav>
  <p id="connection" role="status" hidden>Sem conexão. Tentando de novo.</p>
 </div>
 <div id="toast" hidden role="alert"></div>

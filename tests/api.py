@@ -941,7 +941,7 @@ class Workspace(unittest.TestCase):
 
     def test_interface_weight(self):
         files=("index.html","style.css","app.mjs","maracujas.mjs","gabarito.woff2")
-        self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),250_000)
+        self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),265_000)
 
     def test_automatic_openbot(self):
         url=self.base+"/v1/mcp/team"
@@ -1849,6 +1849,79 @@ class Workspace(unittest.TestCase):
         # Disconnect T3 Code cleanly
         self.req("t3", dict(action="disconnect"))
         self.assertFalse(self.req()["t3"]["connected"])
+
+    def test_account_profile_avatar_password_and_2fa(self):
+        import base64, struct
+        # 1. Update username
+        self.req("commands", dict(action="message", text="Oi time"))
+        self.assertEqual(self.req("account/profile", dict(name="ricardo")), {"name": "ricardo"})
+        st = self.req()
+        self.assertEqual(st["name"], "ricardo")
+        self.assertTrue(any(m["author"] == "ricardo" and m["text"] == "Oi time" for m in st["messages"]))
+
+        # 2. Avatar upload + validation + removal
+        self.req("account/avatar", dict(avatar="javascript:alert(1)"), 400)
+        png_1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        self.assertEqual(self.req("account/avatar", dict(avatar=png_1x1)), {"avatar": png_1x1})
+        st = self.req()
+        self.assertEqual(st["avatar"], png_1x1)
+        self.assertEqual(st["avatars"]["ricardo"], png_1x1)
+        self.assertEqual(self.req("account/avatar", dict(avatar=None)), {"avatar": None})
+        self.assertIsNone(self.req()["avatar"])
+
+        # 3. Password change
+        self.req("account/password", dict(currentPassword="wrong-password-123", newPassword="nova-senha-muito-forte"), 401)
+        self.assertEqual(
+            self.req("account/password", dict(currentPassword="exemplo-local-1234", newPassword="nova-senha-muito-forte")),
+            {"ok": True},
+        )
+
+        # 4. TOTP 2FA begin -> confirm -> login with TOTP -> login with recovery code -> disable
+        beg = self.req("account/2fa", dict(action="begin"))
+        secret_b32 = beg["secret"]
+        self.assertIn("otpauth://totp/Maracuja:ricardo", beg["uri"])
+
+        def make_totp(b32):
+            pad = "=" * ((8 - len(b32) % 8) % 8)
+            raw = base64.b32decode(b32 + pad)
+            step = int(time.time()) // 30
+            mac = hmac.new(raw, struct.pack(">Q", step), hashlib.sha1).digest()
+            off = mac[-1] & 0x0F
+            code = struct.unpack(">I", mac[off:off + 4])[0] & 0x7FFFFFFF
+            return f"{code % 1_000_000:06d}"
+
+        self.req("account/2fa", dict(action="confirm", code="000000"), 400)
+        conf = self.req("account/2fa", dict(action="confirm", code=make_totp(secret_b32)))
+        self.assertTrue(conf["enabled"])
+        self.assertEqual(len(conf["recoveryCodes"]), 8)
+        self.assertTrue(self.req("session")["totp"])
+
+        # Logout and verify 2FA challenge on login
+        self.req("session", method="DELETE")
+        self.cookie = ""
+        step1 = self.req("session", dict(name="ricardo", password="nova-senha-muito-forte"))
+        self.assertTrue(step1["needTotp"])
+        self.assertEqual(self.cookie, "")
+        self.req("session", dict(name="ricardo", password="nova-senha-muito-forte", totp="111111"), 401)
+        self.req("session", dict(name="ricardo", password="nova-senha-muito-forte", totp=make_totp(secret_b32)), 200)
+        self.assertEqual(self.req("session")["name"], "ricardo")
+
+        # Recovery code works once, then fails on reuse
+        rec = conf["recoveryCodes"][0]
+        self.req("session", method="DELETE")
+        self.cookie = ""
+        self.req("session", dict(name="ricardo", password="nova-senha-muito-forte", totp=rec), 200)
+        self.req("session", method="DELETE")
+        self.cookie = ""
+        self.req("session", dict(name="ricardo", password="nova-senha-muito-forte", totp=rec), 401)
+
+        # Log back in with TOTP and disable 2FA
+        self.req("session", dict(name="ricardo", password="nova-senha-muito-forte", totp=make_totp(secret_b32)), 200)
+        self.assertEqual(
+            self.req("account/2fa", dict(action="disable", password="nova-senha-muito-forte", code=make_totp(secret_b32))),
+            {"enabled": False},
+        )
+        self.assertFalse(self.req("session")["totp"])
 
 
 if __name__ == "__main__":

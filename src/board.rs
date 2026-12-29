@@ -45,6 +45,26 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
     if !has_email {
         tx.execute("ALTER TABLE users ADD COLUMN email TEXT", [])?;
     }
+    for (col, ty) in [
+        ("avatar", "TEXT"),
+        ("totp_secret", "BLOB"),
+        ("totp_pending", "BLOB"),
+    ] {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('users') WHERE name=?)",
+            [col],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            tx.execute(&format!("ALTER TABLE users ADD COLUMN {col} {ty}"), [])?;
+        }
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS user_recovery_codes(
+            uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            code BLOB NOT NULL,
+            PRIMARY KEY(uid, code));",
+    )?;
     tx.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS user_email ON users(email COLLATE NOCASE) WHERE email IS NOT NULL",
         [],
@@ -322,15 +342,19 @@ pub async fn state(
         let u = auth::user(db, &h)?;
         let people = db.prepare_cached("SELECT name FROM users WHERE admin=1 OR id IN (SELECT uid FROM access WHERE pid=?) ORDER BY name")?
             .query_map([u.pid],|row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let avatars: serde_json::Map<String, Value> = db
+            .prepare_cached("SELECT name,avatar FROM users WHERE avatar IS NOT NULL AND (admin=1 OR id IN (SELECT uid FROM access WHERE pid=?))")?
+            .query_map([u.pid], |r| Ok((r.get::<_, String>(0)?, Value::String(r.get::<_, String>(1)?))))?
+            .collect::<rusqlite::Result<_>>()?;
         let channels=channels::list(db,u.pid)?;
         let channel=q.channel.filter(|id|channels.iter().any(|c| c["id"]==*id))
             .or_else(||channels.first()?.get("id")?.as_i64()).ok_or(Error(500,"Projeto sem canal."))?;
         let shared = snapshot(db, &cache,u.pid,channel)?;
         let private = json!({
             "channels":channels,"channelId":channel,"integrations":github::summary(db,&u)?,"t3":t3::summary(db,&u)?,"project":projects::details(db,&u)?,"projects":projects::list(db,&u)?,
-            "bots":bots::roster(db,u.pid,u.admin,Some(u.id))?,"members":people.len(),"people":people,"agents":providers.available(u.admin && u.pid==1),
+            "bots":bots::roster(db,u.pid,u.admin,Some(u.id))?,"members":people.len(),"people":people,"avatars":avatars,"agents":providers.available(u.admin && u.pid==1),
             "transports":(u.admin && u.pid==1).then(||json!({"OpenBot":providers.transport("OpenBot"),"GrokBot":providers.transport("GrokBot")})),
-            "github":u.admin && u.pid==1 && providers.github_ready(),"name":u.name,"admin":u.admin
+            "github":u.admin && u.pid==1 && providers.github_ready(),"name":u.name,"email":u.email,"avatar":u.avatar,"totp":u.totp,"admin":u.admin
         })
         .to_string();
         let body = format!("{{{shared},{}", &private[1..]);

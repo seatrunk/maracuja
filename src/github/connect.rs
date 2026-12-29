@@ -452,6 +452,8 @@ mod tests {
             name: "Ricardo".into(),
             proposals: true,
             email: None,
+            avatar: None,
+            totp: false,
         };
         // GitHub need not include the public flag in the conversion response.
         let reply = json!({"owner":{"login":"Seatrunk"},"slug":"maracuja-test","client_id":"Iv1.client","client_secret":"fake-test-secret","pem":"ignore","webhook_secret":"ignore"});
