@@ -557,6 +557,15 @@ pre{font:14px/22px ui-monospace,monospace;color:var(--meio);white-space:pre-wrap
 .colMoreBtn b{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:20px;padding:0 7px;border-radius:999px;background:#ffd12e22;color:var(--maracuja);font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
 .colMoreBtn svg{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;transition:transform 180ms var(--ease)}
 .colMoreBtn[data-open="1"] svg{transform:rotate(180deg)}
+.taskEdit{display:grid;gap:12px;padding:16px;border-radius:12px;background:var(--sombra);border:1px solid #17150e1c}
+.taskEdit h3{font-size:15px;line-height:20px;font-weight:700;margin:0}
+.taskEdit textarea{width:100%;padding:10px 12px;border-radius:8px;background:var(--papel);border:1px solid #17150e26;color:var(--semente);font:inherit;line-height:22px;resize:vertical;min-height:92px}
+.taskEdit textarea:focus{outline:2px solid var(--semente);outline-offset:1px}
+.taskEdit fieldset{display:flex;flex-wrap:wrap;gap:6px}
+.taskEdit label{display:inline-flex;align-items:center;padding:5px 12px;border-radius:999px;background:var(--papel);border:1px solid #17150e22;font-size:13px;font-weight:600;color:var(--casca);cursor:pointer}
+.taskEdit label input{position:absolute;opacity:0;pointer-events:none}
+.taskEdit label:has(:checked){background:var(--semente);border-color:var(--semente);color:var(--maracuja)}
+.taskEditOps{display:flex;justify-content:flex-end;align-items:center;gap:14px}
 .langRow{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;margin-top:12px;border-radius:9px;background:var(--r2);border:1px solid var(--linha)}
 .langBtn{display:inline-flex!important;align-items:center;justify-content:center;gap:5px;padding:4px 6px!important;border-radius:6px;font-size:12px;line-height:16px;font-weight:700;color:var(--meio)!important;transition:background-color 140ms var(--ease),color 140ms var(--ease),transform 120ms var(--ease)}
 .langBtn:hover{color:var(--texto)!important}

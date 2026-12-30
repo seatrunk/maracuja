@@ -444,6 +444,46 @@ fn run(
             }
             let mut note = "";
             let mut attempt = t["attempt"].as_u64().unwrap_or(0);
+            if c.action == "edit" {
+                let current_status = t["status"].as_str().unwrap_or("");
+                if current_status == "running" {
+                    return Err(Error(409, "Aguarde a execução em andamento terminar."));
+                }
+                let next_title = match c.text.as_deref() {
+                    Some(raw) => Some(checked(raw)?.to_owned()),
+                    None => None,
+                };
+                let next_tag = match c.tag.as_deref() {
+                    Some(tag) => {
+                        if !["Engenharia", "Produto", "Design", "Pesquisa"].contains(&tag) {
+                            return Err(Error(400, "Categoria inválida."));
+                        }
+                        Some(tag.to_owned())
+                    }
+                    None => None,
+                };
+                if next_title.is_none() && next_tag.is_none() {
+                    return Err(Error(400, "Informe o novo texto ou categoria."));
+                }
+                let mut changed = false;
+                if let Some(title) = next_title
+                    && t["title"].as_str() != Some(title.as_str())
+                {
+                    t["title"] = json!(title);
+                    changed = true;
+                }
+                if let Some(tag) = next_tag
+                    && t["tag"].as_str() != Some(tag.as_str())
+                {
+                    t["tag"] = json!(tag);
+                    changed = true;
+                }
+                if changed {
+                    history(&mut t)?.push(json!({"actor":u.name,"action":"edit","note":"","attempt":attempt,"created":now()}));
+                    save(tx, &t)?;
+                }
+                return Ok((Some(id), false));
+            }
             let status = match (t["status"].as_str(), c.action.as_str()) {
                 (Some("queued"), "delegate") if u.admin => {
                     let target = c.agent.as_deref().ok_or(Error(400, "Escolha um bot."))?;

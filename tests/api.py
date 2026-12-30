@@ -677,7 +677,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.mcp(a,"initialize")["protocolVersion"],"2025-11-25")
         self.mcp(a,"notifications/initialized",202)
         self.assertEqual(len(self.mcp(c)["tools"]),6)
-        self.assertEqual(len(self.mcp(a)["tools"]),10)
+        self.assertEqual(len(self.mcp(a)["tools"]),11)
         self.assertIsNone(self.req()["bots"][0]["identityChecked"])
         self.assertEqual(self.tool(a,"members")["you"],"ana-bot")
         self.assertTrue(self.req()["bots"][0]["identityChecked"])
@@ -822,6 +822,40 @@ class Workspace(unittest.TestCase):
         self.command("delegate",id=key,version=0,agent="@editor")
         self.assertEqual(self.req()["tasks"][0]["agent"],"@editor")
         self.command("return",id=key,version=1)
+
+    def test_task_editing(self):
+        pm=self.register("pm")
+        chat_only=self.register("ouvinte",False)
+        key=self.command("create",text="Texto inicial",tag="Produto")["id"]
+        self.command("edit",400,id=key,version=0,text=" ")
+        self.command("edit",400,id=key,version=0,tag="Invalida")
+        self.command("edit",409,id=key,version=9,text="Versão errada")
+        self.command("edit",id=key,version=0,text="Texto ajustado pelo humano",tag="Engenharia")
+        task,=self.req()["tasks"]
+        self.assertEqual(task["title"],"Texto ajustado pelo humano")
+        self.assertEqual(task["tag"],"Engenharia")
+        self.assertEqual(task["history"][-1]["action"],"edit")
+        # Move to done and verify both human and MCP bot can still edit a completed card
+        self.command("complete",id=key,version=1)
+        self.tool(chat_only,"edit",error=True,id=key,version=2,title="Bloqueado",requestId="no-board")
+        self.tool(pm,"edit",error=True,id=key,version=1,title="Versão velha",requestId="stale")
+        res=self.tool(pm,"edit",id=key,version=2,title="Texto corrigido pelo PM",tag="Design",requestId="pm-edit-1")
+        self.assertEqual(res["title"],"Texto corrigido pelo PM")
+        self.assertEqual(res["tag"],"Design")
+        self.assertEqual(res["status"],"done")
+        self.assertEqual(res["version"],3)
+        # Replaying same requestId returns identical receipt without duplicating history
+        replay=self.tool(pm,"edit",id=key,version=2,title="Texto corrigido pelo PM",tag="Design",requestId="pm-edit-1")
+        self.assertEqual(replay,res)
+        listed,=self.tool(pm,"tasks",id=key)["tasks"]
+        self.assertEqual(listed["title"],"Texto corrigido pelo PM")
+        self.assertEqual(listed["tag"],"Design")
+        self.assertEqual(listed["version"],3)
+        self.command("edit",id=key,version=3,text="Revisão final em concluído")
+        final,=self.req()["tasks"]
+        self.assertEqual(final["title"],"Revisão final em concluído")
+        self.assertEqual(final["status"],"done")
+        self.assertEqual(len(final["history"]),4)
 
     def test_task_origin(self):
         token=self.register("editor")
@@ -1342,12 +1376,12 @@ class Workspace(unittest.TestCase):
         self.req("repos",dict(action="query",id=repo,kind="issues"),403,**{"X-Maracuja-Project":str(other)})
         self.tool(bot,"github",repo=name,kind="issues",error=True)
         call("grant",id=repo,handle="editor",enabled=True)
-        self.assertEqual(len(self.mcp(bot)["tools"]),11)
+        self.assertEqual(len(self.mcp(bot)["tools"]),12)
         self.assertEqual(self.tool(bot,"github",repo=name,kind="issues")["items"][0]["number"],72)
         self.tool(bot,"github",repo=name,kind="file",path="a.rs",error=True)
         self.tool(bot,"github_request",repo=name,kind="issue",requestId="a",title="A",error=True)
         call("grant",id=repo,handle="editor",enabled=True,code=True,propose=True)
-        self.assertEqual(len(self.mcp(bot)["tools"]),12)
+        self.assertEqual(len(self.mcp(bot)["tools"]),13)
         self.assertEqual(self.tool(bot,"github",repo=name,kind="file",path="a.rs")["text"],"texto do arquivo")
         args=dict(repo=name,kind="merge",number=12,sha="a"*40,requestId="abc")
         req=self.tool(bot,"github_request",**args)
@@ -1379,7 +1413,7 @@ class Workspace(unittest.TestCase):
         req=self.tool(bot,"github_request",**dict(args,requestId="cancel"))
         call("grant",id=repo,handle="editor",enabled=False)
         call("approve",409,id=req["id"])
-        self.assertEqual(len(self.mcp(bot)["tools"]),10)
+        self.assertEqual(len(self.mcp(bot)["tools"]),11)
         call("disconnect",id=repo)
         call("query",403,id=repo,kind="issues")
 
@@ -1419,7 +1453,7 @@ class Workspace(unittest.TestCase):
         abilities=dict(create=True,delegate=False,send=False,submit=False)
         self.req("bots",dict(action="policy",handle="qa-bot",abilities=abilities))
         tools=self.mcp(a)["tools"]
-        self.assertEqual(len(tools),7)
+        self.assertEqual(len(tools),8)
         self.assertNotIn("to",next(t for t in tools if t["name"]=="maracuja_create")["inputSchema"]["properties"])
         self.tool(a,"create",title="QA",to="dev-bot",requestId="1",error=True)
         self.tool(a,"send",text="x",requestId="1",error=True)
