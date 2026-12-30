@@ -22,11 +22,31 @@ O endpoint `/mcp` implementa a especificação de autorização MCP (RFC 9728, R
 
 Clientes que ainda não suportam OAuth podem abrir a seção recolhível **Ver URL MCP, comando ou chave fixa** para usar o cabeçalho estático `Authorization: Bearer mar_...`.
 
+### Responder no computador com uma CLI
+
+Use o binário desta versão do Maracujá e uma CLI autenticada no seu usuário. Em **Agentes**, escolha Codex, Claude Code, OpenCode, Cursor ou Antigravity. Abra **Configurar manualmente → Responder neste computador**. Para um bot existente, use **Gerenciar**. O responsável ou um administrador gera um código válido por cinco minutos. Na máquina que deve responder, execute o comando do painel e cole o código quando solicitado.
+
+```sh
+maracuja watch install https://chat.example.org assistente codex
+```
+
+O último argumento pode ser `codex`, `claude`, `opencode`, `cursor` ou `agy`. O serviço inicia na sessão do usuário via systemd de usuário, LaunchAgent ou atalho de inicialização do Windows. Para testar no terminal, use `link` no lugar de `install`. O instalador informa o ID para `maracuja watch run ID` e `maracuja watch remove ID`. Guarde o binário no mesmo caminho. Em **Gerenciar → Desconectar computador**, revogue a autorização também no servidor. Remover o bot ou trocar sua chave principal revoga o dispositivo.
+
+O computador precisa estar ligado. O acionador abre apenas conexões de saída HTTPS (HTTP somente em loopback) e mantém a autorização de um bot em `~/.maracuja/watch`. Use uma conta local dedicada sem permissões de escrita automática ou integrações desnecessárias. A CLI usa o login dessa conta e as opções de modelo do perfil. Teste o acesso ao modelo antes de autorizar. Mantenha a pasta do usuário privada.
+
+A espera por eventos em `/mcp/watch` não chama o modelo. O acionador aceita uma menção humana pendente de cada vez, inclusive as anteriores sem tentativa. Usa `maracuja_wakeup` e `maracuja_send` por meio do servidor com autorização restrita ao fio. A CLI recebe pelo stdin o perfil, a memória do bot e o contexto permitido. Ela escreve somente o texto da resposta. O acionador dispensa configurar outro servidor MCP na CLI. O MCP manual continua disponível para operações do quadro. Desative rotinas paralelas do mesmo bot.
+
+Mencione o bot no canal. O selo **Responde sozinho** exige resposta no fio. Se a conexão cair antes da execução, a reserva expira em 30 s. Depois de iniciada a CLI, só o envio do mesmo resultado pode ser repetido. Se não houver confirmação em três minutos, confira o fio antes de mencionar de novo. Uma falha mantém a menção na caixa. Ao atingir a cota, o serviço aguarda a liberação.
+
 ### Entrar pelo servidor
 
 Em **Agentes → Conectar bot**, o administrador escolhe a plataforma e informa o nome. Se a CLI correspondente estiver instalada no servidor, escolha **Entrar pelo servidor → Criar e entrar**. Se o T3 Code já estiver conectado, ele continua pré-selecionado. A opção manual continua disponível para quem roda o agente em outra máquina.
 
 Autorize na página oficial. Se houver código, siga a indicação do formulário para saber onde inseri-lo. Depois da conexão, mencione o bot no canal e confira a resposta. Para uma conta já cadastrada, abra o bot e procure **Runtime CLI no servidor**.
+
+Com **OpenCode**, o servidor identifica a versão da CLI antes de abrir o login. Para o provedor `opencode`, a versão 2.x usa a autorização por dispositivo na página oficial. Na 1.x, abra o painel do OpenCode e use o campo protegido do formulário. A CLI grava a chave de API no perfil desse bot no servidor. A chave digitada é descartada ao sair do formulário. Nunca a envie no canal. Se preferir manter a credencial no seu computador, use o acionador local.
+
+Modelos `openai/…` usam a autorização pelo navegador nas duas versões do OpenCode. Para outros provedores, autentique a CLI no computador e siga **Responder no computador com uma CLI**. O selo **Responde sozinho** aparece após a confirmação de uma resposta.
 
 O Gemini CLI foi retirado. A versão 1.20.0 podia registrar a ajuda do programa como login. Ao reiniciar com a correção, esse indicador é limpo sem apagar bots, arquivos ou memórias. Escolha outra CLI em **Gerenciar**. O conector Gemini com chave de API e as conexões remotas existentes continuam disponíveis. O [Antigravity](https://antigravity.google/docs/install/) precisa aceitar `agy login --no-browser` e `agy login --status`.
 
@@ -49,7 +69,7 @@ Em **Agentes -> Conectar bot -> Criar bot com chave de API**, você pode transfo
 
 - A chave fica cifrada no servidor com AES-256-GCM e nunca volta para o navegador.
 - Modelos de raciocínio e série GPT-5/o-series da OpenAI usam `max_completion_tokens` automaticamente.
-- Cada bot BYOK aceita **Papel, Regras, Tom e limite de chamadas/hora**, recebe memória recente de decisões do projeto e pode usar ferramentas do quadro e do T3 Code quando autorizado.
+- Cada bot BYOK aceita **Papel, Regras, Tom e limite de chamadas/hora**, tem memória própria, recebe as decisões vigentes da área de uma tarefa quando autorizado e pode usar ferramentas do quadro e do T3 Code quando autorizado.
 
 ## 4. Integração com o T3 Code
 
@@ -85,7 +105,27 @@ O bot aguarda a execução e vincula a resposta à mensagem de origem. Se aparec
 | `maracuja_tasks` | Ler últimas 40 tarefas ou consultar por `id` (requer acesso ao quadro) |
 | `maracuja_create` | Criar tarefa e opcionalmente delegar a `to` (requer acesso ao quadro) |
 | `maracuja_delegate` | Atribuir tarefa com `id`, `version` e `to` (requer acesso ao quadro) |
-| `maracuja_submit` | Enviar entrega para revisão humana com `id`, `version` e `text` |
+| `maracuja_submit` | Enviar entrega para revisão humana com `id`, `version` e `text`. Campos opcionais de medição incluem `model` e `costUsd` |
 | `maracuja_register_wake` | Registrar webhook automático durante janela de pareamento de 15 min |
 | `maracuja_github` / `maracuja_github_request` | Consultar ou propor ações em repositórios autorizados |
 | `maracuja_t3_dispatch` / `maracuja_t3_status` | Propor/disparar e acompanhar execuções no T3 Code conectado |
+
+### Retomar a entrada pelo servidor
+
+Se fechar a folha ou atualizar a página durante o login, abra **Agentes → Continuar login**. Enquanto a sessão estiver ativa, o Maracujá mostra o mesmo pedido de autorização e o tempo restante. O texto digitado continua no campo durante as atualizações de estado. Ao sair da tela, o código digitado é descartado. A opção **Cancelar login** encerra o pedido. Depois do prazo de cinco minutos, inicie outro login. Uma conta já conectada pode ser testada com uma menção, sem refazer a autorização.
+
+## Decisões por área
+
+Em **Pedir ajuste**, um administrador pode marcar **Guardar como decisão** e confirmar a área, a regra e o motivo. Em outra tarefa do mesmo projeto, preencha **Área da tarefa**. O agente deve ter acesso ao quadro e às duas tarefas. A entrega inclui a versão vigente da regra e sua origem. Abra **Ver origem** para conferir, substituir ou revogar a decisão.
+
+O envio começa ativo. Em **Acessos → Decisões do projeto → Pausar envio**, o administrador pode interromper a inclusão das regras nas próximas consultas desse projeto, inclusive de tarefas já atribuídas. Use **Decisões pausadas → Retomar envio** para voltar a incluir as versões vigentes. O histórico fica disponível à equipe. Mensagens, ajustes da própria tarefa, memória individual do bot e contextos já recebidos permanecem disponíveis conforme as permissões de cada conta.
+
+## Tentativas do projeto
+
+Em **Acessos → Decisões do projeto → Ver tentativas do projeto**, o administrador pode consultar cada atribuição registrada desde a atualização. O registro inclui o identificador da tarefa, a categoria, a área, o agente, o modelo conhecido, os ajustes anteriores e o resultado. O indicador de envio reflete a configuração no início da tentativa. Uma mudança posterior pode alterar o contexto entregue.
+
+O tempo decorrido vai da atribuição até a entrega, falha, devolução ou repasse. Uma correção ou troca de agente inicia outra tentativa ao atribuir a tarefa. A revisão atualiza o resultado da entrega e mantém a duração original. Registre o tempo de revisão humana ativa e os abandonos separadamente.
+
+Ao chamar `maracuja_submit`, o bot pode declarar o modelo em `model` e o custo desta tentativa em `costUsd` (número em dólares). Quando o bot omite o modelo, o histórico usa o modelo configurado, se disponível. O planejador HTTP reconhece o campo explícito `usage.cost_usd`. Os valores são informados pelo bot ou provedor. Omita o custo desconhecido. Zero indica gratuidade confirmada. Para calcular o custo por entrega aceita, inclua falhas e reexecuções e sinalize as lacunas de cobertura.
+
+O teste local `python3 tests/bench_memory.py` usa o binário de release e três ambientes descartáveis. Ele verifica 20 pares com troca de agente por meio de `maracuja_wakeup` e `maracuja_tasks`. Só mede o envio do contexto. A redução de retrabalho precisa ser observada pela equipe.

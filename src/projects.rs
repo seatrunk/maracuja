@@ -80,6 +80,11 @@ pub fn details(db: &Connection, u: &auth::User) -> rusqlite::Result<Value> {
     )?;
     let mut data =
         json!({"squads":squads,"id":pid,"role":u.role,"proposals":u.proposals,"requests":requests});
+    data["shareDecisions"] = json!(db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM decision_pauses WHERE pid=?)",
+        [pid],
+        |row| row.get::<_, bool>(0)
+    )?);
     if u.admin {
         data["invitations"]=json!(rows(db,"SELECT json_object('id',e.id,'email',e.recipient,'expires',i.expires,'role',i.role,'proposals',i.proposals)
             FROM email_invites e JOIN invites i USING(token) WHERE e.pid=? AND i.expires>unixepoch() ORDER BY e.id DESC",[pid])?);
@@ -114,7 +119,9 @@ impl Grant {
 #[serde(deny_unknown_fields)]
 pub struct Change {
     action: String,
+    #[serde(default)]
     name: String,
+    enabled: Option<bool>,
     grant: Option<Grant>,
     handles: Option<Vec<String>>,
 }
@@ -144,7 +151,37 @@ fn apply_change(
     }
     let name = change.name.trim();
     let mut pid = u.pid;
+    if change.enabled.is_some() && change.action != "shareDecisions" {
+        return Err(Error(400, "Opção de projeto inválida."));
+    }
     match change.action.as_str() {
+        "shareDecisions" => {
+            let enabled = change
+                .enabled
+                .ok_or(Error(400, "Confirme a opção de compartilhamento."))?;
+            let changed = if enabled {
+                tx.execute("DELETE FROM decision_pauses WHERE pid=?", [pid])?
+            } else {
+                tx.execute(
+                    "INSERT OR IGNORE INTO decision_pauses(pid) VALUES(?)",
+                    [pid],
+                )?
+            };
+            if changed == 0 {
+                return Ok(pid);
+            }
+            log(
+                &tx,
+                pid,
+                &u.name,
+                if enabled {
+                    "Retomou o compartilhamento de"
+                } else {
+                    "Pausou o compartilhamento de"
+                },
+                "decisões com agentes",
+            )?;
+        }
         "create" | "rename" => {
             if !(2..=48).contains(&name.chars().count()) || name.chars().any(char::is_control) {
                 return Err(Error(400, "Use de 2 a 48 caracteres."));

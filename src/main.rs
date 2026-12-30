@@ -1,8 +1,10 @@
 mod agents;
+mod attempts;
 mod auth;
 mod board;
 mod bots;
 mod channels;
+mod decisions;
 mod github;
 mod limits;
 mod mail;
@@ -10,6 +12,7 @@ mod net;
 mod projects;
 mod site;
 mod t3;
+mod watcher;
 
 use axum::{
     Json, Router,
@@ -183,6 +186,9 @@ async fn events(
 #[tokio::main(worker_threads = 2)]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if let Some(cmd) = env::args().nth(1) {
+        if cmd == "watch" {
+            return watcher::start().await;
+        }
         let result = agents::Providers::load()?.discover(&cmd).await?;
         println!("{result}");
         return Ok(());
@@ -226,6 +232,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let routes = Router::new()
         .route("/mcp", post(bots::mcp).get(bots::mcp_get))
         .route("/mcp/pending", get(bots::mcp_pending))
+        .route("/mcp/watch", post(bots::watch::endpoint))
         .route(
             "/.well-known/oauth-protected-resource",
             get(bots::oauth::protected_resource),
@@ -253,6 +260,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/hooks/openbot/pair", post(bots::pair))
         .route("/api/channels", post(channels::manage))
         .route("/api/typing", post(channels::typing))
+        .route("/api/attempts", get(attempts::list))
         .route("/api/projects", post(projects::manage))
         .route("/api/bots", post(bots::manage))
         .route("/api/bots/openbot", post(bots::configure))

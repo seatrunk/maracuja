@@ -67,7 +67,15 @@ A autorização humana inicia uma tentativa. Uma revogação posterior não desf
 
 ## Automação opcional
 
-Na folha do repositório, em **Quadro automático**, clique em **Configurar webhook** e copie a URL e o segredo de uso único. No repositório, abra **Settings → Webhooks**, configure JSON, mantenha HTTPS com validação do certificado e selecione apenas Issues e Pull requests. O Maracujá aceita até 1 MiB por evento e valida a assinatura SHA-256 sobre o corpo recebido. Um evento de issue encerrada como concluída ou PR integrado envia uma tarefa já vinculada em A fazer ou Em andamento para revisão. A equipe decide a conclusão. Entregas repetidas não criam revisões duplicadas.
+Na folha do repositório, em **Quadro automático**, clique em **Configurar webhook** e copie a URL e o segredo de uso único. No repositório, abra **Settings → Webhooks**, configure JSON, mantenha HTTPS com validação do certificado e selecione **Issues** e **Pull requests**. Para comparar testes, inclua **Workflow jobs**. O Maracujá aceita até 1 MiB por evento e valida a assinatura SHA-256 sobre o corpo recebido. Um evento de issue encerrada como concluída ou PR integrado envia uma tarefa já vinculada em A fazer ou Em andamento para revisão. A equipe decide a conclusão. Entregas repetidas não criam revisões duplicadas.
+
+### Testes na revisão
+
+Importe o PR no quadro e configure o webhook antes das execuções que pretende comparar. Ao entregar com `maracuja_submit`, o bot pode informar `sha` (40 ou 64 dígitos hexadecimais) e `test` (título exato de uma etapa do workflow). Use um título exclusivo e um teste por etapa. O texto de uma proposta sem esses campos continua válido como relato.
+
+A revisão usa os [eventos de jobs](https://docs.github.com/en/webhooks/webhook-events-and-payloads#workflow_job) assinados deste repositório. A faixa mostra a origem, o link, o SHA e o resultado da etapa concluída. A comparação exige o mesmo workflow, job e título na versão anterior conhecida. O resultado de uma etapa não garante a aprovação do workflow inteiro. Etapas puladas, nomes duplicados, execuções sem etapas e commits de merge com SHA diferente ficam sem confirmação.
+
+Uma nova tentativa do job substitui o resultado anterior. Quando o webhook informa que o PR mudou, peça uma nova entrega com a versão atual. Acompanhe também o recebimento dos eventos no GitHub. Se faltar uma entrega do webhook, a tela pode estar desatualizada. Aprovar no quadro conclui a revisão interna. Escritas no GitHub têm aprovação separada.
 
 ## Validação
 

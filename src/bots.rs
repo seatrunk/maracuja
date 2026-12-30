@@ -13,6 +13,7 @@ pub use models::{
     save_profile,
 };
 mod wake;
+pub mod watch;
 mod webhook;
 pub use wake::start;
 pub use webhook::pair;
@@ -79,6 +80,7 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     CREATE INDEX IF NOT EXISTS bot_rate ON bot_requests(handle,created);")?;
     models::init_tables(db)?;
     runtime::init_tables(db)?;
+    watch::init(db)?;
     oauth::init_tables(db)
 }
 
@@ -98,7 +100,10 @@ pub fn roster(
             gw.url,wp.expires,bp.harness_cfg,
             tr.project_ref,tr.driver,tr.model,tr.effort,tr.thread_id,tr.calls_today,tr.day_key,
             (SELECT count(*) FROM bot_memory mem WHERE mem.handle=b.handle),
-            cr.driver,cr.model,cr.effort,cr.verbosity,cr.signed_in,cr.calls_today,cr.day_key
+            cr.driver,cr.model,cr.effort,cr.verbosity,cr.signed_in,cr.calls_today,cr.day_key,w.device IS NOT NULL,w.seen,w.proved,w.failure,w.started,w.expires,
+            EXISTS(SELECT 1 FROM bot_notices no JOIN bot_replies rr ON rr.parent=no.message
+                JOIN messages rm ON rm.id=rr.message WHERE no.handle=b.handle AND no.attempt=b.last_wake
+                AND no.status='accepted' AND rm.author='@'||b.handle AND rm.bot=1 AND rm.pid=b.pid)
          FROM bots b LEFT JOIN bot_identity_checks c USING(handle)
          LEFT JOIN bot_display_names n USING(handle)
          JOIN users u ON u.id=b.owner LEFT JOIN openbot_routes o ON o.handle=b.handle
@@ -109,6 +114,7 @@ pub fn roster(
          LEFT JOIN wake_pairing wp ON wp.handle=b.handle
          LEFT JOIN bot_t3_routes tr ON tr.handle=b.handle AND tr.enabled=1
          LEFT JOIN bot_cli_runtimes cr ON cr.handle=b.handle AND cr.enabled=1
+         LEFT JOIN bot_watch w ON w.handle=b.handle
          WHERE b.pid=? AND b.token IS NOT NULL ORDER BY b.handle",
     )?;
     query
@@ -162,6 +168,12 @@ pub fn roster(
             } else {
                 None
             };
+            let paired=priv_view && row.get::<_,bool>(47)?;
+            let online=paired && (row.get::<_,Option<u64>>(48)?.is_some_and(|at|at+watch::ONLINE_MS>now())
+                || (row.get::<_,Option<u64>>(51)?.is_some() && row.get::<_,Option<u64>>(52)?.is_some_and(|end|end>now())));
+            let proof=row.get::<_,Option<u64>>(49)?;
+            let failure=row.get::<_,Option<String>>(50)?;
+            let local_ready=online && proof.is_some() && failure.is_none() && abilities(db,&row.get::<_,String>(0)?,row.get(2)?)?.send;
             let automatic = ob_auto
                 .clone()
                 .or_else(|| model_name.clone())
@@ -172,7 +184,8 @@ pub fn roster(
                         .filter(|_| cli_signed)
                         .map(|d| format!("CLI nativa ({d})"))
                 })
-                .or_else(|| grok_url.as_ref().map(|_| "Webhook automático".to_string()));
+                .or_else(|| grok_url.as_ref().map(|_| "Webhook automático".to_string()))
+                .or_else(|| local_ready.then(|| "CLI local".to_string()));
             let profile = row
                 .get::<_, Option<String>>(17)?
                 .map(|preset| -> rusqlite::Result<Value> {
@@ -254,8 +267,10 @@ pub fn roster(
                 "pairing":if own && row.get::<_,Option<u64>>(14)?.is_some_and(|at|at>now()) {
                     json!({"expires":row.get::<_,u64>(14)?,"sent":row.get::<_,bool>(15)?,"failure":row.get::<_,Option<String>>(16)?})
                 }else{Value::Null},
+                "watch":paired.then(||json!({"online":online,"proved":proof,"failure":failure,"ready":local_ready})),
+                "replyConfirmed":priv_view && (local_ready || row.get::<_,bool>(53)?),
                 "automatic":if priv_view {automatic}else{None},
-                "wakeConfigured":if priv_view {Some(ob_auto.is_some() || model_name.is_some() || t3_driver.is_some() || (cli_driver.is_some() && cli_signed) || grok_url.is_some() || pid==1 && row.get::<_,bool>(11)? && wake::configured(&row.get::<_,String>(0)?,&row.get::<_,String>(1)?))}else{None},
+                "wakeConfigured":if priv_view {Some(local_ready || ob_auto.is_some() || model_name.is_some() || t3_driver.is_some() || (cli_driver.is_some() && cli_signed) || grok_url.is_some() || pid==1 && row.get::<_,bool>(11)? && wake::configured(&row.get::<_,String>(0)?,&row.get::<_,String>(1)?))}else{None},
                 "wake":if priv_view{row.get::<_,Option<String>>(4)?}else{None}
             }))
         })?
@@ -457,7 +472,14 @@ fn apply_change(
             || u.role != "member"
             || !matches!(
                 action,
-                "request" | "claim" | "rotate" | "revoke" | "add_token" | "revoke_token"
+                "watch"
+                    | "unwatch"
+                    | "request"
+                    | "claim"
+                    | "rotate"
+                    | "revoke"
+                    | "add_token"
+                    | "revoke_token"
             ))
     {
         return Err(denied);
@@ -474,6 +496,7 @@ fn apply_change(
     if matches!(action, "claim" | "add") {
         limits.check_bots(&tx)?;
     }
+    let mut watch_result = None;
     let audit;
     if matches!(action, "add" | "request") {
         let platform = change.platform.as_deref().unwrap_or("");
@@ -529,6 +552,14 @@ fn apply_change(
             return Err(denied);
         }
         match action {
+            "watch" | "unwatch" if phase == "active" => {
+                watch_result = Some(watch::manage(&tx, &name, action)?);
+                audit = if action == "watch" {
+                    "Gerou código do acionador para"
+                } else {
+                    "Desconectou o acionador de"
+                };
+            }
             "approve" if phase == "pending" => {
                 let allow = board && change.board.unwrap_or(false);
                 let history = change.history.unwrap_or(false);
@@ -673,6 +704,9 @@ fn apply_change(
     projects::log(&tx, pid, &u.name, audit, &format!("@{name}"))?;
     bump(&tx, pid)?;
     tx.commit()?;
+    if let Some(result) = watch_result {
+        return Ok((result, pid));
+    }
     let result = match token {
         Some(value) => json!({"token":value,"handle":name}),
         None if action == "rename" => json!({"renamed":true,"handle":name}),
@@ -743,7 +777,78 @@ pub fn assign(
     t["agent"] = json!(owner);
     t["owner"] = json!(owner);
     t["status"] = json!("working");
-    Ok(())
+    attempts::start(db, pid, t, None)
+}
+
+// A completion notifies the runner. Only failed turns need a cooldown.
+// Recheck the candidate under the write transaction before charging quota.
+enum Route {
+    Cli,
+    Model,
+    T3,
+}
+async fn claim_turn(
+    app: &App,
+    pid: i64,
+    handle: &str,
+    mid: i64,
+    route: Route,
+) -> Result<Option<(i64, u64)>> {
+    let h = handle.to_owned();
+    let (claimed,changed)=app.sql(move |db|{
+        let tx=db.transaction()?;
+        let at=now();
+        let kind=match route {Route::Cli=>"cli",Route::Model=>"model",Route::T3=>"t3"};
+        let channel:Option<i64>=tx.query_row(
+            "SELECT m.channel_id FROM bot_inbox i JOIN bots b USING(handle)
+               JOIN messages m ON m.id=i.message AND m.pid=b.pid
+               JOIN channels c ON c.id=m.channel_id AND c.archived=0
+               WHERE i.handle=?1 AND i.message=?2 AND i.pending=1 AND i.wake=1
+               AND b.pid=?3 AND b.phase='active' AND b.token IS NOT NULL AND m.bot=0 AND m.id>b.since_id
+               AND b.wake_status IS NOT 'sending'
+               AND NOT EXISTS(SELECT 1 FROM bot_limits WHERE handle=?1 AND send=0)
+               AND CASE ?4 WHEN 'cli' THEN EXISTS(SELECT 1 FROM bot_cli_runtimes WHERE handle=?1 AND enabled=1 AND signed_in=1)
+                    WHEN 'model' THEN EXISTS(SELECT 1 FROM bot_models WHERE handle=?1 AND enabled=1)
+                    ELSE EXISTS(SELECT 1 FROM bot_t3_routes WHERE handle=?1 AND enabled=1) END",
+            params![h,mid,pid,kind],|r|r.get(0)).optional()?;
+        let Some(channel)=channel else{return Ok((None,false));};
+        let limited:bool=tx.query_row(
+            "SELECT count(*)>=coalesce((SELECT hourly_limit FROM bot_profiles WHERE handle=?1),30)
+              FROM bot_notices WHERE handle=?1 AND attempt>?2 AND status!='deferred'",
+            params![h,at.saturating_sub(3_600_000)],|r|r.get(0))?;
+        let changed=if limited {
+            // Leave this mention queued. A deferred attempt costs no provider call.
+            tx.execute("INSERT OR IGNORE INTO bot_notices(handle,message,attempt,status,reason)
+                        VALUES(?,?,?,'deferred','Limite horário atingido. Retomada automática.')",params![h,mid,at])?>0
+        }else{
+            tx.execute("UPDATE bots SET wake_status='sending',last_wake=? WHERE handle=?",params![at,h])?;
+            tx.execute("UPDATE bot_inbox SET wake=0,fetched=coalesce(fetched,?1) WHERE handle=?2 AND message=?3",
+                       params![at,h,mid])?;
+            tx.execute("INSERT OR REPLACE INTO bot_notices(handle,message,attempt,status) VALUES(?,?,?,'sending')",
+                       params![h,mid,at])?;
+            true
+        };
+        if changed{bump(&tx,pid)?;}
+        tx.commit()?;
+        Ok(((!limited).then_some((channel,at)),changed))
+    }).await?;
+    if changed {
+        app.notify(pid);
+    }
+    Ok(claimed)
+}
+
+fn pending_turn(db: &Connection, h: &str, mid: i64, at: u64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bot_inbox i JOIN bots b USING(handle)
+                     JOIN messages m ON m.id=i.message AND m.pid=b.pid
+                     JOIN channels c ON c.id=m.channel_id AND c.archived=0
+                     WHERE i.handle=?1 AND i.message=?2 AND i.pending=1 AND b.last_wake=?3
+                       AND b.token IS NOT NULL AND b.phase='active' AND b.wake_status='sending'
+                       AND NOT EXISTS(SELECT 1 FROM bot_limits WHERE handle=?1 AND send=0))",
+        params![h, mid, at],
+        |r| r.get(0),
+    )?)
 }
 
 struct Bot {

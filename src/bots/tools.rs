@@ -26,6 +26,7 @@ fn schemas(board: bool) -> Vec<Value> {
         "maracuja_wakeup",
         "Pacote único de despertar (1 chamada): sua identidade, projeto, perfil estável, canais, menções pendentes já com contexto do fio e (opcionalmente) tarefas abertas. Prefira esta ferramenta ao iniciar um turno para economizar rodadas.",
         json!({
+            "message":mid,
             "after": mid,
             "limit": {"type":"integer","minimum":1,"maximum":30,"description":"Máximo de menções retornadas (padrão 10)."},
             "contextLimit": {"type":"integer","minimum":1,"maximum":11,"description":"Máximo de mensagens anteriores incluídas no fio de cada menção (padrão 6)."},
@@ -129,18 +130,19 @@ fn schemas(board: bool) -> Vec<Value> {
             ),
             (
                 "maracuja_submit",
-                "Entregue o resultado da sua tarefa para revisão humana.",
+                "Entregue o resultado para revisão humana. Para comparar provas, informe sha completo e test com o nome exato da etapa do GitHub Actions.",
                 "text",
                 text,
             ),
         ] {
-            add(
-                name,
-                desc,
-                json!({"id":id,"version":{"type":"integer","minimum":0},(field):json}),
-                &["id", "version", field],
-                true,
-            );
+            let mut props = json!({"id":id,"version":{"type":"integer","minimum":0},(field):json});
+            if name == "maracuja_submit" {
+                props["model"] = json!({"type":"string","maxLength":80,"description":"Modelo utilizado, se conhecido."});
+                props["costUsd"] = json!({"type":"number","minimum":0,"description":"Custo informado pelo provedor em USD nesta tentativa. Omita se desconhecido."});
+                props["sha"] = json!({"type":"string","maxLength":64});
+                props["test"] = json!({"type":"string","maxLength":240});
+            }
+            add(name, desc, props, &["id", "version", field], true);
         }
     }
     tools
@@ -218,6 +220,7 @@ fn tasks(db: &Connection, bot: &Bot, id: Option<&str>) -> Result<Value> {
             .as_array()
             .ok_or(Error(500, "Histórico inválido."))?;
         rows.push(json!({"id":t["id"],"title":t["title"],"tag":t["tag"],"status":t["status"],"owner":t["owner"],
+           "area":t["area"],"decisions":decisions::active(db,bot.pid,bot.since,&t)?,
            "version":history.len(),"revision":history.iter().rev().find(|h|h["action"]=="revise").map(|h|&h["note"])}));
     }
     Ok(json!({"tasks":rows}))
@@ -260,8 +263,8 @@ fn wakeup(db: &Connection, bot: &Bot, a: &Value) -> Result<(Value, bool)> {
          FROM bot_inbox i
          JOIN messages m ON m.id=i.message AND m.pid=?1
          JOIN channels c ON c.id=m.channel_id AND c.pid=?1 AND c.archived=0
-         WHERE i.handle=?2 AND i.pending=1 AND i.message>?3",
-        params![bot.pid, bot.handle, after],
+         WHERE i.handle=?2 AND i.pending=1 AND i.message>?3 AND (?4 IS NULL OR i.message=?4)",
+        params![bot.pid, bot.handle, after, a["message"].as_i64()],
         |r| r.get(0),
     )?;
 
@@ -270,7 +273,7 @@ fn wakeup(db: &Connection, bot: &Bot, a: &Value) -> Result<(Value, bool)> {
          FROM messages m JOIN channels c ON c.id=m.channel_id AND c.pid=m.pid AND c.archived=0
          LEFT JOIN bot_replies r ON r.message=m.id
          WHERE m.pid=?1 AND m.id>?2 AND m.id IN (SELECT message FROM bot_inbox WHERE handle=?3 AND pending=1)
-         ORDER BY m.id ASC LIMIT ?4",
+         AND (?5 IS NULL OR m.id=?5) ORDER BY m.id ASC LIMIT ?4",
     )?;
     let mut mentions = Vec::new();
     let mut fetched = false;
@@ -278,19 +281,28 @@ fn wakeup(db: &Connection, bot: &Bot, a: &Value) -> Result<(Value, bool)> {
         "UPDATE bot_inbox SET fetched=? WHERE handle=? AND message=? AND fetched IS NULL",
     )?;
     let rows = q
-        .query_map(params![bot.pid, after, bot.handle, limit as i64], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, bool>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, u64>(4)?,
-                r.get::<_, Option<String>>(5)?,
-                r.get::<_, Option<i64>>(6)?,
-                r.get::<_, i64>(7)?,
-                r.get::<_, String>(8)?,
-            ))
-        })?
+        .query_map(
+            params![
+                bot.pid,
+                after,
+                bot.handle,
+                limit as i64,
+                a["message"].as_i64()
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, u64>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<i64>>(6)?,
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, String>(8)?,
+                ))
+            },
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
     for (mid, author, is_bot, text, created, task, reply_to, ch_id, ch_name) in rows {
@@ -310,7 +322,13 @@ fn wakeup(db: &Connection, bot: &Bot, a: &Value) -> Result<(Value, bool)> {
         } else {
             Vec::new()
         };
+        let assignment = if task.is_some() {
+            decisions::assignment(db, bot.pid, bot.since, bot.board, mid)?
+        } else {
+            Value::Null
+        };
         mentions.push(json!({
+            "taskTitle":assignment["title"],"area":assignment["area"],"decisions":assignment["decisions"],
             "id": mid,
             "channelId": ch_id,
             "channel": ch_name,
@@ -366,6 +384,7 @@ fn wakeup(db: &Connection, bot: &Bot, a: &Value) -> Result<(Value, bool)> {
                 "tag": t["tag"],
                 "status": t["status"],
                 "owner": t["owner"],
+                "area": t["area"],
                 "version": hist_len
             }));
         }
@@ -399,6 +418,9 @@ fn validate(schema: &Value, args: &Value) -> Result<()> {
                     n >= spec["minimum"].as_i64().unwrap_or(0)
                         && spec["maximum"].as_i64().is_none_or(|m| n <= m)
                 }) => {}
+            Some("number")
+                if v.as_f64()
+                    .is_some_and(|n| n >= spec["minimum"].as_f64().unwrap_or(0.0)) => {}
             Some("boolean") if v.is_boolean() => {}
             _ => return Err(invalid()),
         }
@@ -578,6 +600,18 @@ fn write(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<Value> {
         t
     };
     let (action, note) = if name == "maracuja_submit" {
+        let model = a["model"].as_str();
+        if model.is_some_and(|s| s.chars().any(char::is_control)) {
+            return Err(Error(400, "Confira o modelo da entrega."));
+        }
+        attempts::finish(
+            db,
+            pid,
+            field("id"),
+            "submitted",
+            model.map(str::trim),
+            a["costUsd"].as_f64(),
+        )?;
         t["status"] = json!("review");
         post(
             db,
@@ -594,7 +628,18 @@ fn write(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<Value> {
     } else {
         ("create", "")
     };
-    history(&mut t)?.push(json!({"actor":actor,"action":action,"note":note,"created":now()}));
+    let mut entry = json!({"actor":actor,"action":action,"note":note,"created":now()});
+    if action == "submit" && (a.get("sha").is_some() || a.get("test").is_some()) {
+        if !github::sha(field("sha")) || field("test").is_empty() {
+            return Err(Error(
+                400,
+                "Informe o SHA completo e o nome da etapa de teste.",
+            ));
+        }
+        entry["sha"] = json!(field("sha").to_ascii_lowercase());
+        entry["test"] = json!(field("test"));
+    }
+    history(&mut t)?.push(entry);
     save(db, &t)?;
     Ok(json!({"id":t["id"],"status":t["status"],"version":history(&mut t)?.len()}))
 }

@@ -331,9 +331,14 @@ class Provider(http.server.BaseHTTPRequestHandler):
             self.server.marker = re.search(r"\[maracuja-[0-9a-f]+\]", data["text"])[0]
             return self.reply({"accepted": True}, 202)
         if self.path in ["/grok", "/chat/completions"]:
+            if hasattr(self.server,"planner_prompts"):
+                self.server.planner_prompts.append(data["messages"][0]["content"])
+            if "falha com custo" in data["messages"][0]["content"]:
+                return self.reply({"usage":{"cost_usd":0.008}})
             if "rejeitar" in data["messages"][0]["content"]:
                 return self.reply({}, 403)
-            return self.reply({"choices": [{"message": {"content": data["model"] + " respondeu"}}]})
+            return self.reply({"choices": [{"message": {"content": data["model"] + " respondeu"}}],
+                               "usage":getattr(self.server,"test_usage",{})})
         self.reply({}, 400)
 
     def do_GET(self):
@@ -738,6 +743,396 @@ class Workspace(unittest.TestCase):
         self.assertEqual(res.get("isError",False),error,res)
         if not error:
             return res["structuredContent"]
+
+    def watch(self,key,action,status=200,handle="agent",driver="codex",**fields):
+        with closing(http.client.HTTPConnection("127.0.0.1",self.port,timeout=4)) as conn:
+            conn.request("POST","/mcp/watch",json.dumps(dict(handle=handle,driver=driver,action=action,wait=False,**fields)),
+                        {"Content-Type":"application/json","Authorization":"Bearer "+key})
+            r=conn.getresponse()
+            raw=r.read()
+            self.assertEqual(r.status,status)
+            if status==200:
+                return json.loads(raw)
+
+    def test_watch_lease_and_receipt(self):
+        token=self.register("agent",platform="Codex")
+        other=self.register("sender")
+        code=self.req("bots",dict(action="watch",handle="agent"))["code"]
+        self.watch(code,"pair",403,driver="cursor")
+        key=self.watch(code,"pair")["device"]
+        self.watch(code,"pair",401)
+        self.mcp(key,status=401)
+        self.tool(other,"send",text="@agent mensagem de bot",requestId="m1")
+        self.assertIsNone(self.watch(key,"wait"))
+        def bot():
+            return next(b for b in self.req()["bots"] if b["handle"]=="agent")
+        self.assertTrue(bot()["watch"]["online"])
+        self.assertIsNone(bot()["automatic"])
+        self.command("message",text="@agent primeira")
+        self.command("message",text="@agent segunda")
+        first=self.watch(key,"wait")
+        self.assertIsNone(self.watch(key,"wait"))
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE bot_watch SET expires=0")
+            db.commit()
+        new=self.watch(key,"wait")
+        self.assertEqual(first["message"],new["message"])
+        self.assertNotEqual(first["lease"],new["lease"])
+        self.watch(key,"maracuja_wakeup",409,lease=first["lease"])
+        claim=dict(lease=new["lease"])
+        packet=self.watch(key,"maracuja_wakeup",**claim)
+        self.assertEqual([m["text"] for m in packet["mentions"]],["@agent primeira"])
+        self.assertFalse(bot()["watch"]["ready"])
+        self.watch(key,"maracuja_wakeup",409,**claim)
+        self.assertIsNone(self.watch(key,"wait"))
+        self.watch(key,"maracuja_send",text="resposta 1",**claim)
+        self.watch(key,"maracuja_send",409,text="repetida",**claim)
+        self.assertTrue(bot()["watch"]["ready"])
+        self.assertEqual([m["text"] for m in self.req()["messages"] if m["replyTo"]==first["message"]],["resposta 1"])
+        second=self.watch(key,"wait")
+        self.assertGreater(second["message"],first["message"])
+        self.watch(key,"maracuja_wakeup",lease=second["lease"])
+        self.tool(token,"send",text="intervenção",replyTo=second["message"],requestId="manual")
+        self.assertTrue(self.watch(key,"maracuja_send",lease=second["lease"],text="tardia")["closed"])
+        self.assertIsNone(self.watch(key,"wait"))
+        self.assertFalse(any(m["text"]=="tardia" for m in self.req()["messages"]))
+        self.req("bots",dict(action="unwatch",handle="agent"))
+        self.watch(key,"wait",401)
+        self.assertIsNone(bot()["watch"])
+
+    def test_watch_idle_and_quota_handoff(self):
+        self.register("agent",platform="Codex")
+        self.req("bots/profile",dict(handle="agent",hourlyLimit=1))
+        code=self.req("bots",dict(action="watch",handle="agent"))["code"]
+        key=self.watch(code,"pair")["device"]
+        self.command("message",text="@agent retomar")
+        mid=self.req()["messages"][-1]["id"]
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("INSERT INTO bot_notices(handle,message,attempt,status) VALUES('agent',?,?,'deferred')",
+                       (mid,int(time.time()*1000)))
+            db.commit()
+            lease=self.watch(key,"wait")["lease"]
+            self.watch(key,"maracuja_wakeup",lease=lease)
+            self.watch(key,"maracuja_send",text="resposta",lease=lease)
+            state=self.req()
+            self.assertTrue(state["bots"][0]["watch"]["ready"])
+            db.execute("UPDATE bot_watch SET seen=1")
+            db.commit()
+            deadline=time.monotonic()+7
+            while self.req()["revision"]==state["revision"]:
+                self.assertLess(time.monotonic(),deadline)
+                time.sleep(.15)
+            self.assertFalse(self.req()["bots"][0]["watch"]["online"])
+            self.assertIsNone(self.watch(key,"wait"))
+            self.assertTrue(self.req()["bots"][0]["watch"]["online"])
+            self.assertEqual(len([m for m in self.req()["messages"] if m["replyTo"]==mid]),1)
+
+    def test_watch_limits_restart_and_revocation(self):
+        self.register("agent",platform="Codex")
+        self.req("bots/profile",dict(handle="agent",hourlyLimit=1))
+        code=self.req("bots",dict(action="watch",handle="agent"))["code"]
+        key=self.watch(code,"pair")["device"]
+        self.command("message",text="@agent mensagem")
+        lease=self.watch(key,"wait")["lease"]
+        self.watch(key,"maracuja_wakeup",lease=lease)
+        self.stop(self.app)
+        self.start()
+        self.assertIsNone(self.watch(key,"wait"))
+        self.watch(key,"failed",lease=lease)
+        self.assertIsNone(self.watch(key,"wait"))
+        bot=self.req()["bots"][0]
+        self.assertIsNone(bot["automatic"])
+        self.assertIn("CLI",bot["watch"]["failure"])
+        self.command("message",text="@agent próxima")
+        self.assertIsNone(self.watch(key,"wait"))
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE bot_notices SET attempt=0")
+            db.commit()
+        claim=self.watch(key,"wait")
+        data=self.watch(key,"maracuja_wakeup",lease=claim["lease"])
+        self.assertEqual(data["mentions"][0]["text"],"@agent próxima")
+        self.req("bots",dict(action="rotate",handle="agent"))
+        self.watch(key,"maracuja_send",401,lease=claim["lease"],text="tardia")
+        self.assertFalse(any(m["bot"] for m in self.req()["messages"]))
+
+    @unittest.skipIf(os.name=="nt","POSIX mock executable")
+    def test_watch_local_drivers(self):
+        root=os.path.dirname(self.db)
+        cli=os.path.join(root,"fake-cli")
+        with open(cli,"w",encoding="utf-8") as f:
+            f.write("""#!/usr/bin/env python3
+import sys
+if '--version' in sys.argv:
+    print('2.6.7')
+else:
+    data=sys.stdin.read()
+    assert 'pendência de teste' in data and 'maracuja_wakeup' in data
+    assert 'pendência de teste' not in str(sys.argv)
+    assert 'mar_' not in data
+    if 'run' in sys.argv:
+        assert sys.argv[1:4] == ['run','--title','Maracujá']
+        assert 'example/model#high' in sys.argv
+    print('Localizei a pendência de teste. Próximo passo: revisar.')
+""")
+        os.chmod(cli,0o700)
+        for driver,platform in (("codex","Codex"),("claude","Claude Code"),("opencode","OpenCode"),("cursor","Cursor"),("agy","Antigravity")):
+            handle="local-"+driver
+            self.register(handle,platform=platform)
+            self.req("bots/profile",dict(handle=handle,harness=dict(model="example/model",effort="high")))
+            code=self.req("bots",dict(action="watch",handle=handle))["code"]
+            env=dict(os.environ,HOME=root,TMPDIR=root)
+            env["MARACUJA_"+driver.upper()+"_BIN"]=cli
+            with subprocess.Popen(["target/release/maracuja","watch","link",f"http://127.0.0.1:{self.port}",handle,driver],
+                                  env=env,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True) as proc:
+                try:
+                    proc.stdin.write(code+"\n")
+                    proc.stdin.close()
+                    self.command("message",text="@"+handle+" pendência de teste")
+                    for _ in range(100):
+                        state=self.req()
+                        bot=next(b for b in state["bots"] if b["handle"]==handle)
+                        if bot["automatic"] or proc.poll() is not None:
+                            break
+                        time.sleep(.04)
+                    self.assertTrue(bot["automatic"],driver)
+                    reply,=[m for m in state["messages"] if m["author"]=="@"+handle]
+                    self.assertEqual(reply["text"],"Localizei a pendência de teste. Próximo passo: revisar.")
+                    self.assertEqual(reply["replyTo"],state["messages"][-2]["id"])
+                    self.req("bots",dict(action="unwatch",handle=handle))
+                    self.assertEqual(proc.wait(timeout=4),0)
+                    self.assertNotIn(code,proc.stderr.read())
+                finally:
+                    if proc.poll() is None:proc.terminate()
+
+    @unittest.skipIf(os.name=="nt","POSIX mock executable")
+    def test_free_cli_dispatch_order_and_quota(self):
+        cli=os.path.join(os.path.dirname(self.db),"fake-serial")
+        with open(cli,"w",encoding="utf-8") as f:
+            f.write("""#!/usr/bin/env python3
+from pathlib import Path
+import time,sys
+stamp=Path(__file__).with_suffix('.busy')
+with stamp.open('x'):
+    time.sleep(.05)
+stamp.unlink()
+print('ok')
+""")
+        os.chmod(cli,0o700)
+        self.stop(self.app)
+        self.env["MARACUJA_CODEX_BIN"]=cli
+        self.start()
+        self.register("serial",platform="Codex")
+        self.req("bots/profile",dict(handle="serial",hourlyLimit=3))
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("INSERT INTO bot_cli_runtimes(handle,driver,signed_in) VALUES('serial','codex',1)")
+            db.commit()
+            for n in range(4):
+                self.command("message",text=f"@serial tarefa {n}")
+            for _ in range(100):
+                rows=db.execute("SELECT message,status FROM bot_notices ORDER BY message").fetchall()
+                if len(rows)==4:break
+                time.sleep(.03)
+            self.assertEqual([r[1] for r in rows],["accepted"]*3+["deferred"])
+            self.assertEqual(db.execute("SELECT parent FROM bot_replies ORDER BY message").fetchall(),[(m,) for m,_ in rows[:3]])
+            self.assertEqual(db.execute("SELECT message FROM bot_inbox WHERE pending=1 AND wake=1").fetchall(),[(rows[3][0],)])
+            self.req("bots/profile",dict(handle="serial",hourlyLimit=4))
+            for _ in range(100):
+                if db.execute("SELECT count(*) FROM bot_replies").fetchone()[0]==4:break
+                time.sleep(.03)
+            self.assertEqual(db.execute("SELECT parent FROM bot_replies ORDER BY message").fetchall(),[(m,) for m,_ in rows])
+
+    def test_attempt_history_covers_failures_adjustments_and_cost(self):
+        writer=self.register("writer",platform="Claude Code")
+        reader=self.register("reader",platform="Codex")
+        self.assertEqual(self.req("attempts")["items"],[])
+        bad=self.task("LLM","rejeitar esta tentativa")
+        self.assertEqual(bad["status"],"queued")
+        key=bad["id"]
+        self.command("delegate",id=key,version=2,agent="@writer")
+        self.tool(writer,"delegate",id=key,to="reader",version=3,requestId="pass")
+        base=dict(id=key,version=4,text="Proposta privada",requestId="first")
+        for extra in [dict(costUsd=-1),dict(costUsd="0"),dict(model="a\nb"),dict(model="x"*81)]:
+            self.tool(reader,"submit",error=True,**base,**extra)
+        a=self.tool(reader,"submit",**base,model="example/model",costUsd=0.0125)
+        self.assertEqual(self.tool(reader,"submit",**base,model="example/model",costUsd=0.0125),a)
+        self.command("revise",id=key,version=5,text="Ajuste privado")
+        self.command("delegate",id=key,version=6,agent="@writer")
+        self.tool(writer,"submit",id=key,version=7,text="Nova proposta",requestId="second",costUsd=0)
+        self.command("approve",id=key,version=8)
+        self.stop(self.app)
+        self.start()
+        report=self.req("attempts")
+        self.assertIsNone(report["nextBefore"])
+        rows=report["items"]
+        self.assertEqual([r["result"] for r in rows],["accepted","revised","handedOff","failed"])
+        self.assertEqual([r["number"] for r in rows],[4,3,2,1])
+        self.assertEqual([r["agent"] for r in rows],["@writer","@reader","@writer","LLM"])
+        self.assertEqual([r["model"] for r in rows],[None,"example/model",None,"modelo"])
+        self.assertEqual([r["costUsd"] for r in rows],[0,0.0125,None,None])
+        self.assertEqual([r["adjustments"] for r in rows],[1,0,0,0])
+        self.assertTrue(all(r["elapsedMs"]>=0 and r["task"]==key for r in rows))
+        self.assertNotIn("privad",str(report))
+        self.assertNotIn("rejeitar",str(report))
+        self.assertNotIn("example/model",str(self.req()["tasks"]))
+        self.assertEqual(self.req("attempts?before="+str(rows[1]["id"]))["items"],rows[2:])
+        pid=self.req("projects",dict(action="create",name="Outro projeto"))["id"]
+        self.assertEqual(self.req("attempts",**{"X-Maracuja-Project":str(pid)})["items"],[])
+        self.login("membro", self.req("invite",dict(role="member"))["code"])
+        self.req("attempts",status=403)
+
+    def test_attempt_provider_cost(self):
+        self.mock.test_usage={"cost_usd":0.031}
+        self.task("LLM")
+        self.mock.test_usage={"cost":1.0}
+        self.task("LLM")
+        self.assertEqual(self.task("LLM","falha com custo")["status"],"queued")
+        self.assertEqual([r["costUsd"] for r in self.req("attempts")["items"]],[0.008,None,0.031])
+
+    def test_attempt_pagination_handles_concurrent_inserts(self):
+        self.register("reader",platform="Codex")
+        def assign():
+            key=self.command("create",text="Acompanhar revisão")["id"]
+            self.command("delegate",id=key,version=0,agent="@reader")
+            return key
+        assigned=[assign() for _ in range(51)]
+        front=self.req("attempts")
+        self.assertEqual(len(front["items"]),50)
+        self.assertEqual(front["items"][-1]["id"],front["nextBefore"])
+        assign()
+        tail=self.req("attempts?before="+str(front["nextBefore"]))
+        self.assertIsNone(tail["nextBefore"])
+        rows=front["items"]+tail["items"]
+        self.assertEqual([r["task"] for r in rows],assigned[::-1])
+        self.assertTrue(all(r["elapsedMs"] is None and r["result"]=="assigned" for r in rows))
+
+    def test_decision_sharing_is_live_durable_and_scoped(self):
+        first=self.register("writer",platform="Claude Code")
+        second=self.register("reviewer",platform="Codex")
+        origin=self.command("create",text="Ajustar login")["id"]
+        self.command("delegate",id=origin,agent="@writer",version=0)
+        self.tool(first,"submit",id=origin,version=1,text="Pronto",requestId="s1")
+        d=dict(area="Login",rule="Preservar o foco",reason="Evitar perder o código.")
+        self.command("revise",id=origin,version=2,text="Rever campo",decision=d)
+        new=self.command("create",text="Exibir tempo restante",area=d["area"])["id"]
+        self.command("delegate",id=new,agent="@reviewer",version=0)
+        def received():
+            wake=self.tool(second,"wakeup")
+            pending=next(m for m in wake["mentions"] if m["task"]==new)
+            task,=self.tool(second,"tasks",id=new)["tasks"]
+            self.assertEqual(pending["decisions"],task["decisions"])
+            return [r["rule"] for r in task["decisions"]]
+        self.assertEqual(received(),[d["rule"]])
+        other=self.req("projects",dict(action="create",name="Outro projeto"))["id"]
+        header={"X-Maracuja-Project":str(other)}
+        admin=self.cookie
+        self.login("membro", self.req("invite",dict(role="member"))["code"])
+        self.req("projects",dict(action="shareDecisions",enabled=False),403)
+        self.cookie=admin
+        self.req("projects",dict(action="shareDecisions"),400)
+        self.assertTrue(self.req()["project"]["shareDecisions"])
+        self.req("projects",dict(action="shareDecisions",enabled=False))
+        self.assertFalse(self.req()["project"]["shareDecisions"])
+        self.assertTrue(self.req(**header)["project"]["shareDecisions"])
+        self.assertEqual(received(),[])
+        self.assertEqual(self.req()["decisions"][0]["rule"],d["rule"])
+        self.stop(self.app)
+        self.start()
+        self.assertEqual(received(),[])
+        self.req("projects",dict(action="shareDecisions",enabled=False))
+        self.command("replaceDecision",id=origin,version=3,decision=dict(d,rule="Não limpar o campo",origin=3,version=1))
+        self.assertEqual(received(),[])
+        self.req("projects",dict(action="shareDecisions",enabled=True))
+        self.assertEqual(received(),["Não limpar o campo"])
+        log=[e["action"] for e in self.req()["project"]["log"] if e["subject"]=="decisões com agentes"]
+        self.assertEqual(log,["Retomou o compartilhamento de","Pausou o compartilhamento de"])
+
+    def test_decisions_checked_at_watcher_dispatch_and_planner_start(self):
+        source=self.register("writer",platform="Claude Code")
+        self.register("agent",platform="Codex")
+        self.req("bots/profile",dict(handle="agent",harness=dict(model="example/cli")))
+        code=self.req("bots",dict(action="watch",handle="agent"))["code"]
+        device=self.watch(code,"pair")["device"]
+        original=self.command("create",text="Ajustar login")["id"]
+        self.command("delegate",id=original,agent="@writer",version=0)
+        self.tool(source,"submit",id=original,version=1,text="Versão inicial",requestId="s1")
+        rule=dict(area="Login",rule="Conservar seleção no campo",reason="Evitar redigitação")
+        self.command("revise",id=original,version=2,text="Observação da tarefa A",decision=rule)
+        self.mock.planner_prompts=[]
+        for enabled in (False,True):
+            new=self.command("create",text="Prazo do código",area="Login")["id"]
+            self.command("delegate",id=new,agent="@agent",version=0)
+            lease=self.watch(device,"wait")["lease"]
+            self.req("projects",dict(action="shareDecisions",enabled=enabled))
+            packet=self.watch(device,"maracuja_wakeup",lease=lease)
+            self.assertEqual(rule["rule"] in str(packet),enabled)
+            self.assertNotIn("Observação da tarefa A",str(packet))
+            self.watch(device,"maracuja_send",lease=lease,text="Prazo visível")
+            plan=self.command("create",text="Planejar tela",area="Login")["id"]
+            self.command("start",id=plan,agent="LLM",version=0)
+            for _ in range(100):
+                if self.req()["tasks"][0]["status"]=="review":
+                    break
+                time.sleep(.04)
+            self.assertEqual(self.req()["tasks"][0]["status"],"review")
+            prompt=self.mock.planner_prompts[-1]
+            self.assertEqual(rule["rule"] in prompt,enabled)
+            self.assertNotIn("Observação da tarefa A",prompt)
+
+        entries=[r for r in self.req("attempts")["items"] if r["agent"]=="@agent"]
+        self.assertEqual([r["model"] for r in entries],["example/cli","example/cli"])
+        self.assertEqual([r["sharingAtStart"] for r in entries],[False,True])
+        self.assertFalse(any(r["modelReported"] for r in entries))
+
+    def test_decisions_follow_area_project_and_access(self):
+        one=self.register("writer",platform="Claude Code")
+        two=self.register("reviewer",platform="Codex")
+        chat=self.register("chat-only",board=False,platform="MCP")
+        old=self.command("create",text="Ajustar login")["id"]
+        self.command("delegate",id=old,agent="@writer",version=0)
+        self.tool(one,"submit",id=old,version=1,text="Implementado",requestId="s1")
+        rule=dict(area="Login",rule="Preservar o foco",reason="Evitar perder o código.")
+        self.command("revise",400,id=old,version=2,text="Mudar campo",decision=dict(rule,reason=" "))
+        self.assertEqual(self.req()["decisions"],[])
+        self.command("revise",id=old,version=2,text="Ajuste privado deste cartão",decision=rule)
+        item,=self.req()["decisions"]
+        self.assertEqual([item["version"],item["author"],item["task"],item["origin"]],[1,"admin",old,3])
+        self.assertEqual(self.tool(one,"memory_read")["entries"],[])
+        self.stop(self.app)
+        self.start()
+        next_id=self.command("create",text="Exibir tempo restante",area=" login ")["id"]
+        self.command("delegate",id=next_id,agent="@reviewer",version=0)
+        def packet():
+            wk=self.tool(two,"wakeup")
+            return next(m for m in wk["mentions"] if m["task"]==next_id)
+        self.assertEqual(packet()["decisions"][0]["rule"],rule["rule"])
+        self.assertNotIn("Ajuste privado",json.dumps(packet()))
+        self.assertEqual(self.tool(two,"tasks",id=next_id)["tasks"][0]["decisions"],packet()["decisions"])
+        self.command("message",text="@chat-only @reviewer Oi")
+        self.assertNotIn(rule["rule"],json.dumps(self.tool(chat,"wakeup")))
+        other=self.command("create",text="Faturamento",area="Pedidos")["id"]
+        self.command("delegate",id=other,agent="@reviewer",version=0)
+        self.assertEqual(self.tool(two,"tasks",id=other)["tasks"][0]["decisions"],[])
+        self.assertFalse(any(m.get("decisions") for m in self.tool(two,"wakeup")["mentions"] if m.get("task")!=next_id))
+        change=dict(rule,rule="Não limpar o campo",origin=3,version=1)
+        self.command("replaceDecision",id=old,version=3,decision=change)
+        self.command("replaceDecision",409,id=old,version=3,decision=change)
+        self.assertEqual([d["rule"] for d in packet()["decisions"]],[change["rule"]])
+        self.assertEqual(packet()["decisions"][0]["version"],2)
+        pid=self.req("projects",dict(action="create",name="Outro projeto"))["id"]
+        header={"X-Maracuja-Project":str(pid)}
+        self.assertEqual(self.req(**header)["decisions"],[])
+        self.req("commands",dict(action="revokeDecision",id=old,version=3,decision=dict(origin=3,version=2)),404,**header)
+        admin=self.cookie
+        self.login("membro", self.req("invite",dict(role="member"))["code"])
+        self.command("revokeDecision",403,id=old,version=3,decision=dict(origin=3,version=2))
+        self.cookie=admin
+        self.req("bots",dict(action="restrict",handle="reviewer"))
+        self.assertFalse(packet().get("decisions"))
+        self.command("revokeDecision",id=old,version=3,decision=dict(origin=3,version=2))
+        self.assertEqual([v["version"] for v in self.req()["decisions"]],[3,2,1])
+        self.assertTrue(self.req()["decisions"][0]["revoked"])
+        self.assertEqual(self.tool(one,"tasks",id=next_id)["tasks"][0]["decisions"],[])
+        self.command("replaceDecision",409,id=old,version=3,decision=dict(change,version=3))
 
     def test_bot_members(self):
         a=self.register("ana-bot")
@@ -1486,6 +1881,74 @@ class Workspace(unittest.TestCase):
         call("disconnect",id=repo)
         call("query",403,id=repo,kind="issues")
 
+    def test_signed_review_evidence_tracks_exact_head(self):
+        def repos(action,**fields):
+            return self.req("repos",dict(action=action,**fields))
+        name="seatrunk/piloto"
+        repo=repos("connect",repo=name,token="test-provider")["id"]
+        task=repos("import",id=repo,kind="pulls",number=12)["task"]
+        key=repos("hook",id=repo,enabled=True)["secret"]
+        token=self.register("reviewer",platform="Codex")
+        self.command("delegate",id=task,version=0,agent="@reviewer")
+        test="Preserva foco após três atualizações"
+        old,now,new="a"*40,"b"*64,"c"*64
+        def event(body,expected=204,secret=key):
+            raw=json.dumps(dict(body,repository=dict(full_name=name))).encode()
+            with closing(http.client.HTTPConnection("127.0.0.1",self.port,timeout=5)) as c:
+                c.request("POST",f"/hooks/github/{repo}",raw,{"Content-Type":"application/json",
+                          "X-Hub-Signature-256":"sha256="+hmac.digest(secret.encode(),raw,"sha256").hex()})
+                res=c.getresponse()
+                self.assertEqual(res.status,expected,res.read())
+        def delivery(sha,run,result,with_steps=True,attempt=1):
+            steps=[dict(name=test,number=3,status="completed",conclusion=result)] if with_steps else []
+            return dict(action="completed",workflow_job=dict(id=run*10+attempt,run_id=run,run_attempt=attempt,
+                head_sha=sha,name="browser",workflow_name="ci",status="completed",steps=steps))
+        def sync(before,after,second):
+            return dict(action="synchronize",before=before,after=after,pull_request=dict(number=12,
+                updated_at=f"2026-01-01T00:00:0{second}Z",head=dict(sha=after)))
+        event(delivery(old,41,"failure"))
+        event(sync(old,now,1))
+        self.tool(token,"submit",error=True,id=task,version=1,text="Tudo certo",sha=now[:10],test=test,requestId="wrong")
+        self.tool(token,"submit",id=task,version=1,text="Tudo certo",sha=now,test=test,requestId="done")
+        proof=lambda:self.req()["evidence"][task]
+        event(delivery(now,42,"success"),403,"wrong")
+        event(delivery(now[:40],42,"success"))
+        event(delivery(now,42,"success",False))
+        self.assertEqual(proof()["runs"],[])
+        event(delivery(now,43,"success"))
+        event(delivery(now,43,"success"))
+        run,=proof()["runs"]
+        self.assertEqual((run["previous"]["result"],run["previous"]["sha"]),("failure",old))
+        self.assertEqual((run["current"]["result"],run["current"]["sha"]),("success",now))
+        self.assertIn("https://github.com/seatrunk/piloto/actions/runs/43/job/",run["current"]["url"])
+        event(delivery(now,43,"failure",attempt=2))
+        event(delivery(now,43,"success"))
+        self.assertEqual(proof()["runs"][0]["current"]["result"],"failure")
+        event(sync(now,new,2))
+        event(sync(old,now,1))
+        self.assertEqual(proof()["head"],new)
+        self.assertEqual(proof()["runs"],[])
+        self.command("approve",409,id=task,version=2)
+        self.command("edit",id=task,version=2,text="Novo título")
+        self.command("approve",409,id=task,version=3)
+        self.assertEqual(self.req()["tasks"][0]["status"],"review")
+        # A previous delivery replayed after a same-second revert is still old.
+        event(sync(new,now,3))
+        event(sync(now,new,3))
+        event(sync(new,now,3))
+        self.assertEqual(proof()["head"],new)
+        self.command("revise",id=task,version=3,text="Atualize a prova.")
+        self.command("delegate",id=task,version=4,agent="@reviewer")
+        self.tool(token,"submit",id=task,version=5,text="Revalidado",sha=new,test=test,requestId="s2")
+        event(delivery(new,45,"success"))
+        self.assertEqual(proof()["runs"][0]["current"]["sha"],new)
+        self.command("approve",id=task,version=6)
+        saved=self.req()["tasks"][0]["history"][-1]
+        self.assertEqual(saved["evidence"]["runs"][0]["current"]["sha"],new)
+        self.assertFalse(self.mock.calls)
+        repos("hook",id=repo,enabled=False)
+        self.assertNotIn(task,self.req()["evidence"])
+
     def test_linked_issue_webhook(self):
         import hmac
         def call(action,**fields):
@@ -2007,6 +2470,143 @@ class Workspace(unittest.TestCase):
                                 if m["author"] == "@echo" and m["replyTo"] == parent["id"]]
             time.sleep(.08)
         self.fail("Menção sem resultado")
+
+    def test_opencode_catalog_and_t3_effort(self):
+        item = next(h for h in self.req("catalog")["harnesses"] if h["id"] == "OpenCode")
+        model = "opencode/deepseek-v4.1-flash"
+        self.assertEqual(item["defaultModel"], model)
+        self.assertEqual(item["models"][0], model)
+        self.assertEqual(item["defaultEffort"], "high")
+        self.assertIn("high", item["efforts"])
+        for command in [item["cmd"], item["manualCmd"]]:
+            self.assertNotIn("--global", command)
+        self.mock.external_t3 = True
+        self.req("t3", dict(action="connect", name="T3 Code", url=self.base + "/t3code/mcp",
+                            token=Provider.pairing_code))
+        self.register("echo", platform="OpenCode")
+        for selected, effort in [(model, "high"), ("example/alternative", "low")]:
+            self.req("bots/t3", dict(action="enable", handle="echo", driver="opencode",
+                                     model=selected, effort=effort))
+            parent, replies = self.external_mention("seleção " + effort)
+            self.assertEqual(parent["receipts"]["echo"], "replied")
+            self.assertEqual(replies, ["Resposta first"])
+            launches = [a for k, a in self.mock.calls if k == "external:t3_thread_launch"]
+            self.assertEqual(launches[-1]["modelSelection"],
+                             dict(instanceId="opencode", model=selected,
+                                  options=[dict(id="variant", value=effort)]))
+        self.assertEqual(len(launches), 2)
+
+    def test_opencode_prompt_cancelled_or_help_is_not_a_login(self):
+        self.stop(self.app)
+        mock=os.path.join(os.path.dirname(self.db),"opencode")
+        with open(mock,"w",encoding="utf-8") as file:
+            file.write("""#!/bin/sh
+if [ "$1" = "--version" ]; then
+    echo "$TEST_VERSION"
+elif [ "$TEST_VERSION" = "1.19.6" ]; then
+    echo "Create an API key at https://opencode.ai/auth"
+    echo "Cancelled"
+else
+    echo "Usage: opencode auth login"
+fi
+""")
+        os.chmod(mock,0o700)
+        self.env["MARACUJA_OPENCODE_BIN"]=mock
+        for version,handle in [("1.19.6","one"),("2.6.7","two")]:
+            self.env["TEST_VERSION"]=version
+            self.start()
+            self.register(handle,platform="OpenCode")
+            self.req("bots/runtime/auth",dict(action="start",handle=handle,driver="opencode"))
+            for _ in range(100):
+                r=self.req("bots/runtime/auth",dict(action="poll",handle=handle))
+                self.assertFalse(r["signedIn"])
+                if r["phase"]=="failed":
+                    break
+                time.sleep(.04)
+            self.assertEqual(r["phase"],"failed")
+            self.assertFalse(next(b for b in self.req()["bots"] if b["handle"]==handle)["cliRuntime"]["signedIn"])
+            self.stop(self.app)
+
+    def test_opencode_native_effort(self):
+        self.stop(self.app)
+        mock = os.path.join(os.path.dirname(self.db), "opencode.py")
+        with open(mock, "w", encoding="utf-8") as f:
+            f.write("""#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+if args == ["--version"]:
+    print(os.environ["TEST_VERSION"])
+elif args[:2] == ["auth", "login"]:
+    if os.environ["TEST_VERSION"].startswith("1."):
+        assert args[2:] == ["--provider", "opencode"]
+        print("Create an api key at https://opencode.ai/auth", flush=True)
+        print("Enter your API key", flush=True)
+        assert sys.stdin.buffer.read(8) == b"fixture\\r"
+    else:
+        assert args[2:] == ["opencode", "--method", "device"]
+        print("Go to https://opencode.ai/device", flush=True)
+        print("│   TEST-1234", flush=True)
+        import time
+        time.sleep(.6)
+elif args[0] == "run" and "verificar esforço" in args[-1]:
+    print(" ".join(args[:-1]))
+else:
+    sys.exit(1)
+""")
+        os.chmod(mock, 0o700)
+        model = "opencode/deepseek-v4.1-flash"
+        self.env["MARACUJA_OPENCODE_BIN"] = mock
+        for version, handle, expected in [
+            ("1.19.6", "cli-one", f"run --title Maracujá --model {model} --variant high"),
+            ("opencode v2.6.7", "cli-two", f"run --title Maracujá --model {model}#high"),
+        ]:
+            self.env["TEST_VERSION"] = version
+            self.start()
+            self.register(handle, platform="OpenCode")
+            self.req("bots/runtime/auth", dict(action="start", handle=handle, driver="opencode",
+                                               model=model, effort="high"))
+            def auth(action, status=200, **extra):
+                return self.req("bots/runtime/auth",dict(action=action,handle=handle,**extra),status)
+            def wait_for(phase):
+                for _ in range(100):
+                    data=auth("poll")
+                    if data["phase"]==phase:
+                        return data
+                    self.assertNotEqual(data["phase"], "failed",data.get("error"))
+                    time.sleep(.04)
+                self.fail("A CLI não chegou à fase "+phase)
+            state=wait_for("awaiting_user")
+            self.assertFalse(state["signedIn"])
+            self.assertFalse(state["needsCodeInput"])
+            self.assertEqual(state["requiresKey"],version.startswith("1."))
+            auth("submit",409,code="fixture")
+            if state["requiresKey"]:
+                self.assertEqual(state["url"], "https://opencode.ai/auth")
+                auth("submitKey",400,code="first\nsecond")
+                auth("submitKey",code="fixture")
+            else:
+                self.assertEqual(state["url"], "https://opencode.ai/device")
+                auth("submitKey",409,code="fixture")
+                self.assertEqual(auth("poll")["deviceCode"], "TEST-1234")
+            self.assertTrue(wait_for("done")["signedIn"])
+            # An unsupported provider must not erase the working configuration.
+            auth("start",400,driver="opencode",model="unknown/some-model")
+            self.assertTrue(auth("poll")["signedIn"])
+            self.command("message", text="@"+handle+" verificar esforço")
+            for _ in range(100):
+                msgs = self.req()["messages"]
+                replies = [m for m in msgs if m["author"] == "@"+handle]
+                if replies:
+                    break
+                time.sleep(.08)
+            self.assertEqual([m["text"] for m in replies], [expected])
+            self.assertEqual(replies[0]["replyTo"], next(m["id"] for m in msgs if
+                             m["text"] == "@"+handle+" verificar esforço"))
+            auth("save",driver="opencode",model="opencode/another")
+            self.assertTrue(auth("poll")["signedIn"])
+            auth("save",driver="opencode",model="openai/gpt")
+            self.assertFalse(auth("poll")["signedIn"])
+            self.stop(self.app)
 
     def test_t3_external_bot_launch_and_followup(self):
         self.external_bot()
@@ -2878,7 +3478,7 @@ case "$*" in
     read -r answer
     if [ "$answer" = ok ]; then touch "$HOME/ok"; fi
     exit 0 ;;
-  'login --status') test -f "$HOME/ok" ;;
+  'login --status') printf x >> "$HOME/checks"; test -f "$HOME/ok" ;;
   *) exit 5 ;;
 esac
 """)
@@ -2897,11 +3497,13 @@ esac
                     return result
                 time.sleep(.025)
             self.fail("Login did not reach " + repr(phases))
-        for answer, expected in (("no", False), ("ok", True)):
+        checks=os.path.join(directory,"runtimes","gravity","home","checks")
+        for count, (answer, expected) in enumerate([("no", False), ("ok", True)], start=1):
             auth("start", driver="agy")
             self.assertEqual(wait_for("awaiting_user", "failed")["url"], "https://accounts.google.com/test")
             auth("submit", code=answer)
             self.assertEqual(wait_for("done", "failed")["signedIn"], expected)
+            self.assertEqual(os.path.getsize(checks), count)
             self.assertEqual(self.req()["bots"][0]["cliRuntime"]["signedIn"], expected)
 
     def test_v120_native_cli_runtime_login_and_autobot(self):

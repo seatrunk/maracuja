@@ -228,6 +228,7 @@ pub(super) async fn register_wake_mcp(app: &App, key: Vec<u8>, body: Value) -> R
         if !still_open {
             return Err(Error(409, "A janela de pareamento expirou antes da confirmação."));
         }
+        watch::require_unpaired(&tx,&handle_copy)?;
         tx.execute(
             "INSERT OR REPLACE INTO grok_webhooks(handle,url,credential,generation) VALUES(?,?,?,?)",
             params![handle_copy, url_str, secret, format!("grok-{}", auth::random())],
@@ -399,14 +400,14 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
             {
                 "id": "OpenCode",
                 "label": "OpenCode",
-                "hint": "Conecte via OAuth com opencode mcp add --global + opencode mcp auth e agente isolado em .opencode/agents/.",
-                "where": "~/.config/opencode/opencode.json e .opencode/agents/maracuja-<handle>.md.",
-                "cmd": "opencode mcp add maracuja-{handle} --url {url} --global",
-                "manualCmd": "opencode mcp add maracuja-{handle} --url {url} --global --header \"Authorization=Bearer {token}\"",
-                "models": ["anthropic/claude-sonnet-5-6", "anthropic/claude-opus-5-6", "openai/gpt-6.3-astra", "google/gemini-3.6-flash"],
-                "efforts": ["low", "medium", "high"],
-                "defaultModel": "anthropic/claude-sonnet-5-6",
-                "defaultEffort": "medium",
+                "hint": "Configure o MCP no OpenCode e autorize o acesso com opencode mcp auth.",
+                "where": "~/.config/opencode/agents/maracuja-<handle>.md.",
+                "cmd": "opencode mcp add maracuja-{handle} --url {url}",
+                "manualCmd": "opencode mcp add maracuja-{handle} --url {url} --header \"Authorization=Bearer {token}\"",
+                "models": ["opencode/deepseek-v4.1-flash", "anthropic/claude-sonnet-5-6", "anthropic/claude-opus-5-6", "openai/gpt-6.3-astra", "google/gemini-3.6-flash"],
+                "efforts": ["low", "medium", "high", "max"],
+                "defaultModel": "opencode/deepseek-v4.1-flash",
+                "defaultEffort": "high",
                 "defaultContext": 6
             },
             {
@@ -850,6 +851,7 @@ pub async fn configure_model(
         if cur.id != u.id || cur.pid != pid {
             return Err(Error(403, "Sessão alterada."));
         }
+        watch::require_unpaired(&tx, &handle)?;
         tx.execute(
             "INSERT INTO bot_models(handle,provider,protocol,url,model,credential,enabled)
              VALUES(?,?,?,?,?,?,1)
@@ -1046,6 +1048,7 @@ pub async fn configure_grok(
         if cur.id != u.id || cur.pid != pid {
             return Err(Error(403, "Sessão alterada."));
         }
+        watch::require_unpaired(&tx,&handle)?;
         tx.execute(
             "INSERT OR REPLACE INTO grok_webhooks(handle,url,credential,generation) VALUES(?,?,?,?)",
             params![handle, url, secret, format!("grok-{}", auth::random())],
@@ -1333,6 +1336,7 @@ pub async fn configure_t3_route(
                         .chars()
                         .take(16)
                         .collect();
+                    watch::require_unpaired(&tx,&handle)?;
                     tx.execute(
                         "INSERT INTO bot_t3_routes(handle,project_ref,driver,model,effort,thread_id,enabled)
                          VALUES(?,?,?,?,?,NULL,1)
@@ -1379,6 +1383,8 @@ pub(super) fn start_runners(app: &App) {
     let app = app.clone();
     let mut changes = app.changes.subscribe();
     tokio::spawn(async move {
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(4));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             if let Err(e) = dispatch_grok(&app).await {
                 eprintln!("{}", e.1);
@@ -1394,7 +1400,9 @@ pub(super) fn start_runners(app: &App) {
             }
             tokio::select! {
                 _ = changes.recv() => (),
-                _ = tokio::time::sleep(Duration::from_secs(4)) => (),
+                _ = heartbeat.tick() => {
+                    if let Err(e)=watch::expire_idle(&app).await{eprintln!("{}",e.1);}
+                },
             }
         }
     });
@@ -1521,7 +1529,7 @@ async fn dispatch_models(app: &App) -> Result<()> {
         .sql(|db| {
             let mut q = db.prepare_cached(
                 "SELECT b.pid,b.handle,n.name,b.board,b.since_id,min(i.message),
-                        bm.protocol,bm.url,bm.model,bm.credential,coalesce(p.hourly_limit,30)
+                        bm.protocol,bm.url,bm.model,bm.credential
                  FROM bot_models bm
                  JOIN bots b USING(handle)
                  JOIN bot_inbox i USING(handle)
@@ -1529,11 +1537,10 @@ async fn dispatch_models(app: &App) -> Result<()> {
                  JOIN channels c ON c.id=m.channel_id
                  LEFT JOIN bot_display_names n ON n.handle=b.handle
                  LEFT JOIN bot_limits l ON l.handle=b.handle
-                 LEFT JOIN bot_profiles p ON p.handle=b.handle
                  WHERE bm.enabled=1 AND b.token IS NOT NULL AND b.phase='active'
                  AND i.pending=1 AND i.wake=1 AND m.bot=0 AND c.archived=0 AND b.pid=m.pid
                  AND coalesce(l.send,1)=1 AND coalesce(b.wake_status,'')!='sending'
-                 AND coalesce(b.last_wake,0)<?-3000
+                 AND (b.wake_status IS NOT 'unknown' OR coalesce(b.last_wake,0)<?-3000)
                  GROUP BY b.handle",
             )?;
             Ok(q.query_map([now()], |r| {
@@ -1548,88 +1555,16 @@ async fn dispatch_models(app: &App) -> Result<()> {
                     r.get::<_, String>(7)?,
                     r.get::<_, String>(8)?,
                     r.get::<_, Vec<u8>>(9)?,
-                    r.get::<_, i64>(10)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .await?;
 
-    for (
-        pid,
-        handle,
-        display_name,
-        board,
-        since,
-        mid,
-        protocol,
-        url,
-        model,
-        secret,
-        hourly_limit,
-    ) in candidates
-    {
-        let h_copy = handle.clone();
-        let at = now();
-        let claimed = app
-            .sql(move |db| {
-                let tx = db.transaction()?;
-                let recent_calls: i64 = tx.query_row(
-                    "SELECT count(*) FROM bot_notices WHERE handle=? AND attempt>?",
-                    params![h_copy, at.saturating_sub(3_600_000)],
-                    |r| r.get(0),
-                )?;
-                if recent_calls >= hourly_limit {
-                    tx.execute(
-                        "UPDATE bot_inbox SET wake=0 WHERE handle=? AND message=?",
-                        params![h_copy, mid],
-                    )?;
-                    tx.execute(
-                        "INSERT OR REPLACE INTO bot_notices(handle,message,attempt,status,reason)
-                         VALUES(?,?,?,'unknown','Limite horário de chamadas deste bot atingido.')",
-                        params![h_copy, mid, at],
-                    )?;
-                    bump(&tx, pid)?;
-                    tx.commit()?;
-                    return Ok(None);
-                }
-                let channel_id: Option<i64> = tx
-                    .query_row(
-                        "SELECT channel_id FROM messages WHERE id=? AND pid=?",
-                        params![mid, pid],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(channel_id) = channel_id else {
-                    return Ok(None);
-                };
-                let n = tx.execute(
-                    "UPDATE bots SET wake_status='sending',last_wake=?1
-                     WHERE handle=?2 AND pid=?3 AND token IS NOT NULL AND phase='active'
-                     AND coalesce(wake_status,'')!='sending'",
-                    params![at, h_copy, pid],
-                )?;
-                if n == 0 {
-                    return Ok(None);
-                }
-                tx.execute(
-                    "UPDATE bot_inbox SET wake=0,fetched=coalesce(fetched,?1) WHERE handle=?2 AND message=?3",
-                    params![at, h_copy, mid],
-                )?;
-                tx.execute(
-                    "INSERT OR REPLACE INTO bot_notices(handle,message,attempt,status) VALUES(?,?,?,'sending')",
-                    params![h_copy, mid, at],
-                )?;
-                bump(&tx, pid)?;
-                tx.commit()?;
-                Ok(Some(channel_id))
-            })
-            .await?;
-
-        let Some(channel_id) = claimed else {
+    for (pid, handle, display_name, board, since, mid, protocol, url, model, secret) in candidates {
+        let Some((channel_id, at)) = claim_turn(app, pid, &handle, mid, Route::Model).await? else {
             continue;
         };
-        app.notify(pid);
         let job = ModelJob {
             pid,
             handle,
@@ -1706,25 +1641,20 @@ fn build_context_and_tools(db: &Connection, job: &ModelJob) -> Result<BuiltConte
         .optional()?
         .unwrap_or_else(|| ("livre".into(), String::new(), String::new(), String::new()));
 
-    // Shared Decision Memory: recent approved decisions + open board summary
-    let mut decisions = Vec::new();
+    let assignment = decisions::assignment(db, job.pid, job.since, job.board, job.mid)?;
     let mut open_tasks = Vec::new();
-    if let Ok(mut q) =
-        db.prepare("SELECT payload FROM tasks WHERE pid=? ORDER BY rowid DESC LIMIT 25")
-        && let Ok(rows) = q.query_map([job.pid], |r| r.get::<_, String>(0))
-    {
-        for raw in rows.flatten() {
-            if let Ok(t) = serde_json::from_str::<Value>(&raw) {
-                let id = t["id"].as_str().unwrap_or("");
-                let title = t["title"].as_str().unwrap_or("");
-                let status = t["status"].as_str().unwrap_or("");
-                let owner = t["owner"].as_str().unwrap_or("");
-                if status == "done" && decisions.len() < 5 {
-                    decisions.push(format!("- {id}: {title}"));
-                } else if status != "done" && open_tasks.len() < 10 {
-                    open_tasks.push(format!("- {id} [{status}] ({owner}): {title}"));
-                }
-            }
+    if job.board {
+        let mut q=db.prepare_cached(
+            "SELECT payload FROM tasks WHERE pid=? AND source>? AND json_extract(payload,'$.status')!='done'
+             ORDER BY rowid DESC LIMIT 10")?;
+        for raw in q.query_map(params![job.pid, job.since], |r| r.get::<_, String>(0))? {
+            let t: Value =
+                serde_json::from_str(&raw?).map_err(|_| Error(500, "Tarefa inválida."))?;
+            let id = t["id"].as_str().unwrap_or_default();
+            let title = t["title"].as_str().unwrap_or_default();
+            let status = t["status"].as_str().unwrap_or_default();
+            let owner = t["owner"].as_str().unwrap_or_default();
+            open_tasks.push(format!("- {id} [{status}] ({owner}): {title}"));
         }
     }
 
@@ -1754,10 +1684,10 @@ fn build_context_and_tools(db: &Connection, job: &ModelJob) -> Result<BuiltConte
             }
         }
     }
-    if !decisions.is_empty() {
-        sys.push_str("\nDecisões recentes aprovadas no projeto:\n");
-        sys.push_str(&decisions.join("\n"));
-        sys.push('\n');
+    if !assignment.is_null() {
+        sys.push_str(&format!(
+            "\nTarefa e decisões vigentes desta área: {assignment}\n"
+        ));
     }
     if !open_tasks.is_empty() {
         sys.push_str("\nTarefas abertas no quadro:\n");
@@ -2317,15 +2247,13 @@ async fn finish_model(
             let tx = db.transaction()?;
             match outcome {
                 Ok(reply) => {
-                    let actor = format!("@{handle}");
-                    let posted = board::post_in(&tx, pid, channel_id, &actor, &reply, true, None)?;
-                    board::link_reply(&tx, posted, mid)?;
-                    tx.execute(
-                        "UPDATE bot_inbox SET pending=0,wake=0 WHERE handle=? AND message=?",
-                        params![handle, mid],
-                    )?;
-                    // Bot reply does NOT automatically wake other bots (prevents infinite loops).
-                    address(&tx, posted, &reply, Some(&handle), false)?;
+                    if pending_turn(&tx,&handle,mid,at)? {
+                        let actor=format!("@{handle}");
+                        let posted=board::post_in(&tx,pid,channel_id,&actor,&reply,true,None)?;
+                        board::link_reply(&tx,posted,mid)?;
+                        tx.execute("UPDATE bot_inbox SET pending=0,wake=0 WHERE handle=? AND message=?",params![handle,mid])?;
+                        address(&tx,posted,&reply,Some(&handle),false)?;
+                    }
                     tx.execute(
                         "UPDATE bots SET wake_status='accepted',seen=? WHERE handle=? AND last_wake=?",
                         params![now(), handle, at],
@@ -2394,7 +2322,7 @@ async fn dispatch_t3_bots(app: &App) -> Result<()> {
                  WHERE r.enabled=1 AND b.token IS NOT NULL AND b.phase='active'
                    AND i.pending=1 AND i.wake=1 AND m.bot=0 AND c.archived=0 AND b.pid=m.pid
                    AND coalesce(l.send,1)=1 AND coalesce(b.wake_status,'')!='sending'
-                   AND coalesce(b.last_wake,0)<?-5000
+                   AND (b.wake_status IS NOT 'unknown' OR coalesce(b.last_wake,0)<?-5000)
                  GROUP BY b.handle",
             )?;
             Ok(q.query_map([now()], |r| {
@@ -2430,75 +2358,9 @@ async fn dispatch_t3_bots(app: &App) -> Result<()> {
         thread_id,
     ) in candidates
     {
-        let h_copy = handle.clone();
-        let at = now();
-        let claimed = app
-            .sql(move |db| {
-                let tx = db.transaction()?;
-                let hourly_limit: i64 = tx
-                    .query_row(
-                        "SELECT hourly_limit FROM bot_profiles WHERE handle=?",
-                        [&h_copy],
-                        |r| r.get(0),
-                    )
-                    .optional()?
-                    .unwrap_or(30);
-                let recent_calls: i64 = tx.query_row(
-                    "SELECT count(*) FROM bot_notices WHERE handle=? AND attempt>?",
-                    params![h_copy, at.saturating_sub(3_600_000)],
-                    |r| r.get(0),
-                )?;
-                if recent_calls >= hourly_limit {
-                    tx.execute(
-                        "UPDATE bot_inbox SET wake=0 WHERE handle=? AND message=?",
-                        params![h_copy, mid],
-                    )?;
-                    tx.execute(
-                        "INSERT OR REPLACE INTO bot_notices(handle,message,attempt,status,reason)
-                         VALUES(?,?,?,'unknown','Limite horário de chamadas deste bot atingido.')",
-                        params![h_copy, mid, at],
-                    )?;
-                    bump(&tx, pid)?;
-                    tx.commit()?;
-                    return Ok(None);
-                }
-                let channel_id: Option<i64> = tx
-                    .query_row(
-                        "SELECT channel_id FROM messages WHERE id=? AND pid=?",
-                        params![mid, pid],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(channel_id) = channel_id else {
-                    return Ok(None);
-                };
-                let n = tx.execute(
-                    "UPDATE bots SET wake_status='sending',last_wake=?1
-                     WHERE handle=?2 AND pid=?3 AND token IS NOT NULL AND phase='active'
-                     AND coalesce(wake_status,'')!='sending'",
-                    params![at, h_copy, pid],
-                )?;
-                if n == 0 {
-                    return Ok(None);
-                }
-                tx.execute(
-                    "UPDATE bot_inbox SET wake=0,fetched=coalesce(fetched,?1) WHERE handle=?2 AND message=?3",
-                    params![at, h_copy, mid],
-                )?;
-                tx.execute(
-                    "INSERT OR REPLACE INTO bot_notices(handle,message,attempt,status) VALUES(?,?,?,'sending')",
-                    params![h_copy, mid, at],
-                )?;
-                bump(&tx, pid)?;
-                tx.commit()?;
-                Ok(Some(channel_id))
-            })
-            .await?;
-
-        let Some(channel_id) = claimed else {
+        let Some((channel_id, at)) = claim_turn(app, pid, &handle, mid, Route::T3).await? else {
             continue;
         };
-        app.notify(pid);
         let job = T3BotJob {
             pid,
             handle,
@@ -2646,15 +2508,7 @@ async fn finish_t3_bot(
             }
             match outcome {
                 Ok(reply) => {
-                    let still_pending: bool = tx
-                        .query_row(
-                            "SELECT pending FROM bot_inbox WHERE handle=? AND message=?",
-                            params![handle, mid],
-                            |r| r.get(0),
-                        )
-                        .optional()?
-                        .unwrap_or(false);
-                    if still_pending {
+                    if pending_turn(&tx,&handle,mid,at)? {
                         let actor = format!("@{handle}");
                         let posted =
                             board::post_in(&tx, pid, channel_id, &actor, &reply, true, None)?;

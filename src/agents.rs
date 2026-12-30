@@ -234,16 +234,31 @@ impl Providers {
                 .split_once('/')
                 .is_some_and(|(a, b)| valid_id(a) && valid_id(b))
     }
-    pub async fn execute(&self, agent: &str, t: &Value) -> Reply<String> {
+    pub fn plan_model(&self, agent: &str) -> Option<&str> {
+        match agent {
+            "LLM" => Some(&self.llm.name),
+            "GrokBot" if !self.remote.selected(agent) => Some(&self.grok.name),
+            _ => None,
+        }
+    }
+    pub async fn execute(
+        &self,
+        agent: &str,
+        t: &Value,
+        cost_usd: &mut Option<f64>,
+    ) -> Reply<String> {
         let title = t["title"].as_str().ok_or(FORMAT)?;
         let revision = t["history"]
             .as_array()
             .and_then(|v| v.iter().rev().find(|x| x["action"] == "revise"))
             .and_then(|x| x["note"].as_str())
             .unwrap_or("");
-        let prompt = format!(
+        let mut prompt = format!(
             "Produza um plano em português com passos e critérios verificáveis. Apenas responda em texto, sem executar ações ou usar ferramentas.\nTarefa: {title}\nAjuste solicitado: {revision}"
         );
+        if let Some(rules) = t["decisions"].as_array().filter(|v| !v.is_empty()) {
+            prompt.push_str(&format!("\nDecisões vigentes desta área: {}", json!(rules)));
+        }
         if self.remote.selected(agent) {
             return tokio::time::timeout(
                 Duration::from_secs(300),
@@ -269,6 +284,8 @@ impl Providers {
             req = req.bearer_auth(&m.key)
         }
         let body = read(request(req).await?, None).await?;
+        // Token counts or a price in an unspecified currency are not a USD amount.
+        *cost_usd = body["usage"]["cost_usd"].as_f64().filter(|c| *c >= 0.0);
         content(&body["choices"][0]["message"]["content"])
     }
     async fn openbot(&self, prompt: &str) -> Reply<String> {

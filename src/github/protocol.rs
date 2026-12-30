@@ -14,7 +14,7 @@ pub fn repo_name(name: &str) -> bool {
             && agents::valid_id(repo)
     })
 }
-fn sha(s: &str) -> bool {
+pub(crate) fn sha(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 fn path(s: &str) -> bool {
@@ -299,7 +299,7 @@ pub async fn query(p: &Providers, key: &str, repo: &str, kind: &str, a: &Value) 
         } else {
             field(&row["head"], "sha")
         };
-        items.push(json!({"number":number,"title":title.chars().take(280).collect::<String>(),"url":format!("https://github.com/{repo}/{suffix}"),"sha":head,"base":row["base"]["ref"],"status":row["conclusion"].as_str().or(row["status"].as_str())}));
+        items.push(json!({"number":number,"title":title.chars().take(280).collect::<String>(),"url":format!("https://github.com/{repo}/{suffix}"),"sha":head,"updated":row["updated_at"],"base":row["base"]["ref"],"status":row["conclusion"].as_str().or(row["status"].as_str())}));
     }
     Ok(json!({"repo":repo,"items":items}))
 }

@@ -1,7 +1,9 @@
 use super::*;
 use rusqlite::{OptionalExtension, params};
 mod connect;
+pub(crate) mod evidence;
 mod hooks;
+pub(crate) use protocol::sha;
 mod protocol;
 mod shared;
 mod vault;
@@ -34,7 +36,8 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
       DELETE FROM grants WHERE handle=NEW.handle;
       UPDATE proposals SET status='cancelled' WHERE actor='@'||NEW.handle AND status='pending';
     END;
-    UPDATE proposals SET status='unknown' WHERE status='sending';")
+    UPDATE proposals SET status='unknown' WHERE status='sending';")?;
+    evidence::init(db)
 }
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("").trim()
@@ -178,6 +181,9 @@ fn configure(
                 None
             };
             tx.execute("UPDATE repos SET hook=? WHERE id=?", params![key, id])?;
+            if v["enabled"] != true {
+                tx.execute("DELETE FROM review_heads WHERE repo=?", [id])?;
+            }
             "Alterou automação de"
         }
         "grant" => {
@@ -295,6 +301,9 @@ async fn run(
                 .as_array()
                 .and_then(|a| a.iter().find(|x| x["number"] == n))
                 .ok_or(Error(409, "Atualize a lista do GitHub."))?;
+            if kind == "pulls" {
+                evidence::imported(&tx, id, n, text(row, "sha"), text(row, "updated"))?;
+            }
             let old = tx
                 .query_row(
                     "SELECT task FROM linked_cards WHERE repo=? AND kind=? AND number=?",
@@ -303,6 +312,7 @@ async fn run(
                 )
                 .optional()?;
             if let Some(task) = old {
+                tx.commit()?;
                 return Ok(json!({"task":task}));
             }
             let title = format!("{} #{n} · {}", current.name, text(row, "title"));

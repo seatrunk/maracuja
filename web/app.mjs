@@ -52,7 +52,9 @@ function fill(root,items){
   nodes.forEach((node,index)=>{if(root.children[index]!==node)root.insertBefore(node,root.children[index]||null)})
   const row=held&&!focused.isConnected&&nodes.find(node=>node.dataset.key===held)
   if(!row)return
-  const same=[...row.querySelectorAll('button')].find(b=>b.textContent===focused.textContent)
+  const card=focused.closest('[data-entity]')?.dataset.entity
+  const same=[...row.querySelectorAll('button')].find(b=>
+    b.closest('[data-entity]')?.dataset.entity===card&&b.textContent===focused.textContent)
   if(!same&&row.tabIndex<0)row.tabIndex=-1
   ;(same||row).focus({preventScroll:true})
 }
@@ -621,6 +623,56 @@ function openAccessLogs(){
   paint()
   searchIn.input.focus()
 }
+function attemptHistory(){
+  const list=el('div','','attemptHistory')
+  const more=button('Ver mais',load)
+  const status=el('p','','note')
+  status.setAttribute('role','status')
+  const project=state.project.id
+  const labels=lang==='en'
+    ?{assigned:'Assigned',handedOff:'Passed on',submitted:'In review',revised:'Changes requested',accepted:'Accepted',returned:'Returned',failed:'Failed'}
+    :{assigned:'Atribuída',handedOff:'Repassada',submitted:'Em revisão',revised:'Ajuste pedido',accepted:'Aceita',returned:'Devolvida',failed:'Falhou'}
+  const locale=lang==='en'?'en-US':'pt-BR'
+  const time=new Intl.DateTimeFormat(locale,{dateStyle:'short',timeStyle:'short'})
+  const fmt=new Intl.NumberFormat(locale,{maximumSignificantDigits:8})
+  let cursor
+  async function load(){
+    more.disabled=true
+    status.textContent=translateStr('Carregando…')
+    try{
+      const data=await api('attempts'+(cursor?'?before='+cursor:''))
+      if(!list.isConnected||!dialog.open||project!==state.project.id)return
+      for(const row of data.items){
+        const duration=row.elapsedMs==null?'':fmt.format(row.elapsedMs/1000)+' s'
+        const cost=row.costUsd==null?translateStr('Custo desconhecido'):'USD '+fmt.format(row.costUsd)
+        const model=row.model?[row.model,translateStr(row.modelReported?'informado':'configurado')].join(' · '):translateStr('Modelo desconhecido')
+        const rule=row.sharingAtStart?'Envio ativo':'Envio pausado'
+        list.append(listRow([row.task+' · '+translateStr('Tentativa')+' '+row.number,labels[row.result]],
+          [[row.tag,row.area,time.format(row.started)],[row.agent,model],[duration,cost],
+           [translateStr('Ajustes anteriores')+' · '+row.adjustments,translateStr(rule)]]))
+      }
+      cursor=data.nextBefore
+      more.hidden=!cursor
+      status.textContent=list.childElementCount?'':translateStr('Nenhuma tentativa registrada.')
+    }catch(err){
+      if(list.isConnected)status.textContent=err.message
+    }finally{more.disabled=false}
+  }
+  modal(projectName(),'Tentativas do projeto',
+    note('Cada atribuição conta uma vez. O tempo vai da atribuição à entrega, falha ou repasse. A revisão humana fica de fora.'),
+    note('O envio de decisões reflete a configuração no início. O custo é o valor informado para a tentativa.'),list,status,more)
+  formBar(button('Voltar',decisionSharing))
+  load()
+}
+function decisionSharing(){
+  const enabled=state.project.shareDecisions
+  modal(projectName(),'Decisões do projeto',
+    el('p',enabled?'As decisões vigentes entram no contexto dos agentes com acesso à tarefa e à área.':'O envio de decisões aos agentes está pausado neste projeto.'),
+    note('A mudança vale para as próximas consultas, inclusive de tarefas em andamento. A equipe mantém o histórico. O que os agentes já receberam continua com eles.'),
+    button('Ver tentativas do projeto',attemptHistory))
+  formBar(button('Cancelar',()=>dialog.close()),button(enabled?'Pausar envio':'Retomar envio',
+    e=>saveAccess({action:'shareDecisions',enabled:!enabled},e.currentTarget),'main'))
+}
 function accessPage(){
   const {directory,invitations=[],log=[]}=state.project
   const members=[{name:state.name,role:'admin'},...directory.filter(p=>p.role)]
@@ -637,7 +689,7 @@ function accessPage(){
     try{await api('invite/cancel',{id:row.id});await refresh()}
     catch(e){showError(e.message);b.disabled=false}
   },'pillBtn sm dangerBtn')
-  return [['access-dash',JSON.stringify([projectName(),members,others,invitations,log.length,state.avatars]),()=>{
+  return [['access-dash',JSON.stringify([projectName(),members,others,invitations,log.length,state.avatars,state.project.shareDecisions]),()=>{
     const wrap=el('div','','dashWrap')
     const head=el('div','','dashHead')
     const left=el('div','','dashTitle')
@@ -653,11 +705,12 @@ function accessPage(){
     const ops=el('div','','dashOps')
     ops.append(
       button('Renomear projeto',()=>projectForm(true),'pillBtn'),
+      button(state.project.shareDecisions?'Decisões do projeto':'Decisões pausadas',decisionSharing,'pillBtn'),
       button('Histórico ('+log.length+')',openAccessLogs,'pillBtn'),
       button('+ Convidar',()=>accessForm(),'pillBtn primary')
     )
     head.append(left,ops)
-    head.onpointerenter=()=>f.spin(true)
+    head.onpointerenter=e=>f.spin(e.pointerType==='mouse')
     head.onpointerleave=()=>f.spin(false)
 
     const pSec=el('section','','dashSec')
@@ -978,6 +1031,11 @@ async function refresh(){
   if(view==='board'||view==='chat')renderBoard()
   else settings()
   if(openView?.root.isConnected)openView.draw()
+  const areas=[...new Set(currentRules().filter(d=>!d.revoked).map(d=>d.area))]
+  if(areaOptions.dataset.stamp!==JSON.stringify(areas)){
+    areaOptions.dataset.stamp=JSON.stringify(areas)
+    areaOptions.replaceChildren(...areas.map(v=>new Option(v,v)))
+  }
   updateContact()
   updatePairing()
   if(view==='chat')renderMessages()
@@ -1099,6 +1157,77 @@ function closeAdjust(){
   updateSheet()
   ;($('#decide [data-act=adjust]')||$('#detail-title')).focus({preventScroll:true})
 }
+const decisionKey=d=>d.task+'-'+d.origin
+function currentRules(){
+  const rules=new Map()
+  for(const d of state?.decisions||[]){
+    const key=decisionKey(d)
+    if(!rules.has(key)||d.version>rules.get(key).version)rules.set(key,d)
+  }
+  return [...rules.values()]
+}
+const areaOptions=el('datalist')
+areaOptions.id='decisionAreas'
+document.body.append(areaOptions)
+function areaField(value=''){
+  const field=formField('Área da tarefa',value,'Ex. Login')
+  field.input.maxLength=48
+  field.input.setAttribute('list',areaOptions.id)
+  return field
+}
+function decisionInputs(d){
+  const area=areaField(d.area)
+  const rule=formField('Regra',d.rule,'O que vale nas próximas tarefas?')
+  const reason=formField('Motivo',d.reason,'Por que a equipe decidiu assim?')
+  const fields=el('div','','decisionFields')
+  fields.append(area.label,rule.label,reason.label)
+  rule.input.maxLength=reason.input.maxLength=800
+  const read=()=>{
+    for(const {input} of [area,rule,reason]){
+      if(!input.value.trim()){input.focus();showError('Preencha área, regra e motivo.');return null}
+    }
+    return {area:area.input.value,rule:rule.input.value,reason:reason.input.value}
+  }
+  return {fields,read,rule:rule.input,area:area.input}
+}
+function decisionPanel(t,rules){
+  const block=section('Decisões do projeto')
+  if(!state.project.shareDecisions)block.append(note('Envio aos agentes pausado neste projeto.'))
+  for(const d of rules){
+    const same=x=>decisionKey(x)===decisionKey(d)
+    const versions=state.decisions.filter(same)
+    const details=disclosure(d.area+' · '+(d.revoked?'Revogada':'v'+d.version)+' · '+d.task)
+    details.className='decisionRow'
+    details.open=!d.revoked
+    const versionLine=v=>el('p','v'+v.version+' · '+v.author+' · '+new Date(v.created).toLocaleString(),'note')
+    if(!d.revoked)details.append(el('b',d.rule),el('p',d.reason,'text'))
+    details.append(versionLine(d))
+    if(versions.length>1)details.append(disclosure('Versões anteriores',...versions.slice(1).flatMap(v=>[versionLine(v),el('b',v.rule),el('p',v.reason,'text')])))
+    const ops=el('div','','actions')
+    if(t.id!==d.task)ops.append(button('Ver origem',()=>openTask(d.task)))
+    else if(state.admin&&!d.revoked){
+      const update=(action,data)=>command({action,id:t.id,version:t.history.length,decision:{origin:d.origin,version:d.version,...data}})
+      const replace=button('Substituir',()=>{
+        const editor=decisionInputs(d)
+        const save=button('Salvar versão',async()=>{
+          const data=editor.read()
+          if(data&&await update('replaceDecision',data))editor.fields.remove()
+        },'main')
+        editor.fields.append(save,button('Cancelar',()=>{editor.fields.remove();ops.hidden=false}))
+        ops.hidden=true
+        details.append(editor.fields)
+        editor.rule.focus()
+      })
+      const revoke=button('Revogar',()=>{
+        if(confirm('Revogar esta decisão para as próximas tarefas? O histórico será mantido.'))update('revokeDecision',{})
+      })
+      ops.append(replace,revoke)
+    }
+    details.append(ops)
+    block.append(details)
+  }
+  return block
+}
 function openAdjust(t){
   const form=el('form')
   const field=el('textarea')
@@ -1108,17 +1237,30 @@ function openAdjust(t){
   const send=el('button','Enviar ajuste','main')
   const row=el('div','','actions')
   row.append(send,button('Cancelar',closeAdjust))
-  form.append(field,row)
+  form.className='adjustForm'
+  const saveRule=checkbox('Guardar como decisão')
+  const editor=decisionInputs({area:t.area||''})
+  editor.fields.hidden=true
+  saveRule.input.onchange=()=>{
+    editor.fields.hidden=!saveRule.input.checked
+    if(!editor.fields.hidden){
+      if(!editor.rule.value)editor.rule.value=field.value
+      ;(editor.area.value?editor.rule:editor.area).focus()
+    }
+  }
+  form.append(field,...(state.admin?[saveRule.label,editor.fields]:[]),row)
   const entry={form,field,version:t.history.length,sending:false}
   form.onsubmit=async e=>{
     e.preventDefault()
     if(submitting)return
     if(!field.value.trim())return field.focus()
+    const decision=saveRule.input.checked?editor.read():undefined
+    if(decision===null)return
     const open=sheet
     open.acting=true
     clearProblem()
     entry.sending=field.readOnly=true
-    const ok=await command({id:t.id,action:'revise',version:entry.version,text:field.value})
+    const ok=await command({id:t.id,action:'revise',version:entry.version,text:field.value,decision})
     entry.sending=field.readOnly=false
     open.acting=false
     if(ok)adjusting.delete(t.id)
@@ -1149,10 +1291,11 @@ for(const tag of tags){
 const newFoot=el('div','','foot')
 const newChannel=el('span','','grow')
 newFoot.append(newChannel,el('button','Criar','main'))
-creation.append(newTitle,newTag,newFoot)
+const newArea=areaField()
+creation.append(newTitle,newTag,newArea.label,newFoot)
 function toggleCreation(open){
   creation.classList.toggle('on',open)
-  newTag.hidden=newFoot.hidden=!open
+  newArea.label.hidden=newTag.hidden=newFoot.hidden=!open
 }
 toggleCreation(false)
 creation.addEventListener('focusin',()=>toggleCreation(true))
@@ -1160,7 +1303,7 @@ creation.onsubmit=e=>{
   e.preventDefault()
   const text=newTitle.value
   if(!text.trim())return newTitle.focus()
-  command({action:'create',text,tag:new FormData(creation).get('tag')},id=>{
+  command({action:'create',text,area:newArea.input.value,tag:new FormData(creation).get('tag')},id=>{
     if(newTitle.value!==text)return
     creation.reset()
     toggleCreation(false)
@@ -1174,6 +1317,7 @@ const columns=Object.keys(statuses).map((status,index)=>{
   title.append(count)
   head.append(scene(index),title)
   const cue=el('div','','colCue'),cueBtn=el('button','','colScrollBtn'),cueText=el('span','Mais abaixo')
+  cue.inert=true
   cueBtn.type='button'
   const cueIc=svg('svg',{viewBox:'0 0 20 20','aria-hidden':'true'})
   svg('path',{d:'m5.5 7.5 4.5 5 4.5-5'},cueIc)
@@ -1186,8 +1330,9 @@ const columns=Object.keys(statuses).map((status,index)=>{
   root.addEventListener('scroll',()=>syncColCue(col),{passive:true})
   return col
 })
-function syncColCue({root,cueText}){
+function syncColCue({root,cue,cueText}){
   const below=root.scrollHeight-root.scrollTop-root.clientHeight
+  cue.inert=below<=14
   if(below>14){
     const cut=root.scrollTop+root.clientHeight-8
     let rem=0
@@ -1339,7 +1484,7 @@ const stage=el('p')
 stage.role='status'
 const proposalsOf=t=>t.history.filter(e=>e.action==='submit')
 const askedBefore=(t,proposal)=>t.history.slice(0,t.history.indexOf(proposal)).findLast(e=>e.action==='revise')
-const proposalKey=t=>t.id+'/'+proposalsOf(t).length
+const proposalKey=t=>t.id+'/'+proposalsOf(t).length+'/'+JSON.stringify(state.evidence?.[t.id]||null)
 function openTask(id,number=0){
   const task=state.tasks.find(t=>t.id===id)
   if(!task)return
@@ -1494,14 +1639,15 @@ function toggleTaskEdit(open){
   const saveBtn=el('button','Salvar alterações','main')
   const cancelBtn=button('Cancelar',()=>toggleTaskEdit(false))
   ops.append(cancelBtn,saveBtn)
-  form.append(el('h3','Editar cartão'),area,field,ops)
+  const taskArea=areaField(t.area)
+  form.append(el('h3','Editar cartão'),area,field,taskArea.label,ops)
   form.onsubmit=async e=>{
     e.preventDefault()
     const nextText=area.value.trim()
     if(!nextText)return area.focus()
     const nextTag=new FormData(form).get('tag')
     saveBtn.disabled=true
-    await act('edit',{text:nextText,tag:nextTag})
+    await act('edit',{text:nextText,tag:nextTag,area:taskArea.input.value})
     if(sheet){
       saveBtn.disabled=false
       if(!$('#problem').textContent){
@@ -1516,9 +1662,36 @@ function toggleTaskEdit(open){
   area.focus()
   area.setSelectionRange(area.value.length,area.value.length)
 }
+function reviewEvidence(proposal,evidence){
+  const box=el('div','','runProof')
+  box.append(el('b',proposal.test||'Relato do agente'))
+  if(!proposal.test){
+    box.append(el('p','Sem execução vinculada.','note'))
+    return box
+  }
+  if(!evidence||evidence.head!==proposal.sha||!evidence.runs.length){
+    const changed=evidence&&evidence.head!==proposal.sha
+    box.append(el('p',changed?'O PR mudou. Esta entrega precisa de nova prova.':'Sem etapa confirmada para esta versão.','note'),
+      el('code',proposal.sha))
+    if(changed)box.append(el('p','Versão atual do PR','note'),el('code',evidence.head))
+    return box
+  }
+  for(const run of evidence.runs){
+    box.append(el('p',evidence.repo+' · '+run.workflow+' / '+run.job,'note'))
+    const line=(r,phase)=>{
+      const row=el('div','','stepProof')
+      row.append(el('strong',phase+(r.result==='success'?' passou':' falhou')),
+        gitLink(r.url,'Abrir execução'),el('code',r.sha))
+      box.append(row)
+    }
+    if(run.previous)line(run.previous,'Anterior')
+    line(run.current,'Atual')
+  }
+  return box
+}
 function drawSheet(){
   const t=sheet.task,status=statusOf(t)
-  $('#kind').textContent=t.tag||'Produto'
+  $('#kind').textContent=[t.tag||'Produto',t.area].filter(Boolean).join(' · ')
   $('#detail-title').textContent=t.title
   $('#detail-title').className=t.title.length>120?'long':''
   const focused=dialog.contains(document.activeElement)
@@ -1557,7 +1730,8 @@ function drawSheet(){
     box.append(scene(2,'loop'),el('p',holder(t)+' está escrevendo o plano.','text'))
     return section('Proposta',box)
   }])
-  if(proposal)items.push(['proposal',String(number),()=>{
+  const evidence=latest?(status==='review'?state.evidence?.[t.id]:lastEvent(t,'approve')?.evidence):null
+  if(proposal)items.push(['proposal',JSON.stringify([number,evidence]),()=>{
     const content=[]
     if(asked){
       const line=el('p','','asked')
@@ -1566,9 +1740,13 @@ function drawSheet(){
     }
     const end=el('span')
     end.id='proposalEnd'
-    content.push(el('p',proposal.note,'text'+(proposal.note.length>400?' long':'')),end)
+    content.push(el('p',proposal.note,'text'+(proposal.note.length>400?' long':'')))
+    if(proposal.test||(proposal.actor.startsWith('@')&&(t.area||t.url)))content.push(reviewEvidence(proposal,evidence))
+    content.push(end)
     return update(section(proposal.actor==='GitHub'?'Aviso do GitHub':'Proposta de '+plan(proposal.actor),...content))
   }])
+  const rules=currentRules().filter(d=>d.task===t.id||(!d.revoked&&d.area.toLowerCase()===t.area?.toLowerCase()))
+  if(rules.length)items.push(['decisions',JSON.stringify([rules,state.project.shareDecisions]),()=>decisionPanel(t,rules)])
   if(failure)items.push(['failure',String(t.history.length),()=>section('O plano não saiu',el('p',failure.note,'text'))])
   if(status==='queued'&&!readOnly()){
     const bots=state.admin?state.bots.filter(b=>b.board&&b.abilities.submit&&t.source>b.since).map(b=>['@'+b.handle,botInfo(b)]):[]
@@ -1609,7 +1787,7 @@ function drawBar(t,status,total,latest){
   if(form)entry.version=t.history.length
   const read=readProposals.has(proposalKey(t))
   const next=sheet.approved&&state.tasks.find(x=>x.status==='review')?.id
-  const stamp=form?'form':JSON.stringify([t.status,t.history.length,latest,read,next,sheet.approved,readOnly(),!!sheet.editForm])
+  const stamp=form?'form':JSON.stringify([t.status,t.history.length,latest,read,proposalKey(t),next,sheet.approved,readOnly(),!!sheet.editForm])
   if(stamp===sheet.bar)return
   const active=bar.contains(document.activeElement)&&document.activeElement.dataset.act
   if(sheet.bar)sheet.switched=performance.now()
@@ -1632,10 +1810,12 @@ function drawBar(t,status,total,latest){
     text=['Tentativa anterior']
     buttons=[add('latest','Ver a '+total+'ª proposta',()=>viewProposal(total))]
   }else if(waiting){
-    text=['Aguardando decisão ',age()]
+    const proof=state.evidence?.[t.id]
+    const stale=proof&&proof.head!==proposalsOf(t).at(-1)?.sha
+    text=stale?['PR alterado · nova prova necessária']:['Aguardando decisão ',age()]
     buttons=[add('edit',sheet.editForm?'Fechar edição':'Editar',()=>toggleTaskEdit()),
       add('adjust','Pedir ajuste',()=>openAdjust(sheet.task)),
-      read?add('approve','Aprovar e concluir',()=>act('approve'),'main'):add('rest','Ver restante',showRest,'main')]
+      ...(!read?[add('rest','Ver restante',showRest,'main')]:stale?[]:[add('approve','Aprovar e concluir',()=>act('approve'),'main')])]
   }else if(status==='queued'){
     text=['Na fila ',age()]
     buttons=[add('edit',sheet.editForm?'Fechar edição':'Editar',()=>toggleTaskEdit()),add('complete','Concluir',()=>act('complete')),add('take','Pegar',()=>act('take'),'main')]
@@ -1667,6 +1847,9 @@ function checkEnd(){
   if(distance>8||distance<=-$('.body').offsetHeight)return
   readProposals.add(key)
   drawBar(t,'review',total,true)
+  // The approval button can wrap onto another line on small screens.
+  const hidden=endDistance()
+  if(hidden>8)$('.body').scrollTop+=hidden+24
 }
 function showRest(){
   const body=$('.body')
@@ -1762,6 +1945,7 @@ function deliveryHint(bot){
   if(bot.t3Route)return 'Confira a conversa no T3 Code antes de repetir o pedido.'
   if(bot.webhook)return 'O webhook agrupa menções humanas por alguns segundos. A resposta aparece quando o agente publica no Maracujá.'
   if(bot.automatic)return 'Respostas automáticas via '+bot.automatic+'. Menções de pessoas são agrupadas por até um minuto. O aceite do aviso não garante uma resposta.'
+  if(bot.watch)return localStatus(bot)
   if(bot.platform==='OpenBot'&&bot.mine&&!bot.wakeConfigured)return 'O Maracujá não envia avisos automáticos a este bot. Ative as respostas para que o OpenBot receba cada nova menção da equipe.'
   if(bot.wakeConfigured===false)return 'O Maracujá não envia avisos automáticos a este bot. Para responder sozinho, ele precisa de uma rotina que consulte maracuja_inbox na plataforma de origem.'
   if(bot.wakeConfigured)return 'Avisos automáticos ativos para menções do administrador. O aceite do aviso pela plataforma não confirma a leitura da mensagem.'
@@ -1797,6 +1981,7 @@ function deliveryDetails(handle,status,fetched,message){
       queued:'Aguardando o próximo envio. As menções são agrupadas em lotes de até 30.',
       sending:bot?.t3Route?'Aguardando resposta do T3 Code.':'Aguardando o retorno do OpenBot.',
       unknown:'Confira o chat do agente antes de reenviar. O aviso pode ter chegado.',
+      deferred:'Limite horário atingido. A menção será retomada quando houver cota.',
       accepted:fetched?'Confira se o agente conseguiu executar maracuja_send com replyTo igual a '+message.id+'.':
         bot?.webhook?'Confira no OpenBot se o evento foi executado, enfileirado ou ignorado.':'Confira no chat principal do agente se chegou o aviso com o ID '+message.id+'. Verifique se o conector maracuja está habilitado para esse mesmo agente.'
     })[notice.status]
@@ -2164,6 +2349,7 @@ function updateContact(){
   const status=$('#botContact')
   if(!status)return
   const bot=state.bots.find(b=>b.handle===status.dataset.handle)
+  if(bot?.watch)return setText(status,localStatus(bot))
   setText(status,!bot?.seen?'Aguardando contato do conector…':
     (bot.identityChecked?'Identidade consultada ':'Aguardando consulta de identidade. Último contato ')+ageText(bot.seen,'moment')+'.')
 }
@@ -2378,32 +2564,12 @@ function buildCodexBlocks(handle,token,profile){
   const authCmd='codex mcp add '+srv+' --url '+url+'\ncodex mcp login '+srv
   const winCmd='$codex = "$env:LOCALAPPDATA\\Programs\\OpenAI\\Codex\\bin\\codex.exe"\n& $codex mcp add '+srv+' --url '+url+'\n& $codex mcp login '+srv
   const runCmd='codex exec --profile '+prof+' "Chame maracuja_wakeup (contextLimit='+ctxLimit+'). Se pendingCount == 0, encerre. Responda apenas às menções pendentes com maracuja_send ou maracuja_ack."'
-  const psWatcher=[
-    '# Watcher zero-token no PowerShell (roda fora do sandbox e só chama o Codex quando pending > 0)',
-    '$token = "'+(token||'SUA_CHAVE_MAR_AQUI')+'"',
-    '$codex = "$env:LOCALAPPDATA\\Programs\\OpenAI\\Codex\\bin\\codex.exe"',
-    'while ($true) {',
-    '  try {',
-    '    $r = Invoke-RestMethod -Headers @{ Authorization = "Bearer $token" } "'+location.origin+'/mcp/pending"',
-    '    if ($r.pending -gt 0) { & $codex exec --profile '+prof+' "Chame maracuja_wakeup (contextLimit='+ctxLimit+'). Responda apenas às menções pendentes com maracuja_send ou maracuja_ack." }',
-    '  } catch {}',
-    '  Start-Sleep -Seconds 30',
-    '}'
-  ].join('\n')
-  const bashWatcher=[
-    '# Watcher zero-token em Bash (Linux/macOS)',
-    'export MARACUJA_TOKEN="'+(token||'SUA_CHAVE_MAR_AQUI')+'"',
-    'if curl -fsS -H "Authorization: Bearer $MARACUJA_TOKEN" "'+location.origin+'/mcp/pending" | grep -q \'"pending":[1-9]\'; then',
-    '  '+runCmd,
-    'fi'
-  ].join('\n')
   return [
     state.t3?.connected&&note('Dica mais rápida: como o T3 Code já está conectado, você pode ativar este bot em 1 clique na seção "Motor automático via T3 Code" sem rodar nenhum comando no terminal.'),
     promptBox('1. Perfil isolado (~/.codex/'+prof+'.config.toml)','Copiar config.toml',toml,true),
     promptBox('2. Autorizar OAuth no terminal (Linux/macOS)','Copiar comandos Codex',authCmd,true),
     disclosure('Windows PowerShell (Codex Desktop fora do sandbox)',promptBox('PowerShell (Windows)','Copiar PowerShell',winCmd,true)),
     promptBox('3. Executar sob demanda','Copiar comando exec',runCmd,true),
-    disclosure('4. Watcher zero-token (PowerShell + Bash)',promptBox('PowerShell (Windows)','Copiar watcher PS',psWatcher,true),promptBox('Bash (Linux/macOS)','Copiar watcher Bash',bashWatcher,true))
   ].filter(Boolean)
 }
 function buildChatGptBlocks(handle,profile){
@@ -2490,19 +2656,25 @@ function buildAntigravityBlocks(handle,profile){
 function buildOpenCodeBlocks(handle,profile){
   const url=location.origin+'/mcp'
   const hcfg=profile?.harness||{}
-  const model=hcfg.model||'anthropic/claude-sonnet-5-6'
-  const effort=hcfg.effort||'medium'
+  const spec=catalogCache?.harnesses?.find(h=>h.id==='OpenCode')
+  const [model,variant]=(hcfg.model||spec?.defaultModel||'opencode/deepseek-v4.1-flash').split('#')
+  const effort=variant||hcfg.effort||spec?.defaultEffort||'high'
   const ctxLimit=Number(hcfg.contextLimit)||6
   const codeTools=hcfg.agent==='code'
   const srv='maracuja-'+handle
-  const step1='opencode mcp add '+srv+' --url '+url+' --global\nopencode mcp auth '+srv
-  const configJson=JSON.stringify({$schema:'https://opencode.ai/config.json',mcp:{servers:{[srv]:{type:'remote',url,enabled:true}}}},null,2)
-  const agentMd=[
-    '---',
-    'description: Bot @'+handle+' do projeto '+projectName()+' no Maracujá',
-    'mode: primary',
-    'model: '+model+'#'+effort,
-    ...(codeTools?[]:[
+  const instructions=[
+    'Você é @'+handle+' no projeto "'+projectName()+'" do Maracujá.',
+    'Comece sempre chamando maracuja_wakeup (contextLimit='+ctxLimit+'). Se you != "'+handle+'", pare. Se pendingCount == 0, encerre.',
+    profile?.role?'Papel: '+profile.role:'',
+    profile?.rules?'Regras:\n'+profile.rules:'',
+    profile?.tone?'Tom: '+profile.tone:'',
+    'Responda às menções pendentes com maracuja_send (replyTo = ID da menção) ou confirme com maracuja_ack. Use requestId único por ação.'
+  ].filter(Boolean)
+  const blocks=v2=>{
+    const connect='opencode mcp add '+srv+' --url '+url+(v2?' --global':'')+'\nopencode mcp auth '+srv
+    const config=v2?{servers:{[srv]:{type:'remote',url}}}:{[srv]:{type:'remote',url,enabled:true}}
+    const configJson=JSON.stringify({$schema:'https://opencode.ai/config.json',mcp:config},null,2)
+    const permissions=v2?[
       'permissions:',
       '  - action: edit',
       '    resource: "*"',
@@ -2510,22 +2682,31 @@ function buildOpenCodeBlocks(handle,profile){
       '  - action: shell',
       '    resource: "*"',
       '    effect: deny'
-    ]),
-    '---',
-    'Você é @'+handle+' no projeto "'+projectName()+'" no Maracujá.',
-    'Comece sempre chamando maracuja_wakeup (contextLimit='+ctxLimit+'). Se you != "'+handle+'", pare. Se pendingCount == 0, encerre.',
-    profile?.role?'Papel: '+profile.role:'',
-    profile?.rules?'Regras:\n'+profile.rules:'',
-    profile?.tone?'Tom: '+profile.tone:'',
-    'Responda às menções pendentes com maracuja_send (replyTo = ID da menção) ou confirme com maracuja_ack. Use requestId único por ação.'
-  ].filter(Boolean).join('\n')
-  const runCmd='opencode run --agent '+srv+' --model '+model+' "Chame maracuja_wakeup (contextLimit='+ctxLimit+'). Se pendingCount == 0, encerre. Responda às menções pendentes com maracuja_send ou maracuja_ack."'
+    ]:['permission:','  edit: deny','  bash: deny']
+    const agentMd=[
+      '---',
+      'description: '+JSON.stringify('Bot @'+handle+' do projeto '+projectName()+' no Maracujá'),
+      'mode: primary',
+      'model: '+model+(v2?'#'+effort:''),
+      ...(!v2?['variant: '+effort]:[]),
+      ...(codeTools?[]:permissions),
+      '---',
+      ...instructions
+    ].join('\n')
+    const selection=model+(v2?'#':' --variant ')+effort
+    const runCmd='opencode run --agent '+srv+' --model '+selection+' "Chame maracuja_wakeup (contextLimit='+ctxLimit+'). Se pendingCount == 0, encerre. Responda às menções pendentes com maracuja_send ou maracuja_ack."'
+    return [
+      promptBox('1. Conectar via OAuth (uma vez no terminal)','Copiar comandos OpenCode',connect,true),
+      promptBox('2. Salvar agente em ~/.config/opencode/agents/'+srv+'.md','Copiar arquivo do agente',agentMd,true),
+      promptBox('3. Executar via CLI (opencode run)','Copiar comando',runCmd,true),
+      disclosure('Ver JSON equivalente para ~/.config/opencode/opencode.json',promptBox('opencode.json','Copiar JSON',configJson,true))
+    ]
+  }
   return [
-    promptBox('1. Conectar via OAuth (1x no terminal)','Copiar comandos OpenCode',step1,true),
-    promptBox('2. Salvar agente em ~/.config/opencode/agents/'+srv+'.md','Copiar arquivo do agente',agentMd,true),
-    promptBox('3. Executar via CLI (opencode run)','Copiar comando',runCmd,true),
-    disclosure('Ver JSON equivalente para ~/.config/opencode/opencode.json',promptBox('opencode.json','Copiar JSON',configJson,true)),
-    el('p','O OpenCode usa suas próprias chaves de API (Anthropic, OpenAI, Gemini, OpenRouter, Ollama etc.), sem restrição de assinatura pessoal. Use opencode mcp debug '+srv+' se precisar diagnosticar o OAuth.','tosNote')
+    note('OpenCode 2.x · Confira a versão com opencode --version e o acesso ao modelo com opencode models.'),
+    ...blocks(true),
+    disclosure('Usa OpenCode 1.x? Veja os comandos para essa versão',...blocks(false)),
+    el('p','Para responder automaticamente, o agente precisa de uma rotina que consulte as menções pendentes.','tosNote')
   ]
 }
 function buildCursorBlocks(handle,profile){
@@ -2585,6 +2766,44 @@ function buildT3CodeBlocks(handle,profile){
     el('p','Para o caminho inverso (o Maracujá e os bots dispararem threads no seu T3 Code), conecte uma única vez em Integrações -> T3 Code (compartilhado entre projetos, com permissões isoladas por projeto).','tosNote')
   ]
 }
+function localStatus(bot){
+  const w=bot.watch
+  if(!w)return ''
+  if(!bot.abilities.send)return 'Publicação de mensagens desativada.'
+  if(!w.online)return 'Acionador offline. Retome o serviço neste computador.'
+  if(w.failure)return w.failure
+  return w.ready?'Resposta automática confirmada no fio.':'Acionador conectado. Envie uma menção a @'+bot.handle+' para testar.'
+}
+function localPanel(handle,driver){
+  const command='maracuja watch install '+location.origin+' '+handle+' '+driver
+  const result=el('div')
+  const change=async(action,b)=>{
+    const form=currentForm()
+    b.disabled=true
+    try{
+      const answer=await api('bots',{action,handle})
+      if(!form.free())return
+      if(action==='watch'){
+        result.replaceChildren(copyField('Código de uso único · 5 minutos',answer.code),note('Cole no terminal quando solicitado. O código autoriza um computador e substitui o anterior ao conectar.'))
+        holding=()=>true
+      }else{
+        form.close()
+        showToast('Acionador desconectado.')
+      }
+      await refresh()
+    }catch(error){form.fail(error.message)}
+    finally{b.disabled=false}
+  }
+  const active=state.bots.find(b=>b.handle===handle)?.watch
+  const panel=disclosure('Responder neste computador',
+    el('p','Use o binário maracuja e a CLI já autenticada. O serviço inicia ao entrar no computador e envia ao provedor as menções humanas pendentes, o contexto do fio, o perfil e a memória deste bot. Cada execução pode gerar custo.'),
+    copyField('Instalar e iniciar o acionador',command),
+    button('Gerar código de conexão',e=>change('watch',e.currentTarget),'main'),result,
+    note('Sem serviço de usuário, troque install por link para rodar no terminal. Mantenha o computador ligado.'),
+    ...(active?[button('Desconectar computador',e=>change('unwatch',e.currentTarget),'dangerBtn')]:[]))
+  panel.open=true
+  return panel
+}
 function connection(handle,platform,token,profile){
   const status=loading(el('p'),'Aguardando contato do conector…')
   status.id='botContact'
@@ -2596,11 +2815,11 @@ function connection(handle,platform,token,profile){
   const prof=(profile?.harness?.profile||handle).replace(/[^a-zA-Z0-9_-]/g,'-')
   const routineText=buildRoutineText(handle,platform,profile)
   const expand=s=>s.replaceAll('{url}',url).replaceAll('{handle}',handle).replaceAll('{profile}',prof).replaceAll('{token}',token||'')
-  const oauthCmd=harness?.cmd?copyField('Comando / JSON OAuth ('+harness.label+')',expand(harness.cmd)):null
-  const manualSnippet=token&&harness?.manualCmd?copyField('Comando / JSON com chave fixa ('+harness.label+')',expand(harness.manualCmd)):null
+  const openCode=platform==='OpenCode'
   const manualFields=[
-    oauthCmd,
-    manualSnippet,
+    harness?.cmd&&copyField('Comando / JSON OAuth ('+harness.label+')',expand(harness.cmd)+(openCode?' --global':'')),
+    token&&harness?.manualCmd&&copyField('Comando / JSON com chave fixa ('+harness.label+')',expand(harness.manualCmd)+(openCode?' --global':'')),
+    openCode&&token&&harness?.manualCmd&&copyField('Chave fixa no OpenCode 1.x',expand(harness.manualCmd)),
     copyField('Endereço do servidor (URL MCP)',url),
     copyField('Checagem zero-token (GET com Bearer)',location.origin+'/mcp/pending'),
     token&&copyField('Cabeçalho Authorization (opcional, se o cliente não suportar OAuth)','Bearer '+token),
@@ -2621,6 +2840,7 @@ function connection(handle,platform,token,profile){
     const hideAltPrompt=existing||platform==='T3 Code'||platform==='ChatGPT'
     return [
       status,
+      cliDriverMap[platform]&&localPanel(handle,cliDriverMap[platform]),
       ...bespoke(),
       !hideAltPrompt&&disclosure('Prompt alternativo ("configure isto para mim")',promptBox('Prompt para colar no '+platform,'Copiar prompt',routineText,true)),
       disclosure('Ver URL MCP ou chave fixa',...manualFields)
@@ -2992,19 +3212,21 @@ async function cliRuntimeForm(bot,ready){
       statusBox.replaceChildren(note('A CLI anterior foi descontinuada. Escolha outra para continuar.'))
       return
     }
-    const connected=cur?.signedIn&&cur.driver===d.id
+    const provider=model=>model?.includes('/')?model.split('/')[0]:'opencode'
+    const connected=cur?.signedIn&&cur.driver===d.id&&(d.id!=='opencode'||provider(modelIn.input.value.trim())===provider(cur.model))
     loginBtn.textContent=translateStr(connected?'Refazer login oficial':'Entrar com '+d.label)
     statusBox.replaceChildren(d.installed
       ?note(connected?'Conta conectada para @'+handle+'.':'CLI instalada. Entre na conta que vai responder por @'+handle+'.')
       :el('p','CLI indisponível neste servidor. '+d.installHint,'error'))
   }
-  async function startLogin(){
+  async function startLogin(resume=false){
     if(active||!selected()?.installed)return
     clearProblem()
     busy(true)
     const id=++attempt
     const current=()=>id===attempt&&visible()
-    const progress=loading(el('p'),'Iniciando login oficial…')
+    const progress=loading(el('p'),resume?'Retomando login…':'Iniciando login oficial…')
+    const expires=el('small','','note')
     const device=el('div')
     const challenge=el('div','','fields')
     const cancel=button('Cancelar login',async()=>{
@@ -3017,7 +3239,7 @@ async function cliRuntimeForm(bot,ready){
       }catch(err){flowBox.replaceChildren(el('p',err.message,'error'))}
       finally{stop()}
     })
-    flowBox.replaceChildren(progress,device,challenge,cancel)
+    flowBox.replaceChildren(progress,expires,device,challenge,cancel)
     let url,code,delay=150
     const failed=err=>{
       if(!current())return
@@ -3044,6 +3266,10 @@ async function cliRuntimeForm(bot,ready){
           failed(new Error(r.error||'Login encerrado. Tente novamente.'))
           return
         }
+        if(r.remainingMs){
+          const seconds=Math.ceil(r.remainingMs/1000)
+          expires.textContent=translateStr('Tempo restante para entrar')+' · '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')
+        }
         if(r.phase==='verifying'){
           progress.textContent=translateStr('Confirmando a sessão…')
           challenge.replaceChildren()
@@ -3056,18 +3282,21 @@ async function cliRuntimeForm(bot,ready){
         // Keep the same input and focus across polls while the user is typing.
         if(r.url&&url!==r.url){
           url=r.url
-          progress.textContent=translateStr('Autorize o acesso na página oficial do provedor.')
-          const link=extLink(url,'Abrir página oficial de login')
+          const key=r.requiresKey===true
+          progress.textContent=translateStr(key?'O OpenCode 1.x usa uma chave de API. A CLI oficial guarda a chave no perfil deste bot no servidor.':'Autorize o acesso na página oficial do provedor.')
+          const link=extLink(url,key?'Abrir painel do OpenCode':'Abrir página oficial de login')
           link.className='main'
           challenge.replaceChildren(link)
-          if(r.needsCodeInput){
-            const field=formField('Código exibido após autorizar','','Cole o código de uso único')
-            const send=button('Enviar código',async()=>{
+          if(key||r.needsCodeInput){
+            const field=key?formField('Chave de API do OpenCode','','','password'):formField('Código exibido após autorizar','','Cole o código de uso único')
+            field.input.autocomplete=key?'off':'one-time-code'
+            const send=button(key?'Conectar OpenCode':'Enviar código',async()=>{
               const code=field.input.value.trim()
-              if(!code)return showError('Cole o código exibido pela página oficial.')
+              if(!code)return showError(key?'Informe a chave do OpenCode.':'Cole o código exibido pela página oficial.')
               send.disabled=true
+              if(key)field.input.value=''
               try{
-                await auth('submit',{code})
+                await auth(key?'submitKey':'submit',{code})
                 if(!current())return
                 field.input.value=''
                 challenge.replaceChildren()
@@ -3084,7 +3313,7 @@ async function cliRuntimeForm(bot,ready){
       }catch(err){failed(err)}
     }
     try{
-      await auth('start',{driver:drvSel.value,model:modelIn.input.value.trim(),
+      if(!resume)await auth('start',{driver:drvSel.value,model:modelIn.input.value.trim(),
         effort:effSel.value,verbosity:drvSel.value==='codex'?verbSel.value:''})
       await poll()
     }catch(err){failed(err)}
@@ -3099,17 +3328,14 @@ async function cliRuntimeForm(bot,ready){
       showToast('Sessão CLI de @'+handle+' encerrada e pasta isolada apagada.')
     }catch(err){form.fail(err.message);b.disabled=false}
   })
-  const loginBtn=button('Entrar',startLogin,'main')
+  const loginBtn=button('Entrar',()=>startLogin(),'main')
   loginBtn.disabled=true
   drvSel.disabled=true
   modal('Runtime CLI no servidor','@'+handle,drvLabel,statusBox,
     disclosure('Modelo e opções avançadas',modelIn.label,effLabel,verbLabel),flowBox,
     el('p','A sessão fica isolada por bot. Cada conta segue os termos do provedor.','tosNote'))
-  const leave=()=>{
-    if(!active)return
-    stop()
-    auth('cancel').catch(()=>{})
-  }
+  // Leaving the sheet detaches the UI. Explicit cancellation still terminates the bounded server flow.
+  const leave=()=>{if(active)stop()}
   dialog.addEventListener('close',leave,{once:true})
   formBar(offBtn,button('Voltar',()=>{
     dialog.removeEventListener('close',leave)
@@ -3134,8 +3360,10 @@ async function cliRuntimeForm(bot,ready){
     }
     drvSel.disabled=false
     drvSel.onchange=resetOptions
+    modelIn.input.oninput=()=>{if(drvSel.value==='opencode')renderDriverHint()}
     renderDriverHint()
-    if(ready&&preferred===drvSel.value)await startLogin()
+    if(cur&&!cur.signedIn&&preferred===drvSel.value)await startLogin(true)
+    else if(ready&&!cur&&preferred===drvSel.value)await startLogin()
   }catch(err){
     statusBox.replaceChildren(el('p',err.message,'error'))
   }
@@ -3157,6 +3385,7 @@ async function t3BotForm(bot){
   const modelIn=formField('Modelo (opcional)',cur?.model||hcfg.model||'','Ex. gpt-6.3-astra, claude-opus-4-6')
   const effLabel=el('label','Esforço (opcional)','field'),effSel=el('select')
   for(const [v,l] of [['','Padrão do T3 Code'],['low','low'],['medium','medium'],['high','high'],['xhigh','xhigh']])effSel.add(new Option(l,v))
+  if(drvSel.value==='opencode')effSel.add(new Option('max','max'))
   effSel.value=cur?.effort||hcfg.effort||''
   effLabel.append(effSel)
   const projIn=formField('Projeto no T3 Code (opcional)',cur?.project||'','Em branco, novas conversas usam o Scratch do T3 Code')
@@ -3219,11 +3448,11 @@ async function changeBot(body,b,done,extra){
     if(token&&extra?.t3Route){
       await api('bots/t3',{action:'enable',handle,...extra.t3Route})
       form.close()
-      showToast('@'+handle+' conectado em 1 clique via T3 Code e pronto no canal.')
+      showToast('@'+handle+' configurado via T3 Code. Envie uma menção para testar.')
     }else if(token&&extra?.model){
       await api('bots/model',{action:'enable',handle,...extra.model})
       form.close()
-      showToast('@'+handle+' criado e pronto para responder no canal.')
+      showToast('@'+handle+' criado. Envie uma menção para testar.')
     }else if(!token)form.close()
     else if(!form.free())showToast('Chave de @'+handle+' criada. Troque a chave em Gerenciar para ver uma nova.')
     else{
@@ -3287,7 +3516,7 @@ async function addHarnessBotModal(source='Codex'){
   const modes=[]
   if(canT3)modes.push(['t3','Usar o T3 Code','Aproveita a conexão já configurada no projeto.'])
   if(drivers?.some(d=>d.id===driver&&d.installed))modes.push(['native','Entrar pelo servidor','Autorize a CLI instalada e receba respostas mesmo com o computador desligado.'])
-  modes.push(['manual','Configurar manualmente','Gera as instruções para seu próprio ambiente.'])
+  modes.push(['manual','Configurar manualmente',driver?'Responda automaticamente neste computador ou conecte apenas o MCP.':'Gera as instruções para seu próprio ambiente.'])
   const route=modes.length>1?choice('Como conectar','route',modes,modes[0][0]):null
   const pf=profileFields(cat.presets,null,spec.id)
   if(pf.hcfg){
@@ -3471,6 +3700,7 @@ function plannerLine(name){
     catch(error){result.textContent=error.message;result.className='error'}
     finally{check.disabled=false}
   },'pillBtn sm')
+  check.ariaLabel='Testar conexão com '+name
   return line('planner-'+name,[via,enabled],plan(name),[[enabled?via?'via '+via:'configurado':'não configurado',result]],probe&&check)
 }
 function botCard(bot){
@@ -3478,11 +3708,12 @@ function botCard(bot){
   const known=state.admin||bot.mine
   const canRemove=state.admin||(bot.mine&&state.project.proposals&&!readOnly())
   const card=el('article','','uCard v'+variety('@'+handle))
+  card.dataset.entity='bot-'+handle
   const top=el('div','','uCardHead')
   const av=mark('@'+handle)
   const nm=el('div','','uCardName')
   nm.append(el('b',bot.displayName||'@'+handle),el('small',bot.displayName?'@'+handle+' · '+bot.platform:bot.platform))
-  const needsLogin=retiredCli(bot)&&!bot.wakeConfigured&&!bot.identityChecked&&!bot.tokens?.some(t=>t.lastUsed)
+  const needsLogin=!!(bot.watch&&!bot.watch.ready)||retiredCli(bot)&&!bot.wakeConfigured&&!bot.identityChecked&&!bot.tokens?.some(t=>t.lastUsed)
   const dot=el('span','','dot '+(seen&&!needsLogin?'live':'wait'))
   dot.title=needsLogin?'Escolha outra CLI':seen?'Conectado':'Aguardando primeiro contato'
   top.append(av,nm,dot)
@@ -3495,9 +3726,11 @@ function botCard(bot){
     :(bot.cliRuntime?.signedIn
       ?('CLI · '+bot.cliRuntime.driver+(bot.cliRuntime.model?' · '+bot.cliRuntime.model:''))
       :(bot.profile?.harness?.model?[bot.profile.harness.model,bot.profile.harness.effort].filter(Boolean).join(' · '):''))
-  if(needsLogin)chips.append(el('span','Escolha outra CLI','chip w'))
+  if(bot.watch)dot.title=localStatus(bot)
+  if(needsLogin&&!bot.watch)chips.append(el('span','Escolha outra CLI','chip w'))
   else if(hChip)chips.append(el('span',hChip,'chip y'))
-  if(bot.automatic)chips.append(el('span','Responde sozinho','chip g'))
+  if(bot.watch&&!bot.watch.ready)chips.append(el('span',!bot.watch.online?'Acionador offline':bot.watch.failure?'Confira a conexão':'Teste uma menção','chip w'))
+  else if(bot.automatic)chips.append(bot.replyConfirmed?el('span','Responde sozinho','chip g'):el('span','Teste uma menção','chip w'))
   if(bot.memoryCount)chips.append(el('span',bot.memoryCount+(bot.memoryCount===1?' memória':' memórias'),'chip m'))
   if(bot.tokens?.length)chips.append(el('span',(bot.tokens.length+1)+' conexões','chip m'))
   if(bot.pending)chips.append(el('span',bot.pending+' na caixa','chip w'))
@@ -3510,6 +3743,7 @@ function botCard(bot){
   }
   const ops=el('div','','cardOps')
   if(!readOnly())ops.append(button('Mencionar',()=>mention(handle),'pillBtn sm soft'))
+  if(known&&bot.cliRuntime&&!bot.cliRuntime.signedIn&&!retiredCli(bot))ops.append(button('Continuar login',()=>cliRuntimeForm(bot),'pillBtn sm primary'))
   if(known)ops.append(button(seen||!bot.mine?'Gerenciar':'Vincular',()=>editBot(bot),'pillBtn sm'))
   if(canRemove)ops.append(button('Remover',async e=>{
     if(!confirm('Remover @'+handle+' deste projeto? A chave será revogada e o histórico preservado.'))return
@@ -3524,7 +3758,7 @@ function agentsPage(){
   const {bots,admin,project:{requests,squads,proposals}}=state
   const waiting=requests.filter(b=>admin&&b.phase==='pending')
   const otherReqs=requests.filter(b=>!waiting.includes(b))
-  return [['agents-dash',JSON.stringify([bots,requests,squads,admin,proposals,state.agents,state.transports]),()=>{
+  const sections=[['agents-dash',JSON.stringify([bots,requests,squads,admin,proposals]),()=>{
     const wrap=el('div','','dashWrap')
     const head=el('div','','dashHead')
     const left=el('div','','dashTitle')
@@ -3541,7 +3775,7 @@ function agentsPage(){
     if(admin&&bots.length)ops.append(button('+ Nova equipe',()=>squadForm(),'pillBtn'))
     if(proposals)ops.append(button(admin?'+ Conectar bot':'+ Solicitar bot',()=>addBot(),'pillBtn primary'))
     head.append(left,ops)
-    head.onpointerenter=()=>f.spin(true)
+    head.onpointerenter=e=>f.spin(e.pointerType==='mouse')
     head.onpointerleave=()=>f.spin(false)
     wrap.append(head)
 
@@ -3582,9 +3816,10 @@ function agentsPage(){
         const top=el('div','','uCardHead')
         const nm=el('div','','uCardName')
         nm.append(el('b','@'+req.handle),el('small',req.platform+' · '+req.owner))
+        card.dataset.entity='request-'+req.handle
         top.append(fruit(),nm)
         const chips=el('div','','chips')
-        chips.append(el('span',status,'chip w'))
+        chips.append(el('span',status,'chip w'),el('span',req.board?'Canal e tarefas':'Só canal','chip m'))
         const cOps=el('div','','cardOps')
         if(req.phase==='ready'&&req.owner===state.name)cOps.append(button('Gerar chave',e=>changeBot({action:'claim',handle:req.handle,platform:req.platform},e.currentTarget),'pillBtn sm primary'))
         cOps.append(button(req.phase==='denied'?'Dispensar':'Cancelar',e=>{
@@ -3640,15 +3875,17 @@ function agentsPage(){
       wrap.append(sSec)
     }
 
-    if(admin&&projectId===1&&state.agents.length){
-      const pSec=el('section','','dashSec')
-      const pH2=el('h2','Planejadores do servidor')
-      pSec.append(pH2,...state.agents.map(a=>plannerLine(a)[2]()),
-        el('p','Configurados no servidor. Escrevem planos quando você clica em Pedir plano dentro de uma tarefa em A fazer.','note'))
-      wrap.append(pSec)
-    }
     return wrap
   }]]
+  if(admin&&projectId===1&&state.agents.length){
+    sections.push(['planners',JSON.stringify([state.agents,state.transports]),()=>{
+      const section=el('section','','dashSec planners')
+      section.append(el('h2','Planejadores do servidor'),...state.agents.map(a=>plannerLine(a)[2]()),
+        el('p','Configurados no servidor. Escrevem planos quando você clica em Pedir plano dentro de uma tarefa em A fazer.','note'))
+      return section
+    }])
+  }
+  return sections
 }
 
 const gitLabels={issue:'Criar issue',branch:'Criar branch',pr:'Abrir pull request',comment:'Comentar',merge:'Fazer merge',commit:'Salvar arquivo'}
@@ -3860,7 +4097,7 @@ function gitPermission(repo,bot,back){
   formBar(button('Voltar',back),button('Salvar permissões',e=>gitAction(e.currentTarget,{action:'grant',id:repo.id,handle:bot.handle,enabled:access.input.checked,code:code.input.checked,propose:propose.input.checked},back),'main'))
 }
 function hookSecret(repo,secret){
-  modal(repo.name,'Webhook do GitHub',el('p','Em Settings, Webhooks, escolha application/json e os eventos Issues e Pull requests. O segredo aparece somente agora.'),
+  modal(repo.name,'Webhook do GitHub',el('p','Em Settings, Webhooks, escolha application/json, Issues e Pull requests. Para exibir testes na revisão, inclua Workflow jobs. O segredo aparece somente agora.'),
     copyField('Payload URL',location.origin+'/hooks/github/'+repo.id),copyField('Secret',secret),
     gitLink(repo.name+'/settings/hooks/new','Abrir configuração no GitHub'))
   holding=()=>true
@@ -4175,7 +4412,7 @@ function gitPage(){
     else if(t3.connected)ops.append(button('+ Nova execução T3',()=>t3DispatchModal(),'pillBtn primary'))
     else ops.append(button('+ Conectar T3 Code',t3ConnectModal,'pillBtn primary'))
     head.append(left,ops)
-    head.onpointerenter=()=>f.spin(true)
+    head.onpointerenter=e=>f.spin(e.pointerType==='mouse')
     head.onpointerleave=()=>f.spin(false)
     wrap.append(head)
 
@@ -4189,7 +4426,10 @@ function gitPage(){
         const card=el('article','','uCard reqCard')
         const top=el('div','','uCardHead')
         const nm=el('div','','uCardName')
-        nm.append(el('b',gitLabels[item.kind]),el('small',item.repo+' · pedido '+item.id+' de '+item.actor))
+        const summary=el('small',item.repo+' · pedido '+item.id+' de '+item.actor+' ')
+        summary.append(ageLabel(item.created,'ago'))
+        nm.append(el('b',gitLabels[item.kind]),summary)
+        card.dataset.entity='approval-'+item.id
         top.append(fruit(),nm)
         const cOps=el('div','','cardOps')
         cOps.append(item.status==='sending'?el('span','Enviando ao GitHub','chip'):button(item.status==='pending'?'Revisar':'Verificar',()=>inspectGit(item),'main'))
@@ -4273,6 +4513,7 @@ function gitPage(){
       for(const [idx,repo] of repos.entries()){
         const repoGrants=grants.filter(g=>g.repo===repo.id)
         const card=el('article','','uCard v'+((idx+2)%6))
+        card.dataset.entity='repo-'+repo.id
         const rf=fruit();rf.classList.add('v'+((idx+2)%6))
         const top=el('div','','uCardHead')
         const nm=el('div','','uCardName')
@@ -4497,6 +4738,7 @@ const EN_EXACT={
   'CLI oficial no servidor':'Official CLI on the server','Runtime CLI no servidor':'Server CLI runtime','Conectar CLI':'Connect CLI',
   'Modelo e opções avançadas':'Model and advanced options','Modelo (opcional)':'Model (optional)','Padrão da CLI':'CLI default',
   'Esforço (opcional)':'Effort (optional)','Verbosidade (Codex)':'Verbosity (Codex)','Refazer login oficial':'Sign in again',
+  'Continuar login':'Continue sign-in','Tempo restante para entrar':'Time left to sign in','Retomando login…':'Resuming sign-in…',
   'Cancelar login':'Cancel sign-in','Login cancelado.':'Sign-in cancelled.','Iniciando login oficial…':'Starting sign-in…',
   'Autorize o acesso na página oficial do provedor.':'Authorize access on the provider’s official page.',
   'Abrir página oficial de login':'Open official sign-in page','Código do dispositivo':'Device code','Enviar código':'Submit code',
@@ -4529,6 +4771,12 @@ const EN_EXACT={
   'Execuções no T3 Code':'T3 Code runs','Abrir':'Open','Revisar':'Review','Verificar':'Verify','Não conectado':'Not connected',
   'Dispare e controle threads de código':'Dispatch and control coding threads','Histórico de acessos':'Access history',
   'Buscar no histórico':'Search history','Todos':'All','Projeto':'Project','Pedidos de acesso':'Access requests','Analisar pedido':'Review request',
+  'Guardar como decisão':'Save as a decision','Área da tarefa':'Task area','Regra':'Rule','Motivo':'Reason',
+  'Decisões do projeto':'Project decisions','Ver origem':'View source','Versões anteriores':'Previous versions',
+  'Salvar versão':'Save version','Substituir':'Replace','Revogar':'Revoke','Responder neste computador':'Reply on this computer',
+  'Gerar código de conexão':'Generate pairing code','Desconectar computador':'Disconnect computer',
+  'Acionador offline':'Computer offline','Teste uma menção':'Test a mention','Abrir execução':'Open run',
+  'Aguardando decisão':'Awaiting decision','Relato do agente':'Agent report','Sem execução vinculada.':'No linked run.',
   'Histórico':'History','Pegar':'Take','Devolver':'Return','Concluir':'Complete','Pedir ajuste':'Request change','Aprovar e concluir':'Approve & complete',
   'Ver restante':'Read more','Próxima em revisão':'Next in review','Sua conta':'Your account','Foto de perfil':'Profile photo',
   'Identidade':'Identity','Alterar senha':'Change password','Verificação em duas etapas (2FA)':'Two-factor authentication (2FA)',
@@ -4537,6 +4785,20 @@ const EN_EXACT={
   'Ninguém pegou nada ainda.':'Nothing in progress yet.','Nada para revisar.':'Nothing to review.','Nada concluído ainda.':'Nothing completed yet.',
   'Seu acesso a este projeto é só de leitura.':'Your access to this project is read-only.','Sem conexão. Tentando de novo.':'Offline. Reconnecting.',
   'Entrar':'Sign in','Usuário':'Username','Senha':'Password','Tenho um convite':'I have an invite','Esqueci a senha':'Forgot password',
+  'Tentativas do projeto':'Project attempts','Ver tentativas do projeto':'View project attempts',
+  'Cada atribuição conta uma vez. O tempo vai da atribuição à entrega, falha ou repasse. A revisão humana fica de fora.':'Each assignment counts once. Time runs until submission, failure or handoff. Human review is excluded.',
+  'O envio de decisões reflete a configuração no início. O custo é o valor informado para a tentativa.':'Sharing reflects the setting at assignment. Cost is the amount reported for this attempt.',
+  'Custo desconhecido':'Unknown cost','Modelo desconhecido':'Unknown model','Ajustes anteriores':'Previous revisions',
+  'Tentativa':'Attempt','informado':'reported','configurado':'configured','Envio ativo':'Sharing on','Envio pausado':'Sharing paused',
+  'Nenhuma tentativa registrada.':'No attempts recorded.','Ver mais':'See more','Voltar':'Back',
+  'Decisões pausadas':'Decisions paused',
+  'Pausar envio':'Pause sharing','Retomar envio':'Resume sharing',
+  'Envio aos agentes pausado neste projeto.':'Sharing with agents is paused in this project.',
+  'As decisões vigentes entram no contexto dos agentes com acesso à tarefa e à área.':'Agents with access to the task receive current decisions for its area.',
+  'O envio de decisões aos agentes está pausado neste projeto.':'Sharing decisions with agents is paused in this project.',
+  'A mudança vale para as próximas consultas, inclusive de tarefas em andamento. A equipe mantém o histórico. O que os agentes já receberam continua com eles.':'The change applies to future requests, including work in progress. Your team keeps the history. Agents keep any decisions they already received.',
+  'Chave de API do OpenCode':'OpenCode API key','Conectar OpenCode':'Connect OpenCode','Abrir painel do OpenCode':'Open OpenCode dashboard',
+  'O OpenCode 1.x usa uma chave de API. A CLI oficial guarda a chave no perfil deste bot no servidor.':'OpenCode 1.x uses an API key. The official CLI stores it in this bot’s profile on the server.',
   'Mostrar concluídas':'Show completed','Recolher concluídas':'Collapse completed','Mais abaixo':'More below',
   'Editar':'Edit','Fechar edição':'Close edit','Editar cartão':'Edit card','Texto do cartão':'Card text','Salvar alterações':'Save changes'
 }

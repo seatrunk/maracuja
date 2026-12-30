@@ -23,6 +23,8 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
     ")?;
     bots::init(&tx)?;
     projects::init(&tx)?;
+    decisions::init(&tx)?;
+    attempts::init(&tx)?;
     // Both /pendencias and bot wakeup read open tasks in reverse insertion order.
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS project_open_tasks ON tasks(pid)
@@ -262,7 +264,9 @@ fn snapshot(db: &Connection, cache: &Cache, pid: i64, channel: i64) -> Result<Ar
                 if let Some(at) = row.get::<_, Option<i64>>(3)? {
                     m["fetched"][&handle] = json!(at);
                 }
-                if row.get::<_, bool>(7)? {
+                if row.get::<_, bool>(7)?
+                    && row.get::<_, Option<String>>(4)?.as_deref() != Some("deferred")
+                {
                     m["notices"][&handle] = json!({"status":"queued"});
                 } else if let Some(status) = row.get::<_, Option<String>>(4)? {
                     m["notices"][&handle] = json!({"status":status,"at":row.get::<_,i64>(5)?,
@@ -281,8 +285,11 @@ fn snapshot(db: &Connection, cache: &Cache, pid: i64, channel: i64) -> Result<Ar
     )?;
     let messages =
         serde_json::to_string(&messages).map_err(|_| Error(500, "Mensagem inválida."))?;
+    let rules = json!(decisions::history(db, pid)?);
+    let evidence = github::evidence::for_project(db, pid)?;
     let shared: Arc<str> =
-        format!(r#""revision":{rev},"messages":{messages},"tasks":{tasks}"#).into();
+        format!(r#""revision":{rev},"messages":{messages},"tasks":{tasks},"decisions":{rules},"evidence":{evidence}"#)
+            .into();
     *slot = (shared.len() <= MAX_CACHE).then(|| ((pid, channel, rev), shared.clone()));
     Ok(shared)
 }
@@ -385,6 +392,8 @@ pub struct Command {
     text: Option<String>,
     agent: Option<String>,
     tag: Option<String>,
+    area: Option<String>,
+    decision: Option<decisions::Input>,
 }
 pub(crate) fn checked(text: &str) -> Result<&str> {
     let s = text.trim();
@@ -405,6 +414,15 @@ fn run(
         return Err(Error(403, "Acesso somente para leitura."));
     }
     let text = c.text.as_deref().unwrap_or("");
+    if c.decision.is_some()
+        && !matches!(
+            c.action.as_str(),
+            "revise" | "replaceDecision" | "revokeDecision"
+        )
+    {
+        return Err(Error(400, "Confirme uma decisão ao pedir ajuste."));
+    }
+    let area = c.area.as_deref().map(decisions::area).transpose()?;
     match c.action.as_str() {
         "message" => {
             let content = checked(text)?;
@@ -435,10 +453,14 @@ fn run(
             if !["Engenharia", "Produto", "Design", "Pesquisa"].contains(&tag) {
                 return Err(Error(400, "Categoria inválida."));
             }
-            let task = create(tx, pid, source, tag, &u.name).map_err(|e| match e {
+            let mut task = create(tx, pid, source, tag, &u.name).map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => Error(404, "Mensagem inválida."),
                 _ => e.into(),
             })?;
+            if let Some(area) = area.filter(|label| !label.is_empty()) {
+                task["area"] = json!(area);
+                save(tx, &task)?;
+            }
             Ok((task["id"].as_str().map(String::from), false))
         }
         _ => {
@@ -449,6 +471,14 @@ fn run(
                     409,
                     "A tarefa mudou. Confira o histórico antes de continuar.",
                 ));
+            }
+            if matches!(c.action.as_str(), "replaceDecision" | "revokeDecision") {
+                let d = c
+                    .decision
+                    .as_ref()
+                    .ok_or(Error(400, "Informe a decisão."))?;
+                decisions::record(tx, &u, &id, 0, &c.action, d)?;
+                return Ok((Some(id), false));
             }
             let mut note = "";
             let mut attempt = t["attempt"].as_u64().unwrap_or(0);
@@ -470,10 +500,16 @@ fn run(
                     }
                     None => None,
                 };
-                if next_title.is_none() && next_tag.is_none() {
+                if next_title.is_none() && next_tag.is_none() && area.is_none() {
                     return Err(Error(400, "Informe o novo texto ou categoria."));
                 }
                 let mut changed = false;
+                if let Some(area) = area
+                    && t["area"].as_str().unwrap_or_default() != area
+                {
+                    t["area"] = json!(area);
+                    changed = true;
+                }
                 if let Some(title) = next_title
                     && t["title"].as_str() != Some(title.as_str())
                 {
@@ -526,13 +562,45 @@ fn run(
                 | (Some("review"), "approve") => "done",
                 (Some("review"), "revise") => {
                     note = checked(text)?;
+                    if let Some(d) = &c.decision {
+                        let origin = history(&mut t)?.len() + 1;
+                        let area = decisions::record(tx, &u, &id, origin, "revise", d)?;
+                        t["area"] = json!(area);
+                    }
                     "queued"
                 }
                 _ => return Err(Error(409, "Ação indisponível nesta etapa.")),
             };
+            match c.action.as_str() {
+                "start" => attempts::start(
+                    tx,
+                    pid,
+                    &t,
+                    p.plan_model(t["agent"].as_str().unwrap_or_default()),
+                )?,
+                "return" => attempts::finish(tx, pid, &id, "returned", None, None)?,
+                "approve" | "revise" => attempts::review(tx, pid, &id, c.action == "approve")?,
+                _ => {}
+            }
+            let mut entry = json!({"actor":u.name,"action":c.action,"note":note,"attempt":attempt,"created":now()});
+            if c.action == "approve"
+                && let Some(submit) = history(&mut t)?
+                    .iter()
+                    .rev()
+                    .find(|e| e["action"] == "submit")
+                && let Some(sha) = submit["sha"].as_str()
+            {
+                let proof = github::evidence::for_project(tx, pid)?;
+                if let Some(current) = proof.get(&id) {
+                    if current["head"] != sha {
+                        return Err(Error(409, "O PR mudou. Peça a prova da versão atual."));
+                    }
+                    entry["evidence"] = current.clone();
+                }
+            }
             t["attempt"] = json!(attempt);
             t["status"] = json!(status);
-            history(&mut t)?.push(json!({"actor":u.name,"action":c.action,"note":note,"attempt":attempt,"created":now()}));
+            history(&mut t)?.push(entry);
             save(tx, &t)?;
             Ok((Some(id), status == "running"))
         }
@@ -652,7 +720,13 @@ pub async fn command(
 
 async fn execute(app: &App, pid: i64, id: String, recovering: bool) -> Result<()> {
     let key = id.clone();
-    let t = app.sql(move |db| load(db, pid, &key)).await?;
+    let t = app
+        .sql(move |db| {
+            let mut t = load(db, pid, &key)?;
+            t["decisions"] = json!(decisions::active(db, pid, 0, &t)?);
+            Ok(t)
+        })
+        .await?;
     let attempt = t["attempt"].clone();
     let legacy = recovering && matches!(t["agent"].as_str(), None | Some("Atlas"));
     let agent = if legacy {
@@ -661,12 +735,13 @@ async fn execute(app: &App, pid: i64, id: String, recovering: bool) -> Result<()
         t["agent"].as_str().ok_or(Error(500, "Plano sem agente."))?
     }
     .to_owned();
+    let mut cost_usd = None;
     let outcome = if legacy {
         Err("O planejador local foi removido. Assuma a tarefa ou escolha outro agente.")
     } else if recovering {
         Err("Envio externo interrompido. Confira o provedor antes de tentar de novo.")
     } else {
-        app.agents.execute(&agent, &t).await
+        app.agents.execute(&agent, &t, &mut cost_usd).await
     };
     app.sql(move |db| {
         let tx = db.transaction()?;
@@ -678,6 +753,18 @@ async fn execute(app: &App, pid: i64, id: String, recovering: bool) -> Result<()
             Ok(note) => ("review", "submit", note),
             Err(reason) => ("queued", "failed", reason.to_owned()),
         };
+        attempts::finish(
+            &tx,
+            pid,
+            &id,
+            if action == "submit" {
+                "submitted"
+            } else {
+                "failed"
+            },
+            None,
+            cost_usd,
+        )?;
         task["status"] = json!(status);
         if legacy {
             task["agent"] = Value::Null;
