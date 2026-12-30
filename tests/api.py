@@ -3478,7 +3478,7 @@ case "$*" in
     read -r answer
     if [ "$answer" = ok ]; then touch "$HOME/ok"; fi
     exit 0 ;;
-  'login --status') test -f "$HOME/ok" ;;
+  'login --status') printf x >> "$HOME/checks"; test -f "$HOME/ok" ;;
   *) exit 5 ;;
 esac
 """)
@@ -3497,11 +3497,13 @@ esac
                     return result
                 time.sleep(.025)
             self.fail("Login did not reach " + repr(phases))
-        for answer, expected in (("no", False), ("ok", True)):
+        checks=os.path.join(directory,"runtimes","gravity","home","checks")
+        for count, (answer, expected) in enumerate([("no", False), ("ok", True)], start=1):
             auth("start", driver="agy")
             self.assertEqual(wait_for("awaiting_user", "failed")["url"], "https://accounts.google.com/test")
             auth("submit", code=answer)
             self.assertEqual(wait_for("done", "failed")["signedIn"], expected)
+            self.assertEqual(os.path.getsize(checks), count)
             self.assertEqual(self.req()["bots"][0]["cliRuntime"]["signedIn"], expected)
 
     def test_v120_native_cli_runtime_login_and_autobot(self):

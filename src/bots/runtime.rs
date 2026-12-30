@@ -358,6 +358,7 @@ struct AuthSession {
     driver: &'static CliDriver,
     phase: String, // starting, awaiting_user, verifying, done, failed
     requires_key: bool,
+    checking_status: bool,
     model: String,
     url: Option<String>,
     device_code: Option<String>,
@@ -708,6 +709,7 @@ pub async fn auth_api(
                 driver,
                 phase: "starting".into(),
                 requires_key,
+                checking_status: false,
                 model,
                 url: None,
                 device_code: None,
@@ -892,13 +894,16 @@ pub async fn auth_api(
                         // Some CLI versions print usage or cancel a prompt with exit code 0.
                         s.phase = "failed".into();
                         s.error = Some("O OpenCode encerrou antes da autorização. Confira o provedor e tente novamente.".into());
-                    } else if exit.success() && s.driver.id == "agy" && s.phase != "verifying" {
+                    } else if exit.success() && s.driver.id == "agy" && !s.checking_status {
+                        // The form starts verifying as soon as the code is submitted.
+                        // Only the separate status command can confirm this session.
                         let base_dir = runtime_dir(&app.data_dir, &handle);
                         s.url = None;
                         s.device_code = None;
                         match verify_agy(s.driver, &base_dir) {
                             Ok(check) => {
                                 s.phase = "verifying".into();
+                                s.checking_status = true;
                                 s.child = Some(check);
                             }
                             Err(_) => {
