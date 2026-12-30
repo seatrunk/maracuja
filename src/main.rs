@@ -83,6 +83,32 @@ impl App {
         let _ = self.changes.send(pid);
     }
 }
+fn asset(mime: &'static str, bytes: &'static [u8]) -> axum::routing::MethodRouter<App> {
+    use sha2::{Digest, Sha256};
+    let tag = format!(r#""{:x}""#, Sha256::digest(bytes));
+    get(move |headers: HeaderMap| {
+        let tag = tag.clone();
+        async move {
+            let unchanged = headers
+                .get_all(header::IF_NONE_MATCH)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|v| v.split(','))
+                .map(str::trim)
+                .any(|v| v == "*" || v.strip_prefix("W/").unwrap_or(v) == tag);
+            let mut response = if unchanged {
+                StatusCode::NOT_MODIFIED.into_response()
+            } else {
+                ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+            };
+            response
+                .headers_mut()
+                .insert(header::ETAG, tag.parse().unwrap());
+            response
+        }
+    })
+}
+
 async fn guard(State(site): State<Arc<site::Site>>, req: Request, next: Next) -> Response {
     if !site.accepts(&req) {
         return Error(403, "Origem inválida.").into_response();
@@ -91,6 +117,8 @@ async fn guard(State(site): State<Arc<site::Site>>, req: Request, next: Next) ->
     let mut response = next.run(req).await;
     let cache = if icon && response.status().is_success() {
         "public, max-age=86400"
+    } else if response.headers().contains_key(header::ETAG) {
+        "no-cache"
     } else {
         "no-store"
     };
@@ -176,6 +204,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     builder.recursive(true).create(&dir)?;
     let mut db = Connection::open(dir.join("maracuja.sqlite"))?;
     board::init(&mut db)?;
+    // A single state refresh prepares more statements than rusqlite's default cache.
+    db.set_prepared_statement_cache_capacity(64);
     let app = App {
         site: site.clone(),
         mail: mail::Mail::load(&site).map(Arc::new),
@@ -215,12 +245,10 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/api/oauth/decision", post(bots::oauth::decision))
         .route(
             "/oauth.mjs",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("../web/oauth.mjs"),
-                )
-            }),
+            asset(
+                "text/javascript; charset=utf-8",
+                include_bytes!("../web/oauth.mjs"),
+            ),
         )
         .route("/hooks/openbot/pair", post(bots::pair))
         .route("/api/channels", post(channels::manage))
@@ -260,12 +288,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/gabarito.woff2",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "font/woff2")],
-                    include_bytes!("../web/gabarito.woff2").as_slice(),
-                )
-            }),
+            asset("font/woff2", include_bytes!("../web/gabarito.woff2")),
         )
         .route(
             "/",
@@ -273,30 +296,24 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/app.mjs",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("../web/app.mjs"),
-                )
-            }),
+            asset(
+                "text/javascript; charset=utf-8",
+                include_bytes!("../web/app.mjs"),
+            ),
         )
         .route(
             "/maracujas.mjs",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("../web/maracujas.mjs"),
-                )
-            }),
+            asset(
+                "text/javascript; charset=utf-8",
+                include_bytes!("../web/maracujas.mjs"),
+            ),
         )
         .route(
             "/style.css",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("../web/style.css"),
-                )
-            }),
+            asset(
+                "text/css; charset=utf-8",
+                include_bytes!("../web/style.css"),
+            ),
         )
         .route(
             "/api/session",

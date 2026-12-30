@@ -207,8 +207,6 @@ fn infer_platform(client_name: &str) -> &'static str {
         "ChatGPT"
     } else if lower.contains("codex") || lower.contains("openai") {
         "Codex"
-    } else if lower.contains("gemini") {
-        "Gemini CLI"
     } else if lower.contains("antigravity") {
         "Antigravity"
     } else if lower.contains("opencode") {
@@ -603,7 +601,6 @@ pub async fn decision(
                                 | "Claude Code"
                                 | "Codex"
                                 | "ChatGPT"
-                                | "Gemini CLI"
                                 | "Antigravity"
                                 | "OpenCode"
                                 | "Cursor"

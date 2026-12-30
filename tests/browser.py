@@ -3580,13 +3580,96 @@ def fruits(browser,url,width):
     print('OK maracujás',width)
 
 
+def native(browser,url,width):
+    errors=[]
+    admin=Person(url,"Lia")
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    if width<=860:
+        p.click('#menu')
+    p.click('aside [data-view=agents]')
+    button=lambda title:p.get_by_role('button',name=title,exact=True)
+    button('+ Conectar bot').click()
+    panel=p.locator('dialog')
+    expect(panel.get_by_text('Gemini CLI',exact=True)).to_have_count(0)
+    expect(panel.get_by_text('Gemini',exact=True)).to_be_visible()
+    panel.get_by_text('Claude Code',exact=True).click()
+    expect(p.get_by_role('radio',name=re.compile('Entrar pelo servidor'))).to_be_checked()
+    p.get_by_role('radio',name=re.compile('Configurar manualmente')).check()
+    expect(button('Gerar configuração')).to_be_visible()
+    p.get_by_role('radio',name=re.compile('Entrar pelo servidor')).check()
+    p.get_by_label('Nome de exibição').fill('Revisora')
+    expect(p.get_by_label('Identificador, usado nas menções')).to_have_value('revisora')
+    button('Criar e entrar').click()
+    driver=panel.get_by_label('CLI oficial no servidor')
+    expect(driver).to_be_visible()
+    expect(driver).to_have_value('claude')
+    expect(driver).to_be_disabled()
+    expect(driver.locator('option[value=gemini]')).to_have_count(0)
+    expect(panel.get_by_role('link',name='Abrir página oficial de login')).to_have_attribute('href','https://claude.ai/test')
+    code=panel.get_by_label('Código exibido após autorizar')
+    code.fill('teste')
+    with p.expect_response(lambda r:r.url.endswith('/api/bots/runtime/auth') and '"poll"' in (r.request.post_data or '')):
+        pass
+    expect(code).to_be_focused()
+    expect(code).to_have_value('teste')
+    button('Cancelar login').click()
+    expect(driver).to_be_enabled()
+    driver.select_option('cursor')
+    expect(button('Entrar com Cursor CLI (agent)')).to_be_disabled()
+    driver.select_option('claude')
+    button('Entrar com Claude Code CLI').click()
+    code.fill('teste')
+    button('Enviar código').click()
+    expect(panel).to_contain_text('claude · conectado')
+    saved=admin.send('state')['bots']
+    assert len(saved)==1 and saved[0]['cliRuntime']['signedIn']
+    assert not p.evaluate(OVERFLOW)
+    p.click('#close')
+    button('+ Conectar bot').click()
+    panel.get_by_text('Cursor',exact=True).click()
+    expect(button('Gerar configuração')).to_be_visible()
+    expect(panel.get_by_role('radio',name=re.compile('Entrar pelo servidor'))).to_have_count(0)
+    p.click('#close')
+    admin.post('t3',action='connect',name='T3 Code',url=f'http://127.0.0.1:{mock.server_port}/t3code/mcp',token=Provider.pairing_code)
+    p.reload()
+    if width<=860:
+        p.click('#menu')
+    p.click('aside [data-view=agents]')
+    button('+ Conectar bot').click()
+    panel.get_by_text('Claude Code',exact=True).click()
+    expect(panel.get_by_role('radio',name=re.compile('Usar o T3 Code'))).to_be_checked()
+    expect(button('Conectar pelo T3 Code')).to_be_visible()
+    expect(panel.get_by_role('radio',name=re.compile('Entrar pelo servidor'))).not_to_be_checked()
+    if width==820:
+        p.evaluate("localStorage.setItem('maracuja_lang','en')")
+        p.reload()
+        p.click('#menu')
+        p.click('aside [data-view=agents]')
+        button('+ Connect bot').click()
+        panel.get_by_text('Claude Code',exact=True).click()
+        expect(button('Connect through T3 Code')).to_be_visible()
+        panel.get_by_role('radio',name=re.compile('Sign in on the server')).check()
+        expect(button('Create and sign in')).to_be_visible()
+        assert not p.evaluate(OVERFLOW)
+    assert not errors,errors
+    p.context.close()
+    print('OK native',width)
+
+
 @contextmanager
-def server(width,empty):
+def server(width,empty,fake_cli=False):
     with tempfile.TemporaryDirectory() as d:
         env=dict(os.environ, PORT="0", MARACUJA_DATA=d, MARACUJA_EMPTY=empty,
                  GITHUB_MCP_URL=f"http://127.0.0.1:{mock.server_port}/mcp",
                  OPENBOT_TEST_WEBHOOK=mock.hook,OPENBOT_MCP_URL=f"http://127.0.0.1:{mock.server_port}/v1/mcp/team",
                  OPENBOT_MCP_KEY="test-provider",OPENBOT_MCP_AGENT_ID="agent-editor",GROK_OPENBOT_AGENT_ID="agent-grok")
+        if fake_cli:
+            cli=Path(d,'claude')
+            cli.write_text('#!/bin/sh\n[ "$*" = "auth login" ] || exit 1\necho https://claude.ai/test\nread -r code\n[ "$code" = "teste" ]\n')
+            cli.chmod(0o700)
+            env.update(PATH=d,HOME=d,MARACUJA_CLAUDE_BIN=str(cli))
+            env.pop("MARACUJA_CURSOR_BIN",None)
         if width!=820:
             Path(d,"resend.key").write_text("test-provider")
             env.update(CREDENTIALS_DIRECTORY=d,MARACUJA_MAIL_FROM="team@example.org",
@@ -3599,7 +3682,7 @@ def server(width,empty):
             process.wait()
 
 
-scenes={scene.__name__:scene for scene in (strips,lanes,holders,window,sheet,decision,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
+scenes={scene.__name__:scene for scene in (native,strips,lanes,holders,window,sheet,decision,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
 widths=[int(arg) for arg in sys.argv[1:] if arg.isdigit()] or [1440,820,390]
 chosen=[scenes[arg] for arg in sys.argv[1:] if not arg.isdigit()] or list(scenes.values())
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:
@@ -3612,7 +3695,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_pla
     for scene in chosen:
         mock.calls.clear()
         for width in widths:
-            with server(width,"0" if scene is run else "1") as url:
+            with server(width,"0" if scene is run else "1",fake_cli=scene is native) as url:
                 scene(browser,url,width)
     browser.close()
     mock.shutdown()

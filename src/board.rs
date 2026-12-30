@@ -23,6 +23,11 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
     ")?;
     bots::init(&tx)?;
     projects::init(&tx)?;
+    // Both /pendencias and bot wakeup read open tasks in reverse insertion order.
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS project_open_tasks ON tasks(pid)
+          WHERE json_extract(payload,'$.status')!='done';",
+    )?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS email_invites(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -198,7 +203,7 @@ pub(crate) fn history(t: &mut Value) -> Result<&mut Vec<Value>> {
 // Only shared data lives in this cache. Session and provider permissions are
 // resolved for every request, even if several browsers read the same revision.
 pub type Cache = Arc<Mutex<Option<((i64, i64, i64), Arc<str>)>>>;
-const MAX_CACHE: usize = 128 * 1024;
+const MAX_CACHE: usize = 1024 * 1024;
 
 fn snapshot(db: &Connection, cache: &Cache, pid: i64, channel: i64) -> Result<Arc<str>> {
     let rev = revision(db, pid)?;

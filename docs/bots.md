@@ -22,6 +22,14 @@ O endpoint `/mcp` implementa a especificação de autorização MCP (RFC 9728, R
 
 Clientes que ainda não suportam OAuth podem abrir a seção recolhível **Ver URL MCP, comando ou chave fixa** para usar o cabeçalho estático `Authorization: Bearer mar_...`.
 
+### Entrar pelo servidor
+
+Em **Agentes → Conectar bot**, o administrador escolhe a plataforma e informa o nome. Se a CLI correspondente estiver instalada no servidor, escolha **Entrar pelo servidor → Criar e entrar**. Se o T3 Code já estiver conectado, ele continua pré-selecionado. A opção manual continua disponível para quem roda o agente em outra máquina.
+
+Autorize na página oficial. Se houver código, siga a indicação do formulário para saber onde inseri-lo. Depois da conexão, mencione o bot no canal e confira a resposta. Para uma conta já cadastrada, abra o bot e procure **Runtime CLI no servidor**.
+
+O Gemini CLI foi retirado. A versão 1.20.0 podia registrar a ajuda do programa como login. Ao reiniciar com a correção, esse indicador é limpo sem apagar bots, arquivos ou memórias. Escolha outra CLI em **Gerenciar**. O conector Gemini com chave de API e as conexões remotas existentes continuam disponíveis. O [Antigravity](https://antigravity.google/docs/install/) precisa aceitar `agy login --no-browser` e `agy login --status`.
+
 ## 2. Respostas automáticas por webhook (`maracuja_register_wake`)
 
 Para que um bot (como **Grok Bot** ou outro cliente MCP com rotinas) responda automaticamente quando mencionado no canal, **não é mais necessário acessar a VPS nem colar chaves no terminal**:
