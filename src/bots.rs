@@ -297,6 +297,63 @@ fn set_display_name(db: &Connection, handle: &str, raw: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn purge_bot(tx: &Connection, handle: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE bots SET token=NULL,phase='revoked',seen=NULL,wake_status=NULL WHERE handle=?",
+        [handle],
+    )?;
+    for sql in [
+        "DELETE FROM mcp_oauth_codes WHERE handle=?",
+        "DELETE FROM wake_pairing WHERE handle=?",
+        "DELETE FROM grok_webhooks WHERE handle=?",
+        "DELETE FROM bot_models WHERE handle=?",
+        "DELETE FROM bot_profiles WHERE handle=?",
+        "DELETE FROM t3_grants WHERE handle=?",
+        "DELETE FROM grants WHERE handle=?",
+        "DELETE FROM bot_requests WHERE handle=?",
+        "DELETE FROM bot_notices WHERE handle=?",
+        "DELETE FROM bot_inbox WHERE handle=?",
+        "DELETE FROM bot_identity_checks WHERE handle=?",
+        "DELETE FROM bot_display_names WHERE handle=?",
+        "DELETE FROM squads WHERE handle=?",
+        "DELETE FROM bot_tokens WHERE handle=?",
+        "DELETE FROM bot_limits WHERE handle=?",
+        "DELETE FROM openbot_pairing WHERE handle=?",
+        "DELETE FROM openbot_routes WHERE handle=?",
+        "DELETE FROM bots WHERE handle=?",
+    ] {
+        tx.execute(sql, [handle])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn purge_revoked(tx: &Connection) -> rusqlite::Result<()> {
+    let mut q = tx.prepare("SELECT handle FROM bots WHERE phase='revoked'")?;
+    let handles: Vec<String> = q
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(q);
+    for handle in handles {
+        purge_bot(tx, &handle)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn purge_if_reusable(tx: &Connection, handle: &str) -> rusqlite::Result<()> {
+    let reusable: bool = tx
+        .query_row(
+            "SELECT phase IN ('revoked','denied') FROM bots WHERE handle=?",
+            [handle],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if reusable {
+        purge_bot(tx, handle)?;
+    }
+    Ok(())
+}
+
 pub async fn manage(
     State(app): State<App>,
     h: HeaderMap,
@@ -380,6 +437,7 @@ fn apply_change(
                 return Err(Error(409,"Limite de três bots por membro neste projeto."))
             }
         let phase = if u.admin { "active" } else { "pending" };
+        purge_if_reusable(&tx, &name)?;
         if tx.query_row("SELECT EXISTS(SELECT 1 FROM users WHERE name=?)",[&name],|r|r.get::<_,bool>(0))? ||
                 tx.execute("INSERT OR IGNORE INTO bots(handle,platform,token,board,pid,owner,phase) VALUES(?,?,?,?,?,?,?)",params![name,platform,hash,change.board.unwrap_or(false),pid,u.id,phase])?==0{
                 return Err(Error(409,"Esse identificador está reservado. Escolha outro."))
@@ -491,12 +549,8 @@ fn apply_change(
                 audit = "Revogou uma conexão de";
             }
             "revoke" if matches!(phase.as_str(), "active" | "pending" | "ready" | "denied") => {
-                tx.execute("UPDATE bots SET token=NULL,phase='revoked',seen=NULL,wake_status=NULL WHERE handle=?",[&name])?;
-                tx.execute(
-                    "UPDATE bot_inbox SET pending=0,wake=0 WHERE handle=?",
-                    [&name],
-                )?;
-                audit = "Revogou";
+                purge_bot(&tx, &name)?;
+                audit = "Removeu";
             }
             _ => return Err(Error(409, "Ação indisponível. Confira o estado do bot.")),
         }

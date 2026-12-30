@@ -602,6 +602,7 @@ pub async fn decision(
                     [&raw_handle],
                     |r| r.get(0),
                 )?;
+                purge_if_reusable(&tx, &raw_handle)?;
                 if exists_user
                     || tx.execute(
                         "INSERT OR IGNORE INTO bots(handle,platform,token,board,pid,owner,phase) VALUES(?,?,NULL,?,?,?,'ready')",

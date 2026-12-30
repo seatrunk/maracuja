@@ -2427,6 +2427,51 @@ class Workspace(unittest.TestCase):
         self.assertTrue(ant_tools)
         self.assertEqual(ant_tools[-1].get("cache_control"), {"type": "ephemeral"})
 
+    def test_deleted_bot_can_be_recreated_cleanly(self):
+        # 1. Create a bot with display name, profile, extra token, squad, and pending mention
+        tok1 = self.req("bots", dict(action="add", handle="phoenix", displayName="Phoenix Old", platform="Codex", board=True))["token"]
+        self.req("bots/profile", dict(handle="phoenix", preset="pm", role="Old role", rules="Old rule", tone="Old"))
+        tok1_extra = self.req("bots", dict(action="add_token", handle="phoenix", label="Extra"))["token"]
+        self.req("projects", dict(action="squad", name="SquadX", handles=["phoenix"]))
+        self.req("commands", dict(action="message", text="@phoenix mensagem antiga"))
+
+        # 2. Delete (revoke) the bot -> must be fully removed from DB, old tokens rejected
+        self.req("bots", dict(action="revoke", handle="phoenix"))
+        self.mcp(tok1, status=401)
+        self.mcp(tok1_extra, status=401)
+        self.assertFalse(any(b["handle"] == "phoenix" for b in self.req()["bots"]))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM bots WHERE handle='phoenix'").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM bot_profiles WHERE handle='phoenix'").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM bot_tokens WHERE handle='phoenix'").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM bot_inbox WHERE handle='phoenix'").fetchone()[0], 0)
+
+        # 3. Recreate with the exact same handle -> succeeds cleanly with no stale state
+        tok2 = self.req("bots", dict(action="add", handle="phoenix", displayName="Phoenix New", platform="Claude Code", board=True))["token"]
+        self.assertNotEqual(tok1, tok2)
+        self.assertEqual(self.tool(tok2, "members")["you"], "phoenix")
+        self.assertEqual(self.tool(tok2, "inbox")["messages"], [])
+        reborn = next(b for b in self.req()["bots"] if b["handle"] == "phoenix")
+        self.assertEqual(reborn["displayName"], "Phoenix New")
+        self.assertEqual(reborn["platform"], "Claude Code")
+        self.assertIsNone(reborn["profile"])
+
+        # 4. Deleting again allows recreating in a different project too
+        self.req("bots", dict(action="revoke", handle="phoenix"))
+        pid2 = self.req("projects", dict(action="create", name="Outro"))["id"]
+        tok3 = self.req("bots", dict(action="add", handle="phoenix", platform="Antigravity", board=False), **{"X-Maracuja-Project": str(pid2)})["token"]
+        self.assertEqual(self.tool(tok3, "members")["you"], "phoenix")
+
+        # 5. Legacy revoked zombie row in DB is automatically purged on startup and reusable
+        self.stop(self.app)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("INSERT INTO bots(handle,platform,token,board,pid,owner,phase) VALUES('zombie-bot','MCP',NULL,1,1,1,'revoked')")
+        self.start()
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM bots WHERE handle='zombie-bot'").fetchone()[0], 0)
+        tok_z = self.req("bots", dict(action="add", handle="zombie-bot", platform="Codex", board=True))["token"]
+        self.assertEqual(self.tool(tok_z, "members")["you"], "zombie-bot")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

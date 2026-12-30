@@ -414,7 +414,7 @@ fn start_session(
     if let Some(hash) = new_hash {
         limits.check_users(&tx)?;
         if tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM bots WHERE handle=lower(?))",
+            "SELECT EXISTS(SELECT 1 FROM bots WHERE handle=lower(?) AND phase NOT IN ('revoked','denied'))",
             [&name],
             |r| r.get::<_, bool>(0),
         )? {
@@ -683,7 +683,7 @@ pub async fn update_profile(
                 return Ok(next);
             }
             if tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM bots WHERE handle=lower(?))",
+                "SELECT EXISTS(SELECT 1 FROM bots WHERE handle=lower(?) AND phase NOT IN ('revoked','denied'))",
                 [&next],
                 |r| r.get::<_, bool>(0),
             )? {

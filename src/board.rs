@@ -74,6 +74,7 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
     channels::init(&tx)?;
     github::init(&tx)?;
     t3::init(&tx)?;
+    bots::purge_revoked(&tx)?;
     let has_author: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='author')",
         [],

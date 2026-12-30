@@ -231,8 +231,14 @@ fn apply_change(
                 )?;
             }
             if !keep {
-                tx.execute("UPDATE bot_inbox SET pending=0,wake=0 WHERE handle IN (SELECT handle FROM bots WHERE pid=? AND owner=?)",params![pid,uid])?;
-                tx.execute("UPDATE bots SET token=NULL,phase='revoked',seen=NULL,wake_status=NULL WHERE pid=? AND owner=? AND phase!='revoked'",params![pid,uid])?;
+                let handles: Vec<String> = {
+                    let mut q = tx.prepare("SELECT handle FROM bots WHERE pid=? AND owner=?")?;
+                    q.query_map(params![pid, uid], |r| r.get(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                for handle in handles {
+                    bots::purge_bot(&tx, &handle)?;
+                }
             }
         }
         _ => return Err(Error(400, "Ação desconhecida.")),
