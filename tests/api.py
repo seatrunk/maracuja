@@ -380,6 +380,17 @@ class Provider(http.server.BaseHTTPRequestHandler):
             if name == "t3_thread_launch" and (not args.get("title") or
                     ("projectId" in args) == (args.get("scratch") is True)):
                 return result(isError=True)
+            selection = args.get("modelSelection", {})
+            if name == "t3_thread_launch" and selection.get("instanceId") == "antigravity":
+                model = selection.get("model")
+                if model not in ("gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "custom-id"):
+                    return result(isError=True, content=[dict(type="text",
+                        text=f"Model {model} is not advertised by provider antigravity. Advertised models: private-list.")])
+                levels = ("low", "medium", "high") if model == "gemini-4-carbon" else ("low", "medium", "high", "xhigh")
+                if any(option["id"] != "thought_level" or option["value"] not in levels
+                       for option in selection.get("options", [])):
+                    return result(isError=True, content=[dict(type="text",
+                        text=f"Model {model} on provider antigravity rejected options: private-detail.")])
             if outcome == "refused":
                 return result(isError=True, content=[dict(type="text", text="private remote detail")])
             run = "first" if name == "t3_thread_launch" else "next"
@@ -2628,6 +2639,66 @@ else:
         self.assertNotEqual(launch["clientRequestId"], send["clientRequestId"])
         self.assertEqual([a["runId"] for k, a in self.mock.calls if k == "external:t3_thread_wait"],
                          ["first", "next"])
+
+    def test_t3_antigravity_catalog_and_followup(self):
+        self.mock.external_t3 = True
+        self.req("t3", dict(action="connect", name="T3 Code", url=self.base + "/t3code/mcp",
+                            token=Provider.pairing_code))
+        self.register("echo", platform="Antigravity")
+        spec = next(h for h in self.req("catalog")["harnesses"] if h["id"] == "Antigravity")
+        for selected, expected in [("gemini-4-neon", "gemini-4-neon"), ("custom-id", "custom-id"),
+                                   (spec["defaultModel"], "gemini-4-neon"),
+                                   ("Gemini 4 Carbon", "gemini-4-carbon"),
+                                   ("Gemini 4 Hydrogen", "gemini-4-hydrogen")]:
+            with self.subTest(model=selected):
+                pending = self.req()["bots"][0]["pending"]
+                self.mock.calls.clear()
+                self.req("bots/t3", dict(action="enable", handle="echo", driver="antigravity",
+                                         model=selected, effort=spec["defaultEffort"]))
+                first, replies = self.external_mention("primeiro " + selected)
+                self.assertEqual(replies, ["Resposta first"], first.get("notices"))
+                second, replies = self.external_mention("seguinte " + selected)
+                self.assertEqual(replies, ["Resposta next"], second.get("notices"))
+                launch, = [a for k, a in self.mock.calls if k == "external:t3_thread_launch"]
+                send, = [a for k, a in self.mock.calls if k == "external:t3_thread_send"]
+                self.assertEqual(launch["modelSelection"], dict(instanceId="antigravity", model=expected,
+                                 options=[dict(id="thought_level", value="high")]))
+                self.assertTrue(launch["scratch"])
+                self.assertEqual(send["threadId"], "chat-1")
+                self.assertEqual(self.req()["bots"][0]["pending"], pending)
+
+    def test_t3_antigravity_legacy_target(self):
+        self.req("t3", dict(action="connect", name="T3 Code", url=self.base + "/t3code/mcp",
+                            token=Provider.pairing_code))
+        self.register("echo", platform="Antigravity")
+        self.req("bots/t3", dict(action="enable", handle="echo", driver="agy",
+                                 model="Gemini 4 Neon", effort="high"))
+        first, replies = self.external_mention("teste legado")
+        self.assertEqual(replies, ["T3 respondeu automaticamente!"], first.get("notices"))
+        create, = [a for k, a in self.mock.calls if k == "t3code:t3_create_threads"]
+        self.assertEqual(create["threads"][0]["target"], dict(projectId="proj-real-1",
+                         driverKind="antigravity", model="gemini-4-neon", options=dict(thought_level="high")))
+
+    def test_t3_antigravity_rejection_has_safe_receipt(self):
+        self.mock.external_t3 = True
+        self.req("t3", dict(action="connect", name="T3 Code", url=self.base + "/t3code/mcp",
+                            token=Provider.pairing_code))
+        self.register("echo", platform="Antigravity")
+        for model, effort, hint in [("Custom Private Model", "high", "modelo"),
+                                    ("gemini-4-carbon", "xhigh", "esforço")]:
+            with self.subTest(model=model):
+                self.mock.calls.clear()
+                self.req("bots/t3", dict(action="enable", handle="echo", driver="antigravity",
+                                         model=model, effort=effort))
+                parent, replies = self.external_mention("rejeição de " + hint)
+                self.assertEqual(replies, [])
+                self.assertEqual(parent["receipts"]["echo"], "pending")
+                reason = parent["notices"]["echo"]["reason"]
+                self.assertIn(hint, reason.lower())
+                self.assertNotIn("private", reason.lower())
+                self.assertIsNone(self.req()["bots"][0]["t3Route"]["threadId"])
+                launch, = [a for k, a in self.mock.calls if k == "external:t3_thread_launch"]
+                self.assertEqual(launch["modelSelection"]["model"], model)
 
     def test_t3_external_bot_preserves_target_and_rejects_stale_reply(self):
         self.external_bot("Exemplo")

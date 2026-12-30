@@ -619,6 +619,22 @@ async fn connect_mcp(client: &reqwest::Client, url: &str, token: &str) -> agents
 
 fn unwrap_mcp_result(result: &Value) -> agents::Reply<Value> {
     if result["isError"] == true {
+        // T3 reports selection failures as text. Never forward provider details to the channel.
+        if let Some(detail) = result["content"][0]["text"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("Model "))
+        {
+            if detail.contains(" is not advertised by provider ") {
+                return Err(
+                    "Modelo indisponível nesse provedor. Confira o ID do modelo no T3 Code.",
+                );
+            }
+            if detail.contains(" on provider ") && detail.contains(" rejected options:") {
+                return Err(
+                    "O T3 Code recusou as opções do modelo. Confira o esforço selecionado.",
+                );
+            }
+        }
         return Err("O T3 Code retornou erro ao executar a ação.");
     }
     if let Some(structured) = result.get("structuredContent")
@@ -788,19 +804,31 @@ pub(crate) struct BotRun {
     pub reply: agents::Reply<String>,
 }
 
+// The shared harness catalog and existing profiles use Antigravity's display names.
+// Only translate those names at the T3 boundary. Custom IDs must pass through as given.
+fn t3_model_id<'a>(driver: &str, model: &'a str) -> &'a str {
+    let model = model.trim();
+    match (driver, model) {
+        ("antigravity", "Gemini 4 Neon") => "gemini-4-neon",
+        ("antigravity", "Gemini 4 Carbon") => "gemini-4-carbon",
+        ("antigravity", "Gemini 4 Hydrogen") => "gemini-4-hydrogen",
+        _ => model,
+    }
+}
+
 async fn model_selection(
     session: &mut Session,
     names: &[String],
     turn: &T3Turn<'_>,
 ) -> agents::Reply<Option<Value>> {
     let driver = turn.driver.trim();
-    let model = turn.model.trim();
-    if driver.is_empty() && model.is_empty() {
-        return Ok(None);
-    }
     let mut target = json!({});
     apply_provider_target(&mut target, driver);
     let instance = target["driverKind"].as_str().unwrap_or(driver);
+    let model = t3_model_id(instance, turn.model);
+    if instance.is_empty() && model.is_empty() {
+        return Ok(None);
+    }
     let mut selection = json!({"instanceId": instance, "model": model});
     if instance.is_empty() || model.is_empty() {
         if !names.iter().any(|s| s == "orchestrator_capabilities") {
@@ -1036,14 +1064,15 @@ pub(crate) async fn run_bot_turn(
         )?;
         let mut target = json!({"projectId": project_id});
         apply_provider_target(&mut target, turn.driver);
-        if !turn.model.trim().is_empty() {
-            target["model"] = json!(turn.model.trim());
+        let model = t3_model_id(text(&target, "driverKind"), turn.model);
+        if !model.is_empty() {
+            target["model"] = json!(model);
         }
         if !turn.effort.trim().is_empty() {
-            let key = if target["driverKind"] == "opencode" {
-                "variant"
-            } else {
-                "reasoningEffort"
+            let key = match text(&target, "driverKind") {
+                "antigravity" => "thought_level",
+                "opencode" => "variant",
+                _ => "reasoningEffort",
             };
             target["options"] = json!({(key): turn.effort.trim()});
         }
@@ -1926,6 +1955,19 @@ pub async fn api(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn antigravity_labels_are_scoped_to_the_driver() {
+        assert_eq!(
+            t3_model_id("antigravity", " Gemini 4 Neon "),
+            "gemini-4-neon"
+        );
+        assert_eq!(t3_model_id("other", "Gemini 4 Neon"), "Gemini 4 Neon");
+        assert_eq!(
+            t3_model_id("antigravity", "Gemini 4 Neon Custom"),
+            "Gemini 4 Neon Custom"
+        );
+    }
 
     #[test]
     fn parses_t3_approval_codes() {
