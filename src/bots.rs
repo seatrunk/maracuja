@@ -302,21 +302,8 @@ fn apply_change(
     let token =
         matches!(action, "add" | "rotate" | "claim").then(|| format!("mar_{}", auth::random()));
     let hash = token.as_deref().map(auth::digest);
-    if matches!(action, "claim" | "add")
-        && tx.query_row(
-            "SELECT count(*) FROM bots WHERE token IS NOT NULL",
-            [],
-            |r| r.get::<_, usize>(0),
-        )? >= limits.bot_cap()
-    {
-        return Err(Error(
-            409,
-            if limits.max_bots.is_some() {
-                "Limite de bots ativos deste workspace atingido."
-            } else {
-                "Limite de 50 bots ativos."
-            },
-        ));
+    if matches!(action, "claim" | "add") {
+        limits.check_bots(&tx)?;
     }
     let audit;
     if matches!(action, "add" | "request") {
