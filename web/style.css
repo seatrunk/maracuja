@@ -68,9 +68,17 @@ aside button:hover,aside [aria-current]{color:var(--texto)}
 aside [aria-current]{font-weight:600}
 aside button.act{width:auto;text-decoration-color:var(--meio)}
 aside :is(button,.teamLine)>.fruit{width:18px;height:18px;margin-left:7px;vertical-align:-4px}
-aside .teamLine{padding-left:25px}
-aside .teamLine>.fruit{float:left;margin:2px 7px 0 -25px}
-aside small{display:inline-block;max-width:100%;margin-right:4px}
+aside .teamLine{display:flex;align-items:center;gap:8px}
+.teamName{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.teamLine .icInv,.avatarSm{width:18px;height:18px;flex:none}
+.teamLine .robot{color:var(--maracuja)}
+aside .teamLine>.fruit{margin:0}
+.teamLine small,[data-count]::after{flex:none;padding:0 6px;border-radius:20px;font-size:13px;font-weight:600;line-height:20px;font-variant-numeric:tabular-nums;background:var(--r3);color:var(--texto)}
+[data-count]::after{content:attr(data-count);display:inline-block;margin-left:6px;color:var(--semente);background:var(--maracuja)}
+#addChannel,#invite{display:flex;margin-top:8px;padding:7px 14px;font-size:14px;font-weight:700}
+#invite{margin-top:12px}
+#toMention{align-self:center;flex:none;margin:4px}
+.msg mark.me{color:var(--maracuja)}
 aside b{color:var(--maracuja);font-weight:600;margin-left:8px}
 .find{display:flex;align-items:center;gap:8px}
 #search{width:100%;min-width:0;padding:5px 0;outline:0}
@@ -79,9 +87,6 @@ aside b{color:var(--maracuja);font-weight:600;margin-left:8px}
 .find kbd{font:inherit;font-size:14px;color:var(--meio)}
 #search:is(:focus,:not(:placeholder-shown))~kbd{display:none}
 #channels,#team{margin-top:28px}
-.btnInvite:not([hidden]){display:inline-flex!important;align-items:center;justify-content:center;gap:7px;width:100%!important;margin-top:12px;padding:8px 14px!important;border-radius:999px!important;background:var(--maracuja)!important;color:var(--semente)!important;font-size:14px;line-height:18px;font-weight:700;text-decoration:none!important;transition:transform 140ms ease-out,background-color 140ms ease-out}
-.btnInvite:hover{background:#ffda54!important;color:var(--semente)!important}
-.btnInvite:active{transform:scale(.97)}
 .icInv{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .profileWrap{margin-top:auto;padding-top:20px}
 .profile{background:var(--papel);color:var(--semente);border:2px solid var(--maracuja);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px}
@@ -99,7 +104,7 @@ aside b{color:var(--maracuja);font-weight:600;margin-left:8px}
 .avatar .fruit{width:24px;height:24px;margin:0}
 .avatarLg{width:64px;height:64px}
 .avatarLg .fruit{width:46px;height:46px}
-.avatarSm{width:18px;height:18px;border-radius:999px;object-fit:cover;float:left;margin:2px 7px 0 -25px}
+.avatarSm{border-radius:999px;object-fit:cover}
 .avatarRow{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 .appVer{display:block;margin-top:8px;font-size:11.5px;line-height:15px;color:var(--meio);opacity:.65;text-align:center;font-variant-numeric:tabular-nums}
 .danger{color:var(--erro)!important}
@@ -396,6 +401,7 @@ pre{font:14px/22px ui-monospace,monospace;color:var(--meio);white-space:pre-wrap
  }
  .dock{grid-row:5;background:var(--chao);align-items:center;justify-content:space-around;color:var(--meio)}
  .dock button{padding:19px 18px}
+ .dock button[data-count]{padding-inline:6px}
  .dock [aria-current]{color:var(--texto);font-weight:600}
  .dock b{color:var(--maracuja);margin-left:6px;font-weight:600}
  main{grid-row:3;grid-column:1}
@@ -462,6 +468,7 @@ pre{font:14px/22px ui-monospace,monospace;color:var(--meio);white-space:pre-wrap
  aside :is(button,.teamLine){padding-block:11px}
  aside [data-view=board]{display:none}
  #channels,#team{margin-top:20px}
+ #addChannel{min-height:44px}
  #connection{grid-row:4}
  #toast{bottom:76px;width:max-content;max-width:calc(100% - 40px)}
 }

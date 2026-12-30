@@ -46,8 +46,8 @@
    <button data-view="access" hidden>Acessos</button>
    <button data-view="github" hidden>Integrações<b id="gitCount" hidden></b></button>
   </nav>
-  <nav id="channels" aria-label="Canais"><button class="act" id="addChannel" hidden>Novo canal</button></nav>
-  <div id="team"><button type="button" class="btnInvite" id="invite" hidden><svg class="icInv" viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 16v-1a3 3 0 0 0-3-3H5.5a3 3 0 0 0-3 3v1"/><circle cx="7.5" cy="6.5" r="2.6"/><path d="M15.5 7v5M13 9.5h5"/></svg><span>Convidar</span></button></div>
+  <nav id="channels" aria-label="Canais"><button type="button" class="pillBtn soft" id="addChannel" hidden><svg class="icInv" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M10 4v12"/></svg>Novo canal</button></nav>
+  <div id="team"><button type="button" class="pillBtn primary" id="invite" hidden><svg class="icInv" viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 16v-1a3 3 0 0 0-3-3H5.5a3 3 0 0 0-3 3v1"/><circle cx="7.5" cy="6.5" r="2.6"/><path d="M15.5 7v5M13 9.5h5"/></svg><span>Convidar</span></button></div>
   <div class="profileWrap">
    <div class="profile">
     <button type="button" class="profileCard" id="openProfile" title="Editar perfil, foto, senha e 2FA">
@@ -79,12 +79,13 @@
    <header class="head"><h1 id="channelName"></h1><button class="act editChannel">Editar canal</button></header>
    <button class="waiting" id="waiting" hidden></button>
     <div id="messages" aria-live="polite"></div>
+    <button id="toMention" class="pillBtn soft" hidden>Ver menção</button>
     <section id="commandResult" aria-label="Resultado do comando" aria-live="polite" hidden></section>
     <p id="typing"></p>
     <form id="send">
-     <div class="pop" id="suggestions" role="listbox" aria-label="Mencionar bot" hidden></div>
+     <div class="pop" id="suggestions" role="listbox" aria-label="Mencionar pessoa ou bot" hidden></div>
      <div id="replying" hidden><span id="replyText"></span><button type="button" class="act" id="cancelReply" aria-label="Cancelar resposta">Cancelar</button></div>
-     <div class="line"><textarea rows="1" aria-haspopup="listbox" aria-controls="suggestions" aria-autocomplete="list" required maxlength="800"></textarea><span class="keys"><button type="button" id="addMention" aria-label="Mencionar bot">@</button><button type="button" id="addCommand" aria-label="Comandos do canal">/</button></span><button class="send" title="Enter envia. Shift + Enter quebra a linha.">Enviar</button></div>
+     <div class="line"><textarea rows="1" aria-haspopup="listbox" aria-controls="suggestions" aria-autocomplete="list" required maxlength="800"></textarea><span class="keys"><button type="button" id="addMention" aria-label="Mencionar pessoa ou bot">@</button><button type="button" id="addCommand" aria-label="Comandos do canal">/</button></span><button class="send" title="Enter envia. Shift + Enter quebra a linha.">Enviar</button></div>
     </form>
     <p class="locked" id="locked" hidden>Seu acesso a este projeto é só de leitura.</p>
    </section>

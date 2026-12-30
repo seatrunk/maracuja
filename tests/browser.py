@@ -260,7 +260,8 @@ def run(browser, url, width):
     result.locator('.shortcutRow').click()
     expect(box).to_have_value('@especialista ')
     box.fill('@')
-    expect(p.locator('#suggestions [role=option]')).to_have_count(1)
+    expect(p.locator('#suggestions [role=option]')).to_have_count(2)
+    expect(p.locator('#suggestions')).to_contain_text('@Lia')
     box.fill('Oi @gest')
     expect(p.locator('#suggestions')).to_contain_text('Gestão de Projetos')
     expect(p.locator('#suggestions [role=option]')).to_have_count(1)
@@ -889,19 +890,6 @@ def strips(browser,url,width):
 STATES=('queued','working','review','done')
 LANES={1920:424,1440:304,1366:288,1024:288}
 COLORS=['rgb(29, 28, 23)','rgb(40, 39, 32)','rgb(255, 209, 46)','rgb(20, 19, 15)']
-LINES="""node=>{
-  const lines=[],walk=document.createTreeWalker(node,NodeFilter.SHOW_TEXT)
-  while(walk.nextNode()){
-    const range=document.createRange()
-    range.selectNodeContents(walk.currentNode)
-    for(const box of range.getClientRects())if(box.width>1){
-      const middle=box.top+box.height/2,line=lines.find(line=>Math.abs(line.middle-middle)<9)
-      if(line)line.left=Math.min(line.left,box.left)
-      else lines.push({middle,left:box.left})
-    }
-  }
-  return lines.map(line=>line.left)
-}"""
 MOVED="""async ms=>{
   const seen=new Set(),watch=new MutationObserver(list=>{for(const item of list){const drawing=item.target.closest('svg');if(drawing)seen.add(drawing)}})
   watch.observe(document.body,{subtree:true,attributes:true,attributeFilter:['d','transform']})
@@ -1091,14 +1079,21 @@ def holders(browser,url,width):
     if phone:
         p.click('#menu')
     team=p.locator('#team .teamLine')
-    expect(team.filter(has_text='@revisor')).to_contain_text('2 na caixa')
-    for name in {1440:(limit.name,'@revisor','@editor'),390:(limit.name,'@revisor')}.get(width,()):
-        row=team.filter(has_text=name)
-        lines=row.evaluate(LINES)
-        assert row.locator('.fruit').bounding_box()["x"]>=row.bounding_box()["x"]>=20
-        assert len(lines)>1 and max(lines)-min(lines)<1,(name,lines)
-        tall=row.evaluate("node=>node.clientHeight-2*parseFloat(getComputedStyle(node).paddingTop)")
-        assert abs(tall-22*len(lines))<4,(name,tall,lines)
+    reviewer=p.locator('#team [data-key="bot-revisor"]')
+    expect(reviewer.locator('small')).to_have_text('2')
+    expect(reviewer.locator('small')).to_have_attribute('title','2 na caixa')
+    expect(p.locator('#team')).not_to_contain_text('@')
+    for row in team.all():
+        name=row.locator('.teamName')
+        expect(name).to_have_css('white-space','nowrap')
+        expect(name).to_have_css('text-overflow','ellipsis')
+        assert row.get_attribute('title')==name.text_content()
+        assert row.locator('svg').bounding_box()["x"]>=row.bounding_box()["x"]>=20
+        assert row.evaluate("n=>n.scrollWidth<=n.clientWidth && n.offsetHeight<=44")
+    if width in (390,1440):
+        assert team.filter(has_text=limit.name).locator('.teamName').evaluate("n=>n.scrollWidth>n.clientWidth")
+    reviewer.click()
+    expect(p.locator('#send textarea')).to_have_value('@revisor ')
     p.context.close()
     assert not errors,errors
     print('OK responsáveis',width)
@@ -1878,6 +1873,96 @@ def decision(browser,url,width):
     print('OK decisão',width)
 
 
+def mentions(browser,url,width):
+    errors=[]
+    admin=Person(url,"Ana")
+    member=Person(url,"Lia.S",admin.post("invite")["code"])
+    phone=width<=860
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    if phone:
+        p.click('#menu')
+    add=p.locator('#addChannel')
+    expect(add).to_have_role('button')
+    expect(add).to_have_css('text-decoration-line','none')
+    assert add.evaluate("e=>getComputedStyle(e).backgroundColor!=='rgba(0, 0, 0, 0)'")
+    p.click('[data-lang="en"]')
+    expect(add).to_have_text('New channel')
+    expect(p.locator('#team svg[aria-label="Person"]')).to_have_count(2)
+    expect(p.locator('#addMention')).to_have_attribute('aria-label','Mention a person or bot')
+    p.click('[data-lang="pt"]')
+    expect(add).to_have_text('Novo canal')
+    add.click()
+    p.get_by_label('Nome do canal').fill('Produto')
+    p.locator('#decide .main').click()
+    expect(p.locator('#channelName')).to_have_text('#produto')
+    channel=admin.send('state')['channels'][1]['id']
+    box=p.locator('#send textarea')
+    p.click('#addMention')
+    expect(p.locator('#suggestions [role=option]')).to_have_count(1)
+    expect(p.locator('#suggestions')).to_contain_text('@Lia.S')
+    box.fill('Olá @lia.')
+    box.press('Tab')
+    expect(box).to_have_value('Olá @Lia.S ')
+    box.press('Enter')
+    expect(p.locator('#messages mark')).to_have_text('@Lia.S')
+    expect(p.locator('#messages .receipt')).to_have_count(0)
+    if phone:
+        p.click('#menu')
+    p.locator('#team .teamLine').filter(has_text='Lia.S').click()
+    expect(box).to_have_value('@Lia.S ')
+    p.click('.dock [data-view=board]' if phone else 'aside [data-view=board]')
+    member.act("message",text="Oi @ANA, @Ana.")
+    member.act("message",text="Outra @Ana!",channelId=channel)
+    expect(p).to_have_title('(2) Tarefas, Maracujá Core')
+    p.reload()
+    expect(p).to_have_title('(2) Tarefas, Maracujá Core')
+    other=p.context.new_page()
+    other.goto(url)
+    expect(other).to_have_title('(2) Tarefas, Maracujá Core')
+    if phone:
+        p.click('#menu')
+    expect(p.locator('#channels [data-count="1"]')).to_have_count(2)
+    p.bring_to_front()
+    p.click('aside [data-channel="1"]')
+    expect(p.locator('#messages mark.me')).to_have_text(['@ANA','@Ana'])
+    expect(p).to_have_title('(1) #engenharia, Maracujá Core')
+    expect(other).to_have_title('(1) Tarefas, Maracujá Core')
+    other.close()
+    # Headless tabs stay visible. Simulate a hidden tab, then dispatch its return.
+    p.evaluate("Object.defineProperty(document,'hidden',{value:true,configurable:true})")
+    member.act("message",text="Voltou @Ana?")
+    expect(p).to_have_title('(2) #engenharia, Maracujá Core')
+    p.evaluate("delete document.hidden;document.dispatchEvent(new Event('visibilitychange'))")
+    expect(p).to_have_title('(1) #engenharia, Maracujá Core')
+    if phone:
+        p.click('#menu')
+    p.click(f'aside [data-channel="{channel}"]')
+    expect(p).to_have_title('#produto, Maracujá Core')
+    expect(p.locator('#messages mark.me')).to_have_text('@Ana')
+    # Seeing the end of a long message doesn't mean the mention itself was visible.
+    member.act("message",text="@Ana confira"+("\nlinha"*72),channelId=channel)
+    expect(p).to_have_title('(1) #produto, Maracujá Core')
+    p.click('#toMention')
+    expect(p).to_have_title('#produto, Maracujá Core')
+    if width==1440:
+        p.click('aside [data-view=board]')
+        member.act("message",text="Antiga @Ana")
+        for i in range(100):
+            member.act("message",text=f"Outra mensagem {i}")
+        expect(p).to_have_title('(1) Tarefas, Maracujá Core')
+        p.click('aside [data-channel="1"]')
+        expect(p.locator('#messages article')).to_have_count(100)
+        p.click('#toMention')
+        expect(p.locator('dialog .msg')).to_contain_text('Antiga @Ana')
+        expect(p).to_have_title('#engenharia, Maracujá Core')
+        p.click('#close')
+    assert not p.evaluate(OVERFLOW)
+    p.context.close()
+    assert not errors,errors
+    print('OK menções',width)
+
+
 def talk(browser,url,width):
     errors=[]
     crew=Crew(url)
@@ -2446,11 +2531,8 @@ def details(browser,url,width):
     p.click('#close')
     if width<=860:
         p.click('#menu')
-    edges=p.locator('#team').evaluate("""node=>[node,...node.querySelectorAll('small')].map(item=>{
-      const range=document.createRange()
-      range.selectNodeContents(item)
-      return range.getBoundingClientRect().right
-    })""")
+    edges=p.locator('#team').evaluate("""node=>[...node.querySelectorAll('.teamName,small')].map(item=>
+        item.getBoundingClientRect().right)""")
     limit=p.locator('#team').bounding_box()
     assert all(edge<=limit['x']+limit['width']+1 for edge in edges),(edges,limit)
     if width<=860:
@@ -3530,10 +3612,10 @@ def fruits(browser,url,width):
     else:
         assert p.locator('#projectPicker .fruit').bounding_box()["width"]==28
     assert brand in stir(p)["where"]
-    team=p.locator('#team .teamLine .fruit')
-    expect(team).to_have_count(4)
-    for n,node in enumerate(team.all()):
-        expect(node).to_have_class(re.compile(rf'\bv{n}\b'))
+    team=p.locator('#team .teamLine svg')
+    expect(team.locator('path')).to_have_count(4)
+    expect(p.locator('#team svg[aria-label="Pessoa"]')).to_have_count(3)
+    expect(p.locator('#team svg.robot[aria-label="Bot"]')).to_have_count(1)
     if phone:
         p.click('#menu')
     assert team.first.bounding_box()["width"]==18
@@ -3956,7 +4038,7 @@ else:
             process.wait()
 
 
-scenes={scene.__name__:scene for scene in (evidence,collective,native,strips,lanes,holders,window,sheet,decision,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
+scenes={scene.__name__:scene for scene in (evidence,collective,native,strips,lanes,holders,window,sheet,decision,mentions,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
 widths=[int(arg) for arg in sys.argv[1:] if arg.isdigit()] or [1440,820,390]
 chosen=[scenes[arg] for arg in sys.argv[1:] if not arg.isdigit()] or list(scenes.values())
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:

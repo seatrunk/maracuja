@@ -171,6 +171,10 @@ pub async fn manage(
                     (SELECT id FROM messages WHERE channel_id=? AND pid=?)",
                         [id, pid],
                     )?;
+                    tx.execute(
+                        "DELETE FROM unread_mentions WHERE channel_id=? AND pid=?",
+                        [id, pid],
+                    )?;
                     (next, "Removeu o canal", format!("#{old}"))
                 }
                 _ => return Err(Error(400, "Ação de canal inválida.")),

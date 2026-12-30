@@ -732,11 +732,14 @@ pub fn address(
         {
             continue;
         }
-        let handle = text[i + 1..]
-            .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+        let name = text[i + 1..]
+            .split(|c: char| !c.is_alphanumeric() && !"_-.".contains(c))
             .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
+            .unwrap_or("");
+        if mentions::record(db, mid, name)? {
+            continue;
+        }
+        let handle = name.trim_end_matches('.').to_ascii_lowercase();
         if valid(&handle) && sender != Some(&handle) {
             db.execute(
                 "INSERT OR IGNORE INTO bot_inbox(handle,message,wake)

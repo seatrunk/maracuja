@@ -1,6 +1,6 @@
 [package]
 name = "maracuja"
-version = "1.21.1"
+version = "1.22.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 description = "Self-hosted collaborative workspace for human teams and AI agents over MCP OAuth 2.1"
