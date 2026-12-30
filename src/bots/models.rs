@@ -399,14 +399,14 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
             {
                 "id": "OpenCode",
                 "label": "OpenCode",
-                "hint": "Conecte via OAuth com opencode mcp add --global + opencode mcp auth e agente isolado em .opencode/agents/.",
-                "where": "~/.config/opencode/opencode.json e .opencode/agents/maracuja-<handle>.md.",
-                "cmd": "opencode mcp add maracuja-{handle} --url {url} --global",
-                "manualCmd": "opencode mcp add maracuja-{handle} --url {url} --global --header \"Authorization=Bearer {token}\"",
-                "models": ["anthropic/claude-sonnet-5-6", "anthropic/claude-opus-5-6", "openai/gpt-6.3-astra", "google/gemini-3.6-flash"],
-                "efforts": ["low", "medium", "high"],
-                "defaultModel": "anthropic/claude-sonnet-5-6",
-                "defaultEffort": "medium",
+                "hint": "Configure o MCP no OpenCode e autorize o acesso com opencode mcp auth.",
+                "where": "~/.config/opencode/agents/maracuja-<handle>.md.",
+                "cmd": "opencode mcp add maracuja-{handle} --url {url}",
+                "manualCmd": "opencode mcp add maracuja-{handle} --url {url} --header \"Authorization=Bearer {token}\"",
+                "models": ["opencode/deepseek-v4.1-flash", "anthropic/claude-sonnet-5-6", "anthropic/claude-opus-5-6", "openai/gpt-6.3-astra", "google/gemini-3.6-flash"],
+                "efforts": ["low", "medium", "high", "max"],
+                "defaultModel": "opencode/deepseek-v4.1-flash",
+                "defaultEffort": "high",
                 "defaultContext": 6
             },
             {

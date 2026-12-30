@@ -2490,19 +2490,25 @@ function buildAntigravityBlocks(handle,profile){
 function buildOpenCodeBlocks(handle,profile){
   const url=location.origin+'/mcp'
   const hcfg=profile?.harness||{}
-  const model=hcfg.model||'anthropic/claude-sonnet-5-6'
-  const effort=hcfg.effort||'medium'
+  const spec=catalogCache?.harnesses?.find(h=>h.id==='OpenCode')
+  const [model,variant]=(hcfg.model||spec?.defaultModel||'opencode/deepseek-v4.1-flash').split('#')
+  const effort=variant||hcfg.effort||spec?.defaultEffort||'high'
   const ctxLimit=Number(hcfg.contextLimit)||6
   const codeTools=hcfg.agent==='code'
   const srv='maracuja-'+handle
-  const step1='opencode mcp add '+srv+' --url '+url+' --global\nopencode mcp auth '+srv
-  const configJson=JSON.stringify({$schema:'https://opencode.ai/config.json',mcp:{servers:{[srv]:{type:'remote',url,enabled:true}}}},null,2)
-  const agentMd=[
-    '---',
-    'description: Bot @'+handle+' do projeto '+projectName()+' no Maracujá',
-    'mode: primary',
-    'model: '+model+'#'+effort,
-    ...(codeTools?[]:[
+  const instructions=[
+    'Você é @'+handle+' no projeto "'+projectName()+'" do Maracujá.',
+    'Comece sempre chamando maracuja_wakeup (contextLimit='+ctxLimit+'). Se you != "'+handle+'", pare. Se pendingCount == 0, encerre.',
+    profile?.role?'Papel: '+profile.role:'',
+    profile?.rules?'Regras:\n'+profile.rules:'',
+    profile?.tone?'Tom: '+profile.tone:'',
+    'Responda às menções pendentes com maracuja_send (replyTo = ID da menção) ou confirme com maracuja_ack. Use requestId único por ação.'
+  ].filter(Boolean)
+  const blocks=v2=>{
+    const connect='opencode mcp add '+srv+' --url '+url+(v2?' --global':'')+'\nopencode mcp auth '+srv
+    const config=v2?{servers:{[srv]:{type:'remote',url}}}:{[srv]:{type:'remote',url,enabled:true}}
+    const configJson=JSON.stringify({$schema:'https://opencode.ai/config.json',mcp:config},null,2)
+    const permissions=v2?[
       'permissions:',
       '  - action: edit',
       '    resource: "*"',
@@ -2510,22 +2516,31 @@ function buildOpenCodeBlocks(handle,profile){
       '  - action: shell',
       '    resource: "*"',
       '    effect: deny'
-    ]),
-    '---',
-    'Você é @'+handle+' no projeto "'+projectName()+'" no Maracujá.',
-    'Comece sempre chamando maracuja_wakeup (contextLimit='+ctxLimit+'). Se you != "'+handle+'", pare. Se pendingCount == 0, encerre.',
-    profile?.role?'Papel: '+profile.role:'',
-    profile?.rules?'Regras:\n'+profile.rules:'',
-    profile?.tone?'Tom: '+profile.tone:'',
-    'Responda às menções pendentes com maracuja_send (replyTo = ID da menção) ou confirme com maracuja_ack. Use requestId único por ação.'
-  ].filter(Boolean).join('\n')
-  const runCmd='opencode run --agent '+srv+' --model '+model+' "Chame maracuja_wakeup (contextLimit='+ctxLimit+'). Se pendingCount == 0, encerre. Responda às menções pendentes com maracuja_send ou maracuja_ack."'
+    ]:['permission:','  edit: deny','  bash: deny']
+    const agentMd=[
+      '---',
+      'description: '+JSON.stringify('Bot @'+handle+' do projeto '+projectName()+' no Maracujá'),
+      'mode: primary',
+      'model: '+model+(v2?'#'+effort:''),
+      ...(!v2?['variant: '+effort]:[]),
+      ...(codeTools?[]:permissions),
+      '---',
+      ...instructions
+    ].join('\n')
+    const selection=model+(v2?'#':' --variant ')+effort
+    const runCmd='opencode run --agent '+srv+' --model '+selection+' "Chame maracuja_wakeup (contextLimit='+ctxLimit+'). Se pendingCount == 0, encerre. Responda às menções pendentes com maracuja_send ou maracuja_ack."'
+    return [
+      promptBox('1. Conectar via OAuth (uma vez no terminal)','Copiar comandos OpenCode',connect,true),
+      promptBox('2. Salvar agente em ~/.config/opencode/agents/'+srv+'.md','Copiar arquivo do agente',agentMd,true),
+      promptBox('3. Executar via CLI (opencode run)','Copiar comando',runCmd,true),
+      disclosure('Ver JSON equivalente para ~/.config/opencode/opencode.json',promptBox('opencode.json','Copiar JSON',configJson,true))
+    ]
+  }
   return [
-    promptBox('1. Conectar via OAuth (1x no terminal)','Copiar comandos OpenCode',step1,true),
-    promptBox('2. Salvar agente em ~/.config/opencode/agents/'+srv+'.md','Copiar arquivo do agente',agentMd,true),
-    promptBox('3. Executar via CLI (opencode run)','Copiar comando',runCmd,true),
-    disclosure('Ver JSON equivalente para ~/.config/opencode/opencode.json',promptBox('opencode.json','Copiar JSON',configJson,true)),
-    el('p','O OpenCode usa suas próprias chaves de API (Anthropic, OpenAI, Gemini, OpenRouter, Ollama etc.), sem restrição de assinatura pessoal. Use opencode mcp debug '+srv+' se precisar diagnosticar o OAuth.','tosNote')
+    note('OpenCode 2.x · Confira a versão com opencode --version e o acesso ao modelo com opencode models.'),
+    ...blocks(true),
+    disclosure('Usa OpenCode 1.x? Veja os comandos para essa versão',...blocks(false)),
+    el('p','Para responder automaticamente, o agente precisa de uma rotina que consulte as menções pendentes.','tosNote')
   ]
 }
 function buildCursorBlocks(handle,profile){
@@ -2596,11 +2611,11 @@ function connection(handle,platform,token,profile){
   const prof=(profile?.harness?.profile||handle).replace(/[^a-zA-Z0-9_-]/g,'-')
   const routineText=buildRoutineText(handle,platform,profile)
   const expand=s=>s.replaceAll('{url}',url).replaceAll('{handle}',handle).replaceAll('{profile}',prof).replaceAll('{token}',token||'')
-  const oauthCmd=harness?.cmd?copyField('Comando / JSON OAuth ('+harness.label+')',expand(harness.cmd)):null
-  const manualSnippet=token&&harness?.manualCmd?copyField('Comando / JSON com chave fixa ('+harness.label+')',expand(harness.manualCmd)):null
+  const openCode=platform==='OpenCode'
   const manualFields=[
-    oauthCmd,
-    manualSnippet,
+    harness?.cmd&&copyField('Comando / JSON OAuth ('+harness.label+')',expand(harness.cmd)+(openCode?' --global':'')),
+    token&&harness?.manualCmd&&copyField('Comando / JSON com chave fixa ('+harness.label+')',expand(harness.manualCmd)+(openCode?' --global':'')),
+    openCode&&token&&harness?.manualCmd&&copyField('Chave fixa no OpenCode 1.x',expand(harness.manualCmd)),
     copyField('Endereço do servidor (URL MCP)',url),
     copyField('Checagem zero-token (GET com Bearer)',location.origin+'/mcp/pending'),
     token&&copyField('Cabeçalho Authorization (opcional, se o cliente não suportar OAuth)','Bearer '+token),
@@ -3157,6 +3172,7 @@ async function t3BotForm(bot){
   const modelIn=formField('Modelo (opcional)',cur?.model||hcfg.model||'','Ex. gpt-6.3-astra, claude-opus-4-6')
   const effLabel=el('label','Esforço (opcional)','field'),effSel=el('select')
   for(const [v,l] of [['','Padrão do T3 Code'],['low','low'],['medium','medium'],['high','high'],['xhigh','xhigh']])effSel.add(new Option(l,v))
+  if(drvSel.value==='opencode')effSel.add(new Option('max','max'))
   effSel.value=cur?.effort||hcfg.effort||''
   effLabel.append(effSel)
   const projIn=formField('Projeto no T3 Code (opcional)',cur?.project||'','Em branco, novas conversas usam o Scratch do T3 Code')

@@ -2008,6 +2008,77 @@ class Workspace(unittest.TestCase):
             time.sleep(.08)
         self.fail("Menção sem resultado")
 
+    def test_opencode_catalog_and_t3_effort(self):
+        item = next(h for h in self.req("catalog")["harnesses"] if h["id"] == "OpenCode")
+        model = "opencode/deepseek-v4.1-flash"
+        self.assertEqual(item["defaultModel"], model)
+        self.assertEqual(item["models"][0], model)
+        self.assertEqual(item["defaultEffort"], "high")
+        self.assertIn("high", item["efforts"])
+        for command in [item["cmd"], item["manualCmd"]]:
+            self.assertNotIn("--global", command)
+        self.mock.external_t3 = True
+        self.req("t3", dict(action="connect", name="T3 Code", url=self.base + "/t3code/mcp",
+                            token=Provider.pairing_code))
+        self.register("echo", platform="OpenCode")
+        for selected, effort in [(model, "high"), ("example/alternative", "low")]:
+            self.req("bots/t3", dict(action="enable", handle="echo", driver="opencode",
+                                     model=selected, effort=effort))
+            parent, replies = self.external_mention("seleção " + effort)
+            self.assertEqual(parent["receipts"]["echo"], "replied")
+            self.assertEqual(replies, ["Resposta first"])
+            launches = [a for k, a in self.mock.calls if k == "external:t3_thread_launch"]
+            self.assertEqual(launches[-1]["modelSelection"],
+                             dict(instanceId="opencode", model=selected,
+                                  options=[dict(id="variant", value=effort)]))
+        self.assertEqual(len(launches), 2)
+
+    def test_opencode_native_effort(self):
+        self.stop(self.app)
+        mock = os.path.join(os.path.dirname(self.db), "opencode.py")
+        with open(mock, "w", encoding="utf-8") as f:
+            f.write("""#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+if args == ["--version"]:
+    print(os.environ["TEST_VERSION"])
+elif args[:2] == ["auth", "login"]:
+    pass
+elif args[0] == "run" and "verificar esforço" in args[-1]:
+    print(" ".join(args[:-1]))
+else:
+    sys.exit(1)
+""")
+        os.chmod(mock, 0o700)
+        model = "opencode/deepseek-v4.1-flash"
+        self.env["MARACUJA_OPENCODE_BIN"] = mock
+        for version, handle, expected in [
+            ("1.19.6", "cli-one", f"run --model {model} --variant high"),
+            ("opencode v2.6.7", "cli-two", f"run --model {model}#high"),
+        ]:
+            self.env["TEST_VERSION"] = version
+            self.start()
+            self.register(handle, platform="OpenCode")
+            self.req("bots/runtime/auth", dict(action="start", handle=handle, driver="opencode",
+                                               model=model, effort="high"))
+            for _ in range(60):
+                if self.req("bots/runtime/auth", dict(action="poll", handle=handle))["signedIn"]:
+                    break
+                time.sleep(.05)
+            else:
+                self.fail("Login simulado do OpenCode não concluiu")
+            self.command("message", text="@"+handle+" verificar esforço")
+            for _ in range(100):
+                msgs = self.req()["messages"]
+                replies = [m for m in msgs if m["author"] == "@"+handle]
+                if replies:
+                    break
+                time.sleep(.08)
+            self.assertEqual([m["text"] for m in replies], [expected])
+            self.assertEqual(replies[0]["replyTo"], next(m["id"] for m in msgs if
+                             m["text"] == "@"+handle+" verificar esforço"))
+            self.stop(self.app)
+
     def test_t3_external_bot_launch_and_followup(self):
         self.external_bot()
         first, replies = self.external_mention("primeiro pedido")

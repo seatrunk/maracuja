@@ -855,6 +855,7 @@ async fn model_selection(
         let id = match instance {
             "claudeAgent" => "effort",
             "antigravity" => "thought_level",
+            "opencode" => "variant",
             _ => "reasoningEffort",
         };
         selection["options"] = json!([{"id":id, "value":turn.effort.trim()}]);
@@ -1039,7 +1040,12 @@ pub(crate) async fn run_bot_turn(
             target["model"] = json!(turn.model.trim());
         }
         if !turn.effort.trim().is_empty() {
-            target["options"] = json!({"reasoningEffort": turn.effort.trim()});
+            let key = if target["driverKind"] == "opencode" {
+                "variant"
+            } else {
+                "reasoningEffort"
+            };
+            target["options"] = json!({(key): turn.effort.trim()});
         }
         let v = session
             .tool(

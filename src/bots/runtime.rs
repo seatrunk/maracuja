@@ -892,6 +892,47 @@ pub(super) struct CliJob {
     pub verbosity: String,
 }
 
+// OpenCode 1.x takes --variant. The 2.x CLI parses provider/model#variant.
+// Inspect the executable before a turn, never retry a prompt to guess the dialect.
+fn opencode_v2(
+    bin: &Path,
+    base_dir: &Path,
+    driver: &CliDriver,
+) -> std::result::Result<bool, &'static str> {
+    use std::time::SystemTime;
+    static VERSION: Mutex<Option<(PathBuf, SystemTime, bool)>> = Mutex::new(None);
+    let modified = bin.metadata().and_then(|m| m.modified()).ok();
+    if let Ok(cache) = VERSION.lock()
+        && let Some((path, stamp, v2)) = cache.as_ref()
+        && path == bin
+        && Some(*stamp) == modified
+    {
+        return Ok(*v2);
+    }
+    let mut cmd = build_command(bin);
+    apply_isolated_env(&mut cmd, driver, base_dir, "", "", "")
+        .map_err(|_| "Falha ao preparar pasta isolada do bot.")?;
+    cmd.arg("--version");
+    let error = "Não foi possível identificar a versão do OpenCode.";
+    let version = cli_output(cmd, 5, error).map_err(|_| error)?;
+    let v2 = match version
+        .trim_start_matches("opencode ")
+        .trim_start_matches('v')
+        .split('.')
+        .next()
+    {
+        Some("1") => false,
+        Some("2") => true,
+        _ => return Err(error),
+    };
+    if let Some(stamp) = modified
+        && let Ok(mut cache) = VERSION.lock()
+    {
+        *cache = Some((bin.to_owned(), stamp, v2));
+    }
+    Ok(v2)
+}
+
 fn run_headless_cli_blocking(
     bin: PathBuf,
     driver: &'static CliDriver,
@@ -930,8 +971,17 @@ fn run_headless_cli_blocking(
         }
         "opencode" => {
             cmd.arg("run");
-            if !model.trim().is_empty() {
-                cmd.args(["--model", model.trim()]);
+            let model = model.trim();
+            let effort = effort.trim();
+            if !model.is_empty() {
+                let (name, variant) = model.split_once('#').unwrap_or((model, effort));
+                if variant.is_empty() {
+                    cmd.args(["--model", name]);
+                } else if opencode_v2(&bin, &base_dir, driver)? {
+                    cmd.arg("--model").arg(format!("{name}#{variant}"));
+                } else {
+                    cmd.args(["--model", name, "--variant", variant]);
+                }
             }
             cmd.arg(&prompt);
         }
@@ -946,6 +996,18 @@ fn run_headless_cli_blocking(
     }
     apply_isolated_env(&mut cmd, driver, &base_dir, &model, &effort, &verbosity)
         .map_err(|_| "Falha ao preparar pasta isolada do bot.")?;
+    cli_output(
+        cmd,
+        TURN_TIMEOUT_SECS,
+        "A CLI excedeu o tempo limite de 120 segundos.",
+    )
+}
+
+fn cli_output(
+    mut cmd: Command,
+    timeout_secs: u64,
+    timed_out: &'static str,
+) -> std::result::Result<String, &'static str> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -966,9 +1028,8 @@ fn run_headless_cli_blocking(
         let _ = writer.send(buf);
     });
 
-    let timeout = Duration::from_secs(TURN_TIMEOUT_SECS);
+    let timeout = Duration::from_secs(timeout_secs);
     let deadline = Instant::now() + timeout;
-    let timed_out = "A CLI excedeu o tempo limite de 120 segundos.";
     let Ok(raw) = reader.recv_timeout(timeout) else {
         let _ = child.kill();
         let _ = child.wait();
