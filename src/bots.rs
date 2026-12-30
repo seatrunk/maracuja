@@ -780,6 +780,77 @@ pub fn assign(
     Ok(())
 }
 
+// A completion notifies the runner. Only failed turns need a cooldown.
+// Recheck the candidate under the write transaction before charging quota.
+enum Route {
+    Cli,
+    Model,
+    T3,
+}
+async fn claim_turn(
+    app: &App,
+    pid: i64,
+    handle: &str,
+    mid: i64,
+    route: Route,
+) -> Result<Option<(i64, u64)>> {
+    let h = handle.to_owned();
+    let (claimed,changed)=app.sql(move |db|{
+        let tx=db.transaction()?;
+        let at=now();
+        let kind=match route {Route::Cli=>"cli",Route::Model=>"model",Route::T3=>"t3"};
+        let channel:Option<i64>=tx.query_row(
+            "SELECT m.channel_id FROM bot_inbox i JOIN bots b USING(handle)
+               JOIN messages m ON m.id=i.message AND m.pid=b.pid
+               JOIN channels c ON c.id=m.channel_id AND c.archived=0
+               WHERE i.handle=?1 AND i.message=?2 AND i.pending=1 AND i.wake=1
+               AND b.pid=?3 AND b.phase='active' AND b.token IS NOT NULL AND m.bot=0 AND m.id>b.since_id
+               AND b.wake_status IS NOT 'sending'
+               AND NOT EXISTS(SELECT 1 FROM bot_limits WHERE handle=?1 AND send=0)
+               AND CASE ?4 WHEN 'cli' THEN EXISTS(SELECT 1 FROM bot_cli_runtimes WHERE handle=?1 AND enabled=1 AND signed_in=1)
+                    WHEN 'model' THEN EXISTS(SELECT 1 FROM bot_models WHERE handle=?1 AND enabled=1)
+                    ELSE EXISTS(SELECT 1 FROM bot_t3_routes WHERE handle=?1 AND enabled=1) END",
+            params![h,mid,pid,kind],|r|r.get(0)).optional()?;
+        let Some(channel)=channel else{return Ok((None,false));};
+        let limited:bool=tx.query_row(
+            "SELECT count(*)>=coalesce((SELECT hourly_limit FROM bot_profiles WHERE handle=?1),30)
+              FROM bot_notices WHERE handle=?1 AND attempt>?2 AND status!='deferred'",
+            params![h,at.saturating_sub(3_600_000)],|r|r.get(0))?;
+        let changed=if limited {
+            // Leave this mention queued. A deferred attempt costs no provider call.
+            tx.execute("INSERT OR IGNORE INTO bot_notices(handle,message,attempt,status,reason)
+                        VALUES(?,?,?,'deferred','Limite horário atingido. Retomada automática.')",params![h,mid,at])?>0
+        }else{
+            tx.execute("UPDATE bots SET wake_status='sending',last_wake=? WHERE handle=?",params![at,h])?;
+            tx.execute("UPDATE bot_inbox SET wake=0,fetched=coalesce(fetched,?1) WHERE handle=?2 AND message=?3",
+                       params![at,h,mid])?;
+            tx.execute("INSERT OR REPLACE INTO bot_notices(handle,message,attempt,status) VALUES(?,?,?,'sending')",
+                       params![h,mid,at])?;
+            true
+        };
+        if changed{bump(&tx,pid)?;}
+        tx.commit()?;
+        Ok(((!limited).then_some((channel,at)),changed))
+    }).await?;
+    if changed {
+        app.notify(pid);
+    }
+    Ok(claimed)
+}
+
+fn pending_turn(db: &Connection, h: &str, mid: i64, at: u64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bot_inbox i JOIN bots b USING(handle)
+                     JOIN messages m ON m.id=i.message AND m.pid=b.pid
+                     JOIN channels c ON c.id=m.channel_id AND c.archived=0
+                     WHERE i.handle=?1 AND i.message=?2 AND i.pending=1 AND b.last_wake=?3
+                       AND b.token IS NOT NULL AND b.phase='active' AND b.wake_status='sending'
+                       AND NOT EXISTS(SELECT 1 FROM bot_limits WHERE handle=?1 AND send=0))",
+        params![h, mid, at],
+        |r| r.get(0),
+    )?)
+}
+
 struct Bot {
     abilities: Abilities,
     pid: i64,

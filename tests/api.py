@@ -871,6 +871,43 @@ else:
                 finally:
                     if proc.poll() is None:proc.terminate()
 
+    @unittest.skipIf(os.name=="nt","POSIX mock executable")
+    def test_free_cli_dispatch_order_and_quota(self):
+        cli=os.path.join(os.path.dirname(self.db),"fake-serial")
+        with open(cli,"w",encoding="utf-8") as f:
+            f.write("""#!/usr/bin/env python3
+from pathlib import Path
+import time,sys
+stamp=Path(__file__).with_suffix('.busy')
+with stamp.open('x'):
+    time.sleep(.05)
+stamp.unlink()
+print('ok')
+""")
+        os.chmod(cli,0o700)
+        self.stop(self.app)
+        self.env["MARACUJA_CODEX_BIN"]=cli
+        self.start()
+        self.register("serial",platform="Codex")
+        self.req("bots/profile",dict(handle="serial",hourlyLimit=3))
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("INSERT INTO bot_cli_runtimes(handle,driver,signed_in) VALUES('serial','codex',1)")
+            db.commit()
+            for n in range(4):
+                self.command("message",text=f"@serial tarefa {n}")
+            for _ in range(100):
+                rows=db.execute("SELECT message,status FROM bot_notices ORDER BY message").fetchall()
+                if len(rows)==4:break
+                time.sleep(.03)
+            self.assertEqual([r[1] for r in rows],["accepted"]*3+["deferred"])
+            self.assertEqual(db.execute("SELECT parent FROM bot_replies ORDER BY message").fetchall(),[(m,) for m,_ in rows[:3]])
+            self.assertEqual(db.execute("SELECT message FROM bot_inbox WHERE pending=1 AND wake=1").fetchall(),[(rows[3][0],)])
+            self.req("bots/profile",dict(handle="serial",hourlyLimit=4))
+            for _ in range(100):
+                if db.execute("SELECT count(*) FROM bot_replies").fetchone()[0]==4:break
+                time.sleep(.03)
+            self.assertEqual(db.execute("SELECT parent FROM bot_replies ORDER BY message").fetchall(),[(m,) for m,_ in rows])
+
     def test_bot_members(self):
         a=self.register("ana-bot")
         b=self.register("bia-bot",platform="Grok Bot")

@@ -1798,6 +1798,7 @@ function deliveryDetails(handle,status,fetched,message){
       queued:'Aguardando o próximo envio. As menções são agrupadas em lotes de até 30.',
       sending:bot?.t3Route?'Aguardando resposta do T3 Code.':'Aguardando o retorno do OpenBot.',
       unknown:'Confira o chat do agente antes de reenviar. O aviso pode ter chegado.',
+      deferred:'Limite horário atingido. A menção será retomada quando houver cota.',
       accepted:fetched?'Confira se o agente conseguiu executar maracuja_send com replyTo igual a '+message.id+'.':
         bot?.webhook?'Confira no OpenBot se o evento foi executado, enfileirado ou ignorado.':'Confira no chat principal do agente se chegou o aviso com o ID '+message.id+'. Verifique se o conector maracuja está habilitado para esse mesmo agente.'
     })[notice.status]

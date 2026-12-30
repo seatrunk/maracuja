@@ -1525,7 +1525,7 @@ async fn dispatch_models(app: &App) -> Result<()> {
         .sql(|db| {
             let mut q = db.prepare_cached(
                 "SELECT b.pid,b.handle,n.name,b.board,b.since_id,min(i.message),
-                        bm.protocol,bm.url,bm.model,bm.credential,coalesce(p.hourly_limit,30)
+                        bm.protocol,bm.url,bm.model,bm.credential
                  FROM bot_models bm
                  JOIN bots b USING(handle)
                  JOIN bot_inbox i USING(handle)
@@ -1533,11 +1533,10 @@ async fn dispatch_models(app: &App) -> Result<()> {
                  JOIN channels c ON c.id=m.channel_id
                  LEFT JOIN bot_display_names n ON n.handle=b.handle
                  LEFT JOIN bot_limits l ON l.handle=b.handle
-                 LEFT JOIN bot_profiles p ON p.handle=b.handle
                  WHERE bm.enabled=1 AND b.token IS NOT NULL AND b.phase='active'
                  AND i.pending=1 AND i.wake=1 AND m.bot=0 AND c.archived=0 AND b.pid=m.pid
                  AND coalesce(l.send,1)=1 AND coalesce(b.wake_status,'')!='sending'
-                 AND coalesce(b.last_wake,0)<?-3000
+                 AND (b.wake_status IS NOT 'unknown' OR coalesce(b.last_wake,0)<?-3000)
                  GROUP BY b.handle",
             )?;
             Ok(q.query_map([now()], |r| {
@@ -1552,88 +1551,16 @@ async fn dispatch_models(app: &App) -> Result<()> {
                     r.get::<_, String>(7)?,
                     r.get::<_, String>(8)?,
                     r.get::<_, Vec<u8>>(9)?,
-                    r.get::<_, i64>(10)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .await?;
 
-    for (
-        pid,
-        handle,
-        display_name,
-        board,
-        since,
-        mid,
-        protocol,
-        url,
-        model,
-        secret,
-        hourly_limit,
-    ) in candidates
-    {
-        let h_copy = handle.clone();
-        let at = now();
-        let claimed = app
-            .sql(move |db| {
-                let tx = db.transaction()?;
-                let recent_calls: i64 = tx.query_row(
-                    "SELECT count(*) FROM bot_notices WHERE handle=? AND attempt>?",
-                    params![h_copy, at.saturating_sub(3_600_000)],
-                    |r| r.get(0),
-                )?;
-                if recent_calls >= hourly_limit {
-                    tx.execute(
-                        "UPDATE bot_inbox SET wake=0 WHERE handle=? AND message=?",
-                        params![h_copy, mid],
-                    )?;
-                    tx.execute(
-                        "INSERT OR REPLACE INTO bot_notices(handle,message,attempt,status,reason)
-                         VALUES(?,?,?,'unknown','Limite horário de chamadas deste bot atingido.')",
-                        params![h_copy, mid, at],
-                    )?;
-                    bump(&tx, pid)?;
-                    tx.commit()?;
-                    return Ok(None);
-                }
-                let channel_id: Option<i64> = tx
-                    .query_row(
-                        "SELECT channel_id FROM messages WHERE id=? AND pid=?",
-                        params![mid, pid],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(channel_id) = channel_id else {
-                    return Ok(None);
-                };
-                let n = tx.execute(
-                    "UPDATE bots SET wake_status='sending',last_wake=?1
-                     WHERE handle=?2 AND pid=?3 AND token IS NOT NULL AND phase='active'
-                     AND coalesce(wake_status,'')!='sending'",
-                    params![at, h_copy, pid],
-                )?;
-                if n == 0 {
-                    return Ok(None);
-                }
-                tx.execute(
-                    "UPDATE bot_inbox SET wake=0,fetched=coalesce(fetched,?1) WHERE handle=?2 AND message=?3",
-                    params![at, h_copy, mid],
-                )?;
-                tx.execute(
-                    "INSERT OR REPLACE INTO bot_notices(handle,message,attempt,status) VALUES(?,?,?,'sending')",
-                    params![h_copy, mid, at],
-                )?;
-                bump(&tx, pid)?;
-                tx.commit()?;
-                Ok(Some(channel_id))
-            })
-            .await?;
-
-        let Some(channel_id) = claimed else {
+    for (pid, handle, display_name, board, since, mid, protocol, url, model, secret) in candidates {
+        let Some((channel_id, at)) = claim_turn(app, pid, &handle, mid, Route::Model).await? else {
             continue;
         };
-        app.notify(pid);
         let job = ModelJob {
             pid,
             handle,
@@ -2321,15 +2248,13 @@ async fn finish_model(
             let tx = db.transaction()?;
             match outcome {
                 Ok(reply) => {
-                    let actor = format!("@{handle}");
-                    let posted = board::post_in(&tx, pid, channel_id, &actor, &reply, true, None)?;
-                    board::link_reply(&tx, posted, mid)?;
-                    tx.execute(
-                        "UPDATE bot_inbox SET pending=0,wake=0 WHERE handle=? AND message=?",
-                        params![handle, mid],
-                    )?;
-                    // Bot reply does NOT automatically wake other bots (prevents infinite loops).
-                    address(&tx, posted, &reply, Some(&handle), false)?;
+                    if pending_turn(&tx,&handle,mid,at)? {
+                        let actor=format!("@{handle}");
+                        let posted=board::post_in(&tx,pid,channel_id,&actor,&reply,true,None)?;
+                        board::link_reply(&tx,posted,mid)?;
+                        tx.execute("UPDATE bot_inbox SET pending=0,wake=0 WHERE handle=? AND message=?",params![handle,mid])?;
+                        address(&tx,posted,&reply,Some(&handle),false)?;
+                    }
                     tx.execute(
                         "UPDATE bots SET wake_status='accepted',seen=? WHERE handle=? AND last_wake=?",
                         params![now(), handle, at],
@@ -2398,7 +2323,7 @@ async fn dispatch_t3_bots(app: &App) -> Result<()> {
                  WHERE r.enabled=1 AND b.token IS NOT NULL AND b.phase='active'
                    AND i.pending=1 AND i.wake=1 AND m.bot=0 AND c.archived=0 AND b.pid=m.pid
                    AND coalesce(l.send,1)=1 AND coalesce(b.wake_status,'')!='sending'
-                   AND coalesce(b.last_wake,0)<?-5000
+                   AND (b.wake_status IS NOT 'unknown' OR coalesce(b.last_wake,0)<?-5000)
                  GROUP BY b.handle",
             )?;
             Ok(q.query_map([now()], |r| {
@@ -2434,75 +2359,9 @@ async fn dispatch_t3_bots(app: &App) -> Result<()> {
         thread_id,
     ) in candidates
     {
-        let h_copy = handle.clone();
-        let at = now();
-        let claimed = app
-            .sql(move |db| {
-                let tx = db.transaction()?;
-                let hourly_limit: i64 = tx
-                    .query_row(
-                        "SELECT hourly_limit FROM bot_profiles WHERE handle=?",
-                        [&h_copy],
-                        |r| r.get(0),
-                    )
-                    .optional()?
-                    .unwrap_or(30);
-                let recent_calls: i64 = tx.query_row(
-                    "SELECT count(*) FROM bot_notices WHERE handle=? AND attempt>?",
-                    params![h_copy, at.saturating_sub(3_600_000)],
-                    |r| r.get(0),
-                )?;
-                if recent_calls >= hourly_limit {
-                    tx.execute(
-                        "UPDATE bot_inbox SET wake=0 WHERE handle=? AND message=?",
-                        params![h_copy, mid],
-                    )?;
-                    tx.execute(
-                        "INSERT OR REPLACE INTO bot_notices(handle,message,attempt,status,reason)
-                         VALUES(?,?,?,'unknown','Limite horário de chamadas deste bot atingido.')",
-                        params![h_copy, mid, at],
-                    )?;
-                    bump(&tx, pid)?;
-                    tx.commit()?;
-                    return Ok(None);
-                }
-                let channel_id: Option<i64> = tx
-                    .query_row(
-                        "SELECT channel_id FROM messages WHERE id=? AND pid=?",
-                        params![mid, pid],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(channel_id) = channel_id else {
-                    return Ok(None);
-                };
-                let n = tx.execute(
-                    "UPDATE bots SET wake_status='sending',last_wake=?1
-                     WHERE handle=?2 AND pid=?3 AND token IS NOT NULL AND phase='active'
-                     AND coalesce(wake_status,'')!='sending'",
-                    params![at, h_copy, pid],
-                )?;
-                if n == 0 {
-                    return Ok(None);
-                }
-                tx.execute(
-                    "UPDATE bot_inbox SET wake=0,fetched=coalesce(fetched,?1) WHERE handle=?2 AND message=?3",
-                    params![at, h_copy, mid],
-                )?;
-                tx.execute(
-                    "INSERT OR REPLACE INTO bot_notices(handle,message,attempt,status) VALUES(?,?,?,'sending')",
-                    params![h_copy, mid, at],
-                )?;
-                bump(&tx, pid)?;
-                tx.commit()?;
-                Ok(Some(channel_id))
-            })
-            .await?;
-
-        let Some(channel_id) = claimed else {
+        let Some((channel_id, at)) = claim_turn(app, pid, &handle, mid, Route::T3).await? else {
             continue;
         };
-        app.notify(pid);
         let job = T3BotJob {
             pid,
             handle,
@@ -2650,15 +2509,7 @@ async fn finish_t3_bot(
             }
             match outcome {
                 Ok(reply) => {
-                    let still_pending: bool = tx
-                        .query_row(
-                            "SELECT pending FROM bot_inbox WHERE handle=? AND message=?",
-                            params![handle, mid],
-                            |r| r.get(0),
-                        )
-                        .optional()?
-                        .unwrap_or(false);
-                    if still_pending {
+                    if pending_turn(&tx,&handle,mid,at)? {
                         let actor = format!("@{handle}");
                         let posted =
                             board::post_in(&tx, pid, channel_id, &actor, &reply, true, None)?;
