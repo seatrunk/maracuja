@@ -543,14 +543,7 @@ pub async fn decision(
                         "Somente administradores podem criar bots direto na tela de autorização.",
                     ));
                 }
-                if tx.query_row(
-                    "SELECT count(*) FROM bots WHERE token IS NOT NULL",
-                    [],
-                    |r| r.get::<_, usize>(0),
-                )? >= limits.bot_cap()
-                {
-                    return Err(Error(409, "Limite de bots ativos atingido."));
-                }
+                limits.check_bots(&tx)?;
                 let platform = d
                     .platform
                     .as_deref()
@@ -793,13 +786,7 @@ pub async fn token(State(app): State<App>, h: HeaderMap, body: Bytes) -> Respons
                 tx.commit()?;
                 return Ok(Err(("invalid_grant", "Bot revogado ou indisponível.")));
             }
-            if !had_token
-                && tx.query_row(
-                    "SELECT count(*) FROM bots WHERE token IS NOT NULL",
-                    [],
-                    |r| r.get::<_, usize>(0),
-                )? >= limits.bot_cap()
-            {
+            if !had_token && limits.check_bots(&tx).is_err() {
                 tx.commit()?;
                 return Ok(Err(("invalid_grant", "Limite de bots ativos atingido.")));
             }

@@ -46,8 +46,21 @@ impl Limits {
         Ok(())
     }
 
-    pub fn bot_cap(&self) -> usize {
-        self.max_bots.unwrap_or(50)
+    pub fn check_bots(&self, db: &Connection) -> Result<()> {
+        if let Some(max) = self.max_bots {
+            let count: usize = db.query_row(
+                "SELECT count(*) FROM bots WHERE token IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )?;
+            if count >= max {
+                return Err(Error(
+                    409,
+                    "Limite de bots ativos deste workspace atingido.",
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn check_projects(&self, db: &Connection) -> Result<()> {
@@ -105,7 +118,8 @@ mod tests {
             max_mail_per_day: Some(2),
             max_db_mb: Some(500),
         };
-        assert_eq!(limits.bot_cap(), 2);
+        assert!(Limits::default().check_bots(&db).is_ok());
+        assert!(limits.check_bots(&db).is_ok());
         limits.check_users(&db).unwrap();
         limits.check_storage(&db).unwrap();
         // Project 1 already exists from init
