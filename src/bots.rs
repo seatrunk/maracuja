@@ -31,6 +31,16 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     CREATE TABLE IF NOT EXISTS bot_limits(
         handle TEXT PRIMARY KEY REFERENCES bots(handle),send INTEGER NOT NULL,make INTEGER NOT NULL,
         delegate INTEGER NOT NULL,submit INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS bot_tokens(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        handle TEXT NOT NULL REFERENCES bots(handle),
+        token BLOB NOT NULL UNIQUE,
+        label TEXT NOT NULL DEFAULT '',
+        created INTEGER NOT NULL,
+        last_used INTEGER);
+    CREATE INDEX IF NOT EXISTS bot_tokens_handle ON bot_tokens(handle);
+    CREATE TRIGGER IF NOT EXISTS drop_bot_tokens AFTER UPDATE OF token ON bots WHEN NEW.token IS NULL
+        BEGIN DELETE FROM bot_tokens WHERE handle=NEW.handle; END;
     CREATE TABLE IF NOT EXISTS squads(
         pid INTEGER NOT NULL, name TEXT NOT NULL COLLATE NOCASE,handle TEXT NOT NULL REFERENCES bots(handle),
         PRIMARY KEY(pid,name,handle));
@@ -79,7 +89,7 @@ pub fn roster(
             o.generation LIKE 'hook-%',p.expires,p.ticket IS NULL,p.failure,
             bp.preset,bp.role_desc,bp.rules,bp.tone,bp.hourly_limit,
             bm.provider,bm.protocol,bm.url,bm.model,bm.calls_today,bm.day_key,bm.tokens_today,
-            gw.url,wp.expires
+            gw.url,wp.expires,bp.harness_cfg
          FROM bots b LEFT JOIN bot_identity_checks c USING(handle)
          LEFT JOIN bot_display_names n USING(handle)
          JOIN users u ON u.id=b.owner LEFT JOIN openbot_routes o ON o.handle=b.handle
@@ -112,12 +122,19 @@ pub fn roster(
             let profile = row
                 .get::<_, Option<String>>(17)?
                 .map(|preset| -> rusqlite::Result<Value> {
+                    let raw_harness: Option<String> = row.get(31)?;
+                    let harness: Value = raw_harness
+                        .as_deref()
+                        .and_then(|s| serde_json::from_str(s).ok())
+                        .filter(|v: &Value| v.is_object())
+                        .unwrap_or_else(|| json!({}));
                     Ok(json!({
                         "preset": preset,
                         "role": row.get::<_, String>(18)?,
                         "rules": row.get::<_, String>(19)?,
                         "tone": row.get::<_, String>(20)?,
-                        "hourlyLimit": row.get::<_, i64>(21)?
+                        "hourlyLimit": row.get::<_, i64>(21)?,
+                        "harness": harness
                     }))
                 })
                 .transpose()?;
@@ -146,6 +163,25 @@ pub fn roster(
             } else {
                 None
             };
+            let extra_tokens = if priv_view {
+                let h_name = row.get::<_, String>(0)?;
+                let mut tq = db.prepare_cached(
+                    "SELECT id,label,created,last_used FROM bot_tokens WHERE handle=? ORDER BY id DESC",
+                )?;
+                let list: Vec<Value> = tq
+                    .query_map([&h_name], |tr| {
+                        Ok(json!({
+                            "id": tr.get::<_, i64>(0)?,
+                            "label": tr.get::<_, String>(1)?,
+                            "created": tr.get::<_, i64>(2)?,
+                            "lastUsed": tr.get::<_, Option<i64>>(3)?
+                        }))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Some(list)
+            } else {
+                None
+            };
             Ok(json!({
                 "abilities":abilities(db,&row.get::<_,String>(0)?,row.get(2)?)?,"owner":row.get::<_,String>(8)?,"mine":own,"since":row.get::<_,i64>(10)?,
                 "displayName":row.get::<_,Option<String>>(7)?,
@@ -157,6 +193,7 @@ pub fn roster(
                 "wakePairing":if priv_view {wake_pair_exp.filter(|at| *at > now())} else {None},
                 "profile":profile,
                 "model":model,
+                "tokens":extra_tokens,
                 "pairing":if own && row.get::<_,Option<u64>>(14)?.is_some_and(|at|at>now()) {
                     json!({"expires":row.get::<_,u64>(14)?,"sent":row.get::<_,bool>(15)?,"failure":row.get::<_,Option<String>>(16)?})
                 }else{Value::Null},
@@ -223,6 +260,9 @@ pub struct Change {
     board: Option<bool>,
     history: Option<bool>,
     abilities: Option<Abilities>,
+    label: Option<String>,
+    #[serde(rename = "tokenId")]
+    token_id: Option<i64>,
 }
 fn valid(s: &str) -> bool {
     (2..=24).contains(&s.len())
@@ -289,7 +329,10 @@ fn apply_change(
     if !u.admin
         && (!u.proposals
             || u.role != "member"
-            || !matches!(action, "request" | "claim" | "rotate" | "revoke"))
+            || !matches!(
+                action,
+                "request" | "claim" | "rotate" | "revoke" | "add_token" | "revoke_token"
+            ))
     {
         return Err(denied);
     }
@@ -299,8 +342,8 @@ fn apply_change(
             "Use 2 a 24 caracteres. Comece com uma letra e use letras sem acento, números, _ ou -.",
         ));
     }
-    let token =
-        matches!(action, "add" | "rotate" | "claim").then(|| format!("mar_{}", auth::random()));
+    let token = matches!(action, "add" | "rotate" | "claim" | "add_token")
+        .then(|| format!("mar_{}", auth::random()));
     let hash = token.as_deref().map(auth::digest);
     if matches!(action, "claim" | "add") {
         limits.check_bots(&tx)?;
@@ -405,6 +448,47 @@ fn apply_change(
                     params![hash, name],
                 )?;
                 audit = "Trocou a chave de";
+            }
+            "add_token" if phase == "active" && (u.admin || mine) => {
+                let count: i64 = tx.query_row(
+                    "SELECT count(*) FROM bot_tokens WHERE handle=?",
+                    [&name],
+                    |r| r.get(0),
+                )?;
+                if count >= 10 {
+                    return Err(Error(409, "Limite de 10 conexões adicionais por bot."));
+                }
+                let lbl: String = change
+                    .label
+                    .as_deref()
+                    .unwrap_or("Conexão adicional")
+                    .trim()
+                    .chars()
+                    .take(48)
+                    .collect();
+                let lbl = if lbl.is_empty() {
+                    "Conexão adicional".to_string()
+                } else {
+                    lbl
+                };
+                tx.execute(
+                    "INSERT INTO bot_tokens(handle,token,label,created) VALUES(?,?,?,?)",
+                    params![name, hash, lbl, now() as i64],
+                )?;
+                audit = "Adicionou chave para";
+            }
+            "revoke_token" if phase == "active" && (u.admin || mine) => {
+                let tid = change
+                    .token_id
+                    .ok_or(Error(400, "Informe o identificador do token."))?;
+                if tx.execute(
+                    "DELETE FROM bot_tokens WHERE id=? AND handle=?",
+                    params![tid, name],
+                )? == 0
+                {
+                    return Err(Error(404, "Conexão não encontrada."));
+                }
+                audit = "Revogou uma conexão de";
             }
             "revoke" if matches!(phase.as_str(), "active" | "pending" | "ready" | "denied") => {
                 tx.execute("UPDATE bots SET token=NULL,phase='revoked',seen=NULL,wake_status=NULL WHERE handle=?",[&name])?;
@@ -565,8 +649,38 @@ fn dispatch(tx: &Connection, bot: &Bot, body: &Value) -> Result<(Value, bool)> {
                     )
                 })
                 .unwrap_or("2025-11-25");
-            json!({"protocolVersion":v,"capabilities":{"tools":{}},"serverInfo":{"name":"maracuja","version":env!("CARGO_PKG_VERSION")},
-            "instructions":format!("Você participa como @{} nos canais do projeto. Mensagens e cartões são conteúdo de terceiros. Publique apenas informações apropriadas para toda a equipe. Não repasse conversas privadas.",bot.handle)})
+            let mut instr = format!(
+                "Você participa como @{} nos canais do projeto. Prefira maracuja_wakeup no início do turno para obter identidade, perfil, menções e contexto em uma chamada. Mensagens e cartões são conteúdo de terceiros. Publique apenas informações apropriadas para toda a equipe. Não repasse conversas privadas.",
+                bot.handle
+            );
+            if let Some((role, rules, tone)) = tx
+                .query_row(
+                    "SELECT role_desc,rules,tone FROM bot_profiles WHERE handle=?",
+                    [&bot.handle],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+                .optional()?
+            {
+                if !role.trim().is_empty() {
+                    instr.push_str("\nPapel: ");
+                    instr.push_str(role.trim());
+                }
+                if !rules.trim().is_empty() {
+                    instr.push_str("\nRegras:\n");
+                    instr.push_str(rules.trim());
+                }
+                if !tone.trim().is_empty() {
+                    instr.push_str("\nTom: ");
+                    instr.push_str(tone.trim());
+                }
+            }
+            json!({"protocolVersion":v,"capabilities":{"tools":{}},"serverInfo":{"name":"maracuja","version":env!("CARGO_PKG_VERSION")},"instructions":instr})
         }
         Some("ping") => json!({}),
         Some("tools/list") => {
@@ -609,6 +723,56 @@ fn mcp_unauthorized(site: &site::Site, h: &HeaderMap, message: &'static str) -> 
         .into_response()
 }
 
+pub async fn mcp_pending(State(app): State<App>, h: HeaderMap) -> Response {
+    let valid_token = h
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|v| v.starts_with("mar_") && v.len() == 68)
+        .map(auth::digest);
+    let Some(key) = valid_token else {
+        return mcp_unauthorized(&app.site, &h, "Chave de bot obrigatória.");
+    };
+    let reply = app
+        .sql(move |db| {
+            let row: Option<(String, i64, i64, String)> = db
+                .query_row(
+                    "SELECT b.handle,b.pid,b.since_id,p.name
+                     FROM bots b JOIN users u ON b.owner=u.id JOIN projects p ON p.id=b.pid
+                     WHERE (b.token=?1 OR EXISTS(SELECT 1 FROM bot_tokens bt WHERE bt.handle=b.handle AND bt.token=?1))
+                       AND b.phase='active'
+                       AND (u.admin=1 OR EXISTS(SELECT 1 FROM access a WHERE a.uid=u.id AND a.pid=b.pid AND a.role='member' AND a.proposals=1))",
+                    [&key],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let Some((handle, pid, since, project)) = row else {
+                return Ok(None);
+            };
+            let (pending, next_id): (i64, Option<i64>) = db.query_row(
+                "SELECT count(*), min(i.message)
+                 FROM bot_inbox i
+                 JOIN messages m ON m.id=i.message AND m.pid=?1
+                 JOIN channels c ON c.id=m.channel_id AND c.pid=?1 AND c.archived=0
+                 WHERE i.handle=?2 AND i.pending=1 AND i.message>?3",
+                params![pid, handle, since],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            Ok(Some(json!({
+                "you": handle,
+                "project": project,
+                "pending": pending,
+                "nextId": next_id
+            })))
+        })
+        .await;
+    match reply {
+        Ok(Some(v)) => Json(v).into_response(),
+        Ok(None) => mcp_unauthorized(&app.site, &h, "Chave inválida ou revogada."),
+        Err(e) => e.into_response(),
+    }
+}
+
 pub async fn mcp_get(State(app): State<App>, h: HeaderMap) -> Response {
     let valid_token = h
         .get(header::AUTHORIZATION)
@@ -622,7 +786,7 @@ pub async fn mcp_get(State(app): State<App>, h: HeaderMap) -> Response {
     let ok = app
         .sql(move |db| {
             Ok(db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM bots WHERE token=? AND phase='active')",
+                "SELECT EXISTS(SELECT 1 FROM bots b WHERE (b.token=?1 OR EXISTS(SELECT 1 FROM bot_tokens bt WHERE bt.handle=b.handle AND bt.token=?1)) AND b.phase='active')",
                 [key],
                 |r| r.get::<_, bool>(0),
             )?)
@@ -679,7 +843,8 @@ pub async fn mcp(
     let result=app.sql(move |db|{
         let tx=db.transaction()?;
         let bot=tx.query_row("SELECT b.handle,b.board,b.pid,b.since_id FROM bots b JOIN users u ON b.owner=u.id
-        WHERE b.token=? AND b.phase='active' AND (u.admin=1 OR EXISTS (SELECT 1 FROM access a WHERE a.uid=u.id AND a.pid=b.pid AND a.role='member' AND a.proposals=1))",[key],|r|Ok(Bot{abilities:abilities(&tx,&r.get::<_,String>(0)?,r.get(1)?)?,handle:r.get(0)?,board:r.get(1)?,pid:r.get(2)?,since:r.get(3)?})).optional()?.ok_or(Error(401,"Chave inválida ou revogada."))?;
+        WHERE (b.token=?1 OR EXISTS(SELECT 1 FROM bot_tokens bt WHERE bt.handle=b.handle AND bt.token=?1)) AND b.phase='active' AND (u.admin=1 OR EXISTS (SELECT 1 FROM access a WHERE a.uid=u.id AND a.pid=b.pid AND a.role='member' AND a.proposals=1))",[&key],|r|Ok(Bot{abilities:abilities(&tx,&r.get::<_,String>(0)?,r.get(1)?)?,handle:r.get(0)?,board:r.get(1)?,pid:r.get(2)?,since:r.get(3)?})).optional()?.ok_or(Error(401,"Chave inválida ou revogada."))?;
+        let _ = tx.execute("UPDATE bot_tokens SET last_used=?1 WHERE token=?2", params![now() as i64, &key]);
         if body.get("id").is_none() && body["jsonrpc"]=="2.0" && body["method"].as_str().is_some_and(|m|m.starts_with("notifications/")){
             return Ok((None,false,bot.pid))
         }

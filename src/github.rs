@@ -467,7 +467,7 @@ pub async fn bot(app: &App, key: Vec<u8>, body: Value) -> Result<Response> {
     let kind = text(&v, "kind").to_owned();
     let digest = key.clone();
     let entry=app.sql(move|db|{
-        let (pid,handle):(i64,String)=db.query_row("SELECT b.pid,b.handle FROM bots b JOIN users u ON u.id=b.owner WHERE b.token=? AND b.phase='active' AND (u.admin=1 OR EXISTS(SELECT 1 FROM access WHERE uid=b.owner AND pid=b.pid AND role='member' AND proposals=1))",[digest],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or(Error(401,"Chave inválida."))?;
+        let (pid,handle):(i64,String)=db.query_row("SELECT b.pid,b.handle FROM bots b JOIN users u ON u.id=b.owner WHERE (b.token=?1 OR EXISTS(SELECT 1 FROM bot_tokens bt WHERE bt.handle=b.handle AND bt.token=?1)) AND b.phase='active' AND (u.admin=1 OR EXISTS(SELECT 1 FROM access WHERE uid=b.owner AND pid=b.pid AND role='member' AND proposals=1))",[digest],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or(Error(401,"Chave inválida."))?;
         let rid=db.query_row("SELECT id FROM repos WHERE pid=? AND name=?",params![pid,repo_name],|r|r.get::<_,i64>(0)).optional()?.ok_or(DENIED)?;
         let repo=Repo::get(db,pid,rid)?;
         let actor=format!("@{handle}");

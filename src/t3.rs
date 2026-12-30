@@ -1147,8 +1147,9 @@ pub async fn bot(app: &App, key: Vec<u8>, body: Value) -> Result<Response> {
             let row: (String, i64) = db
                 .query_row(
                     "SELECT b.handle,b.pid FROM bots b JOIN users u ON b.owner=u.id
-                     WHERE b.token=? AND b.phase='active'
-                     AND (u.admin=1 OR EXISTS(SELECT 1 FROM access a WHERE a.uid=u.id AND a.pid=b.pid AND a.role='member' AND a.proposals=1))",
+                     WHERE (b.token=?1 OR EXISTS(SELECT 1 FROM bot_tokens bt WHERE bt.handle=b.handle AND bt.token=?1))
+                       AND b.phase='active'
+                       AND (u.admin=1 OR EXISTS(SELECT 1 FROM access a WHERE a.uid=u.id AND a.pid=b.pid AND a.role='member' AND a.proposals=1))",
                     [key],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )

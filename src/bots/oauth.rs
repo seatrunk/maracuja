@@ -421,6 +421,7 @@ pub async fn inspect(
             let u = auth::account(db, &h)?;
             let projects = projects::list(db, &u)?;
             let mut choices = Vec::new();
+            let mut best_unconnected: Option<(i64, i64, String)> = None;
             for proj in projects {
                 let Some(pid) = proj["id"].as_i64() else {
                     continue;
@@ -433,23 +434,43 @@ pub async fn inspect(
                 if !scoped.admin && !(scoped.role == "member" && scoped.proposals) {
                     continue;
                 }
-                let bots = db
+                let raw_bots = db
                     .prepare_cached(
-                        "SELECT b.handle,b.platform,b.board,b.phase,n.name
+                        "SELECT b.rowid,b.handle,b.platform,b.board,b.phase,n.name,b.seen IS NULL
                          FROM bots b LEFT JOIN bot_display_names n USING(handle)
                          WHERE b.pid=?1 AND b.phase IN ('active','ready') AND (?2 OR b.owner=?3)
-                         ORDER BY b.handle",
+                         ORDER BY (b.seen IS NULL) DESC, b.rowid DESC",
                     )?
                     .query_map(params![pid, scoped.admin, scoped.id], |r| {
-                        Ok(json!({
-                            "handle": r.get::<_, String>(0)?,
-                            "platform": r.get::<_, String>(1)?,
-                            "board": r.get::<_, bool>(2)?,
-                            "phase": r.get::<_, String>(3)?,
-                            "displayName": r.get::<_, Option<String>>(4)?
-                        }))
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, bool>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, Option<String>>(5)?,
+                            r.get::<_, bool>(6)?,
+                        ))
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
+                let mut bots = Vec::with_capacity(raw_bots.len());
+                for (rowid, handle, platform, board, phase, display_name, unconnected) in raw_bots {
+                    if unconnected
+                        && best_unconnected
+                            .as_ref()
+                            .is_none_or(|(best_row, _, _)| rowid > *best_row)
+                    {
+                        best_unconnected = Some((rowid, pid, handle.clone()));
+                    }
+                    bots.push(json!({
+                        "handle": handle,
+                        "platform": platform,
+                        "board": board,
+                        "phase": phase,
+                        "displayName": display_name,
+                        "unconnected": unconnected
+                    }));
+                }
                 choices.push(json!({
                     "id": pid,
                     "name": pname,
@@ -457,12 +478,18 @@ pub async fn inspect(
                     "bots": bots
                 }));
             }
+            let (default_pid, default_handle) = match best_unconnected {
+                Some((_, pid, h)) => (Some(pid), Some(h)),
+                None => (None, None),
+            };
             Ok(json!({
                 "user": u.name,
                 "admin": u.admin,
                 "clientName": req.client_name,
                 "redirectHost": req.redirect_host,
                 "suggestedPlatform": infer_platform(&req.client_name),
+                "defaultProjectId": default_pid,
+                "defaultHandle": default_handle,
                 "projects": choices
             }))
         })
@@ -793,12 +820,38 @@ pub async fn token(State(app): State<App>, h: HeaderMap, body: Bytes) -> Respons
 
             let raw_token = format!("mar_{}", auth::random());
             let token_hash = auth::digest(&raw_token);
-            tx.execute(
-                "UPDATE bots SET token=?,phase='active',seen=NULL,wake_status=NULL,
-                 since_id=CASE WHEN since_id=-1 THEN coalesce((SELECT max(id) FROM messages WHERE pid=?),0) ELSE since_id END
-                 WHERE handle=?",
-                params![token_hash, pid, handle],
-            )?;
+            if had_token {
+                // Keep existing tokens intact (e.g., terminal + cloud routine) by adding a dedicated row.
+                let label: String = client.n.trim().chars().take(48).collect();
+                let label = if label.is_empty() {
+                    "OAuth".to_string()
+                } else {
+                    label
+                };
+                tx.execute(
+                    "DELETE FROM bot_tokens WHERE id IN (
+                        SELECT id FROM bot_tokens WHERE handle=? ORDER BY id DESC LIMIT -1 OFFSET 9
+                    )",
+                    [&handle],
+                )?;
+                tx.execute(
+                    "INSERT INTO bot_tokens(handle,token,label,created) VALUES(?,?,?,?)",
+                    params![handle, token_hash, label, now() as i64],
+                )?;
+                tx.execute(
+                    "UPDATE bots SET phase='active',
+                     since_id=CASE WHEN since_id=-1 THEN coalesce((SELECT max(id) FROM messages WHERE pid=?),0) ELSE since_id END
+                     WHERE handle=?",
+                    params![pid, handle],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE bots SET token=?,phase='active',seen=NULL,wake_status=NULL,
+                     since_id=CASE WHEN since_id=-1 THEN coalesce((SELECT max(id) FROM messages WHERE pid=?),0) ELSE since_id END
+                     WHERE handle=?",
+                    params![token_hash, pid, handle],
+                )?;
+            }
             if allow_wake {
                 tx.execute(
                     "INSERT OR REPLACE INTO wake_pairing(handle,expires,pending) VALUES(?,?,0)",

@@ -23,6 +23,18 @@ fn schemas(board: bool) -> Vec<Value> {
             "annotations":{"readOnlyHint":!write && name!="maracuja_members","idempotentHint":true,"destructiveHint":false,"openWorldHint":false}}));
     };
     add(
+        "maracuja_wakeup",
+        "Pacote único de despertar (1 chamada): sua identidade, projeto, perfil estável, canais, menções pendentes já com contexto do fio e (opcionalmente) tarefas abertas. Prefira esta ferramenta ao iniciar um turno para economizar rodadas.",
+        json!({
+            "after": mid,
+            "limit": {"type":"integer","minimum":1,"maximum":30,"description":"Máximo de menções retornadas (padrão 10)."},
+            "contextLimit": {"type":"integer","minimum":1,"maximum":11,"description":"Máximo de mensagens anteriores incluídas no fio de cada menção (padrão 6)."},
+            "includeTasks": {"type":"boolean","description":"Inclui tarefas abertas do quadro (somente para bots com acesso ao quadro)."}
+        }),
+        &[],
+        false,
+    );
+    add(
         "maracuja_members",
         "Sua identidade, os bots ativos e os canais do projeto. O primeiro canal é o padrão.",
         json!({"confirmWebhook":{"type":"string","maxLength":64,"description":"Somente no evento de teste do OpenBot, devolva data.challenge. Omita em consultas normais."}}),
@@ -193,6 +205,156 @@ fn tasks(db: &Connection, bot: &Bot, id: Option<&str>) -> Result<Value> {
     }
     Ok(json!({"tasks":rows}))
 }
+fn wakeup(db: &Connection, bot: &Bot, a: &Value) -> Result<(Value, bool)> {
+    let project: String = db.query_row("SELECT name FROM projects WHERE id=?", [bot.pid], |r| {
+        r.get(0)
+    })?;
+    let mut bots_stmt = db.prepare_cached(
+        "SELECT handle FROM bots WHERE pid=? AND token IS NOT NULL AND phase='active' ORDER BY handle",
+    )?;
+    let bots: Vec<String> = bots_stmt
+        .query_map([bot.pid], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let channels = channels::list(db, bot.pid)?;
+
+    let saved_profile: Option<(String, String, String, String, String)> = db
+        .query_row(
+            "SELECT preset,role_desc,rules,tone,harness_cfg FROM bot_profiles WHERE handle=?",
+            [&bot.handle],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    let saved_ctx = saved_profile
+        .as_ref()
+        .and_then(|p| serde_json::from_str::<Value>(&p.4).ok())
+        .and_then(|v| v["contextLimit"].as_u64())
+        .map(|n| n.clamp(1, 11) as usize);
+
+    let limit = a["limit"].as_u64().unwrap_or(10).clamp(1, 30) as usize;
+    let ctx_limit = a["contextLimit"]
+        .as_u64()
+        .map(|n| n.clamp(1, 11) as usize)
+        .or(saved_ctx)
+        .unwrap_or(6);
+    let after = a["after"].as_i64().unwrap_or(0).max(bot.since);
+
+    let pending_count: i64 = db.query_row(
+        "SELECT count(*)
+         FROM bot_inbox i
+         JOIN messages m ON m.id=i.message AND m.pid=?1
+         JOIN channels c ON c.id=m.channel_id AND c.pid=?1 AND c.archived=0
+         WHERE i.handle=?2 AND i.pending=1 AND i.message>?3",
+        params![bot.pid, bot.handle, after],
+        |r| r.get(0),
+    )?;
+
+    let mut q = db.prepare_cached(
+        "SELECT m.id,m.author,m.bot,m.text,m.created,m.related,r.parent,c.id,c.name
+         FROM messages m JOIN channels c ON c.id=m.channel_id AND c.pid=m.pid AND c.archived=0
+         LEFT JOIN bot_replies r ON r.message=m.id
+         WHERE m.pid=?1 AND m.id>?2 AND m.id IN (SELECT message FROM bot_inbox WHERE handle=?3 AND pending=1)
+         ORDER BY m.id ASC LIMIT ?4",
+    )?;
+    let mut mentions = Vec::new();
+    let mut fetched = false;
+    let mut mark = db.prepare_cached(
+        "UPDATE bot_inbox SET fetched=? WHERE handle=? AND message=? AND fetched IS NULL",
+    )?;
+    let rows = q
+        .query_map(params![bot.pid, after, bot.handle, limit as i64], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, u64>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<i64>>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, String>(8)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    for (mid, author, is_bot, text, created, task, reply_to, ch_id, ch_name) in rows {
+        fetched |= mark.execute(params![now(), bot.handle, mid])? > 0;
+        let context: Vec<Value> = if let Some(parent) = reply_to {
+            board::conversation(db, bot.pid, bot.since, parent)
+                .ok()
+                .and_then(|v| v["messages"].as_array().cloned())
+                .map(|mut list| {
+                    if list.len() > ctx_limit {
+                        let start = list.len() - ctx_limit;
+                        list.drain(0..start);
+                    }
+                    list
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        mentions.push(json!({
+            "id": mid,
+            "channelId": ch_id,
+            "channel": ch_name,
+            "author": author,
+            "bot": is_bot,
+            "text": text,
+            "created": created,
+            "task": task,
+            "replyTo": reply_to,
+            "context": context
+        }));
+    }
+
+    // Mark identity checked on wakeup too (replaces mandatory maracuja_members check)
+    db.execute(
+        "INSERT INTO bot_identity_checks(handle,checked) VALUES(?,?)
+         ON CONFLICT(handle) DO UPDATE SET checked=excluded.checked",
+        params![bot.handle, now()],
+    )?;
+
+    let mut out = json!({
+        "you": bot.handle,
+        "project": project,
+        "channels": channels,
+        "bots": bots,
+        "pendingCount": pending_count,
+        "mentions": mentions
+    });
+    if let Some((preset, role, rules, tone, _)) = saved_profile
+        && (!role.is_empty() || !rules.is_empty() || !tone.is_empty())
+    {
+        out["profile"] = json!({
+            "preset": preset,
+            "role": role,
+            "rules": rules,
+            "tone": tone
+        });
+    }
+    if bot.board && a["includeTasks"].as_bool().unwrap_or(false) {
+        let mut tq = db.prepare(
+            "SELECT payload FROM tasks WHERE pid=?1 AND source>?2 AND json_extract(payload,'$.status')!='done' ORDER BY rowid DESC LIMIT 25",
+        )?;
+        let mut open_tasks = Vec::new();
+        for raw in tq.query_map(params![bot.pid, bot.since], |r| r.get::<_, String>(0))? {
+            let t: Value =
+                serde_json::from_str(&raw?).map_err(|_| Error(500, "Tarefa inválida."))?;
+            let hist_len = t["history"].as_array().map(|h| h.len()).unwrap_or(0);
+            open_tasks.push(json!({
+                "id": t["id"],
+                "title": t["title"],
+                "tag": t["tag"],
+                "status": t["status"],
+                "owner": t["owner"],
+                "version": hist_len
+            }));
+        }
+        out["tasks"] = json!(open_tasks);
+    }
+    Ok((out, fetched))
+}
+
 fn validate(schema: &Value, args: &Value) -> Result<()> {
     let invalid = || Error(400, "Confira os campos exigidos pela ferramenta.");
     let obj = args.as_object().ok_or_else(invalid)?;
@@ -213,8 +375,11 @@ fn validate(schema: &Value, args: &Value) -> Result<()> {
                 }
             }
             Some("integer")
-                if v.as_i64()
-                    .is_some_and(|n| n >= spec["minimum"].as_i64().unwrap_or(0)) => {}
+                if v.as_i64().is_some_and(|n| {
+                    n >= spec["minimum"].as_i64().unwrap_or(0)
+                        && spec["maximum"].as_i64().is_none_or(|m| n <= m)
+                }) => {}
+            Some("boolean") if v.is_boolean() => {}
             _ => return Err(invalid()),
         }
     }
@@ -232,6 +397,7 @@ pub(super) fn call(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<
         .ok_or(Error(403, "Ferramenta indisponível para este bot."))?;
     validate(&tool["inputSchema"], a)?;
     match name {
+        "maracuja_wakeup" => return wakeup(db, bot, a),
         "maracuja_members" => return webhook::members(db, bot, a),
         "maracuja_context" => {
             return Ok((

@@ -566,6 +566,16 @@ pre{font:14px/22px ui-monospace,monospace;color:var(--meio);white-space:pre-wrap
 .taskEdit label input{position:absolute;opacity:0;pointer-events:none}
 .taskEdit label:has(:checked){background:var(--semente);border-color:var(--semente);color:var(--maracuja)}
 .taskEditOps{display:flex;justify-content:flex-end;align-items:center;gap:14px}
+.provGroup{display:grid;gap:8px;margin-top:14px}
+.provGroup h3{font-size:13px;line-height:17px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--casca);margin:0}
+.provGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px}
+.provBtn{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:11px 13px;border-radius:11px;background:var(--sombra);border:1px solid #17150e1c;color:var(--semente);text-align:left;transition:background-color 140ms var(--ease),border-color 140ms var(--ease),transform 130ms var(--ease)}
+.provBtn:hover{background:#efe8cf;border-color:var(--semente);transform:translateY(-1px)}
+.provBtn:active{transform:scale(.98)}
+.provBtn b{font-size:14.5px;line-height:19px;font-weight:700}
+.provBtn small{font-size:12px;line-height:16px;color:var(--casca)}
+.tosNote{padding:10px 12px;border-radius:9px;background:#ffd12e26;border:1px solid #17150e24;font-size:13px;line-height:18px;color:var(--semente)}
+.cfgRow{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
 .langRow{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;margin-top:12px;border-radius:9px;background:var(--r2);border:1px solid var(--linha)}
 .langBtn{display:inline-flex!important;align-items:center;justify-content:center;gap:5px;padding:4px 6px!important;border-radius:6px;font-size:12px;line-height:16px;font-weight:700;color:var(--meio)!important;transition:background-color 140ms var(--ease),color 140ms var(--ease),transform 120ms var(--ease)}
 .langBtn:hover{color:var(--texto)!important}

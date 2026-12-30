@@ -56,6 +56,7 @@ function showConsent(info){
   }
   const pLabel=el('label','Projeto','field'),pSel=el('select')
   for(const p of info.projects)pSel.add(new Option(p.name,String(p.id)))
+  if(info.defaultProjectId&&info.projects.some(p=>p.id===info.defaultProjectId))pSel.value=String(info.defaultProjectId)
   pLabel.append(pSel)
 
   const bLabel=el('label','Qual bot autorizar?','field'),bSel=el('select')
@@ -76,15 +77,16 @@ function showConsent(info){
   wakeText.append(el('small','Deixa o bot ativar respostas automáticas sozinho via maracuja_register_wake, sem terminal.'))
   wakeWrap.append(wakeIn,wakeText)
 
-  const syncBots=()=>{
+  const syncBots=(preferDefault=false)=>{
     const proj=info.projects.find(p=>String(p.id)===pSel.value)||info.projects[0]
     bSel.replaceChildren()
     for(const b of proj.bots){
-      const label='@'+b.handle+(b.displayName?' ('+b.displayName+')':'')+' · '+b.platform
+      const label='@'+b.handle+(b.displayName?' ('+b.displayName+')':'')+' · '+b.platform+(b.unconnected?' · aguardando 1ª conexão':'')
       bSel.add(new Option(label,b.handle))
     }
     if(proj.canCreate)bSel.add(new Option('+ Criar novo bot neste projeto','__new__'))
     if(!bSel.options.length)bSel.add(new Option('Nenhum bot disponível',''))
+    if(preferDefault&&info.defaultHandle&&proj.bots.some(b=>b.handle===info.defaultHandle))bSel.value=info.defaultHandle
     syncMode()
   }
   const syncMode=()=>{
@@ -96,9 +98,9 @@ function showConsent(info){
       hIn.value=suggestHandle(info.clientName)
     }
   }
-  pSel.onchange=syncBots
+  pSel.onchange=()=>syncBots(false)
   bSel.onchange=syncMode
-  syncBots()
+  syncBots(true)
 
   const actions=el('div','','oauthActions')
   const deny=el('button','Recusar','oauthDeny');deny.type='button'
