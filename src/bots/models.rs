@@ -1341,7 +1341,8 @@ pub async fn configure_t3_route(
                            driver=excluded.driver,
                            model=excluded.model,
                            effort=excluded.effort,
-                           thread_id=CASE WHEN driver=excluded.driver AND model=excluded.model THEN thread_id ELSE NULL END,
+                           thread_id=CASE WHEN driver=excluded.driver AND model=excluded.model
+                             AND project_ref=excluded.project_ref AND effort=excluded.effort THEN thread_id ELSE NULL END,
                            enabled=1",
                         params![handle, project_ref, driver, model, effort],
                     )?;
@@ -2590,7 +2591,8 @@ async fn run_t3_bot_job(app: &App, job: T3BotJob) {
         &app.agents.client,
         &url,
         &token,
-        t3::T3BotTurn {
+        t3::T3Turn {
+            request_id: &format!("maracuja:{}:{}:{}", job.pid, job.handle, job.mid),
             existing_thread: job.thread_id.as_deref(),
             project: &job.project_ref,
             driver: &job.driver,
@@ -2603,17 +2605,7 @@ async fn run_t3_bot_job(app: &App, job: T3BotJob) {
     .await;
 
     match outcome {
-        Ok((tid, Some(reply))) => {
-            let trimmed: String = reply.trim().chars().take(800).collect();
-            if trimmed.is_empty() {
-                finish_t3_bot(app, &job, Some(tid), Ok(None)).await;
-            } else {
-                finish_t3_bot(app, &job, Some(tid), Ok(Some(trimmed))).await;
-            }
-        }
-        Ok((tid, None)) => {
-            finish_t3_bot(app, &job, Some(tid), Ok(None)).await;
-        }
+        Ok(run) => finish_t3_bot(app, &job, Some(run.thread_id), run.reply).await,
         Err(msg) => {
             finish_t3_bot(app, &job, None, Err(msg)).await;
         }
@@ -2624,7 +2616,7 @@ async fn finish_t3_bot(
     app: &App,
     job: &T3BotJob,
     thread_id: Option<String>,
-    outcome: std::result::Result<Option<String>, &'static str>,
+    outcome: agents::Reply<String>,
 ) {
     let pid = job.pid;
     let handle = job.handle.clone();
@@ -2636,6 +2628,16 @@ async fn finish_t3_bot(
     let _ = app
         .sql(move |db| {
             let tx = db.transaction()?;
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bots b JOIN bot_t3_routes r USING(handle)
+                 WHERE b.pid=? AND b.handle=? AND b.last_wake=? AND b.wake_status='sending'
+                   AND b.phase='active' AND b.token IS NOT NULL AND r.enabled=1)",
+                params![pid, handle, at],
+                |r| r.get(0),
+            )?;
+            if !current {
+                return Ok(());
+            }
             if let Some(tid) = thread_id.filter(|s| !s.is_empty()) {
                 tx.execute(
                     "UPDATE bot_t3_routes SET thread_id=? WHERE handle=?",
@@ -2643,7 +2645,7 @@ async fn finish_t3_bot(
                 )?;
             }
             match outcome {
-                Ok(maybe_reply) => {
+                Ok(reply) => {
                     let still_pending: bool = tx
                         .query_row(
                             "SELECT pending FROM bot_inbox WHERE handle=? AND message=?",
@@ -2652,9 +2654,7 @@ async fn finish_t3_bot(
                         )
                         .optional()?
                         .unwrap_or(false);
-                    if still_pending
-                        && let Some(reply) = maybe_reply
-                    {
+                    if still_pending {
                         let actor = format!("@{handle}");
                         let posted =
                             board::post_in(&tx, pid, channel_id, &actor, &reply, true, None)?;

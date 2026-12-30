@@ -99,6 +99,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 return self.reply({}, 400)
             if method == "notifications/initialized":
                 return self.reply({}, 202)
+            if getattr(self.server, "external_t3", False):
+                return self.external_t3(data)
             if method == "tools/list":
                 return self.reply(dict(id=data["id"], jsonrpc="2.0", result=dict(tools=[
                     dict(name="t3_project_list"),
@@ -341,6 +343,56 @@ class Provider(http.server.BaseHTTPRequestHandler):
             return self.reply({"messages": [dict(role="assistant", text=self.server.marker+" plano"),
                                             dict(role="assistant", text="Outra conversa")]})
         self.reply({}, 404)
+
+    def external_t3(self, data):
+        # An outside MCP client has no parent thread. It launches one with a message.
+        def result(**fields):
+            return self.reply(dict(id=data["id"], jsonrpc="2.0", result=fields))
+        if data["method"] == "tools/list":
+            tools = ["t3_project_list", "t3_thread_read", "t3_thread_wait", "orchestrator_capabilities"]
+            if getattr(self.server, "paged_tools", False) and not data["params"].get("cursor"):
+                return result(tools=[dict(name=name) for name in tools], nextCursor="next-page")
+            if data["params"].get("cursor") == "next-page":
+                tools = []
+            if self.server.outcome != "read-only":
+                tools.extend(["t3_thread_launch", "t3_thread_send"])
+            return result(tools=[dict(name=name) for name in tools])
+        name, args = data["params"]["name"], data["params"]["arguments"]
+        self.server.calls.append(("external:" + name, args))
+        outcome = self.server.outcome
+        if name == "orchestrator_capabilities":
+            return result(structuredContent=dict(providers=[
+                dict(providerInstanceId="codex", models=[dict(id="test-model")]),
+                dict(providerInstanceId="claudeAgent", models=[dict(id="other"), dict(id="preferred", favorite=True)])
+            ]))
+        if name == "t3_project_list":
+            return result(structuredContent=dict(projects=[
+                dict(id="other", title="Outra equipe"), dict(id="target", title="Exemplo")
+            ]))
+        if name in ("t3_thread_launch", "t3_thread_send"):
+            if not args.get("message") or not args.get("clientRequestId") or "prompt" in args:
+                return result(isError=True)
+            if name == "t3_thread_launch" and (not args.get("title") or
+                    ("projectId" in args) == (args.get("scratch") is True)):
+                return result(isError=True)
+            if outcome == "refused":
+                return result(isError=True, content=[dict(type="text", text="private remote detail")])
+            run = "first" if name == "t3_thread_launch" else "next"
+            return result(structuredContent=dict(threadId="chat-1", runId=run, status="running"))
+        if args.get("threadId") != "chat-1":
+            return result(isError=True)
+        if name == "t3_thread_wait":
+            return result(structuredContent=dict(threadId="chat-1", runId=args["runId"],
+                status="running" if outcome == "timeout" else "completed", timedOut=outcome == "timeout"))
+        if name == "t3_thread_read" and args.get("view") == "messages":
+            sent = any(k == "external:t3_thread_send" for k, _ in self.server.calls)
+            run = "next" if sent else "first"
+            items = [dict(type="user_message", text="private prompt", runId=run)]
+            if outcome != "missing":
+                items.append(dict(type="assistant_message", text="Resposta " + run, runId=run))
+            items.append(dict(type="assistant_message", text="Outro turno", runId="unrelated"))
+            return result(structuredContent=dict(thread=dict(threadId="chat-1"), items=items))
+        return result(isError=True)
 
 
 class Workspace(unittest.TestCase):
@@ -1934,6 +1986,116 @@ class Workspace(unittest.TestCase):
         self.req("bots/grok", dict(action="disable", handle="grok-team"))
         bot = next(b for b in self.req()["bots"] if b["handle"] == "grok-team")
         self.assertIsNone(bot["grokWebhook"])
+
+    def external_bot(self, project=""):
+        self.mock.external_t3 = True
+        self.req("t3", dict(action="connect", name="T3 Code", url=self.base + "/t3code/mcp",
+                            token=Provider.pairing_code))
+        self.req("bots", dict(action="add", handle="echo", platform="Codex", board=True))
+        self.req("bots/t3", dict(action="enable", handle="echo", driver="codex",
+                                 project=project, model="test-model", effort="high"))
+
+    def external_mention(self, text):
+        self.req("commands", dict(action="message", text="@echo " + text))
+        deadline = time.monotonic() + 14
+        while time.monotonic() < deadline:
+            messages = self.req()["messages"]
+            parent = next(m for m in messages if m["text"] == "@echo " + text)
+            notice = parent.get("notices", {}).get("echo", {})
+            if notice.get("status") in ("accepted", "unknown"):
+                return parent, [m["text"] for m in messages
+                                if m["author"] == "@echo" and m["replyTo"] == parent["id"]]
+            time.sleep(.08)
+        self.fail("Menção sem resultado")
+
+    def test_t3_external_bot_launch_and_followup(self):
+        self.external_bot()
+        first, replies = self.external_mention("primeiro pedido")
+        self.assertEqual(first["receipts"]["echo"], "replied", first.get("notices"))
+        self.assertEqual(replies, ["Resposta first"])
+        second, replies = self.external_mention("segundo pedido")
+        self.assertEqual(second["receipts"]["echo"], "replied")
+        self.assertEqual(replies, ["Resposta next"])
+        launch, = [a for k, a in self.mock.calls if k == "external:t3_thread_launch"]
+        send, = [a for k, a in self.mock.calls if k == "external:t3_thread_send"]
+        self.assertTrue(launch["scratch"])
+        self.assertNotIn("projectId", launch)
+        self.assertEqual(launch["modelSelection"], dict(instanceId="codex", model="test-model",
+                         options=[dict(id="reasoningEffort", value="high")]))
+        self.assertIn("primeiro pedido", launch["message"])
+        self.assertIn("segundo pedido", send["message"])
+        self.assertEqual(send["threadId"], "chat-1")
+        self.assertNotEqual(launch["clientRequestId"], send["clientRequestId"])
+        self.assertEqual([a["runId"] for k, a in self.mock.calls if k == "external:t3_thread_wait"],
+                         ["first", "next"])
+
+    def test_t3_external_bot_preserves_target_and_rejects_stale_reply(self):
+        self.external_bot("Exemplo")
+        self.mock.outcome = "missing"
+        parent, replies = self.external_mention("pedido sem resposta")
+        self.assertEqual(replies, [])
+        self.assertEqual(parent["receipts"]["echo"], "pending")
+        self.assertEqual(parent["notices"]["echo"]["status"], "unknown")
+        launch, = [a for k, a in self.mock.calls if k == "external:t3_thread_launch"]
+        self.assertEqual(launch["projectId"], "target")
+        self.assertNotIn("scratch", launch)
+        self.assertEqual(self.req()["bots"][0]["t3Route"]["threadId"], "chat-1")
+        self.mock.outcome = "refused"
+        failed, replies = self.external_mention("erro ao continuar")
+        self.assertEqual(replies, [])
+        self.assertEqual(failed["notices"]["echo"]["status"], "unknown")
+        self.assertNotIn("private remote detail", failed["notices"]["echo"]["reason"])
+        self.assertEqual(sum(k == "external:t3_thread_launch" for k, _ in self.mock.calls), 1)
+        self.assertEqual(sum(k == "external:t3_thread_send" for k, _ in self.mock.calls), 1)
+
+    def test_t3_external_bot_timeout_does_not_post(self):
+        self.external_bot()
+        self.mock.outcome = "timeout"
+        parent, replies = self.external_mention("demorado")
+        self.assertEqual(replies, [])
+        self.assertEqual(parent["notices"]["echo"]["status"], "unknown")
+        self.assertIn("tempo", parent["notices"]["echo"]["reason"].lower())
+        self.assertFalse(any(k == "external:t3_thread_read" for k, _ in self.mock.calls))
+        self.assertEqual(sum(k == "external:t3_thread_launch" for k, _ in self.mock.calls), 1)
+
+    def test_t3_external_blocked_then_recovered(self):
+        self.mock.outcome = "read-only"
+        self.external_bot()
+        parent, replies = self.external_mention("retomar após ajuste")
+        self.assertEqual(parent["notices"]["echo"]["status"], "unknown")
+        self.assertEqual(replies, [])
+        self.assertFalse(any(k == "external:t3_thread_launch" for k, _ in self.mock.calls))
+        self.mock.outcome = "completed"
+        self.mock.paged_tools = True
+        self.req("bots/t3", dict(action="enable", handle="echo", pending=True,
+                                 driver="codex", model="test-model", effort="high"))
+        for _ in range(120):
+            messages = self.req()["messages"]
+            replies = [m for m in messages if m["replyTo"] == parent["id"]]
+            if replies:
+                break
+            time.sleep(.08)
+        self.assertEqual([(r["author"], r["text"]) for r in replies], [("@echo", "Resposta first")])
+        self.assertEqual(self.req()["bots"][0]["pending"], 0)
+        self.assertEqual(sum(k == "external:t3_thread_launch" for k, _ in self.mock.calls), 1)
+
+    def test_t3_external_dispatch_and_model_selection(self):
+        self.mock.external_t3 = True
+        self.req("t3", dict(action="connect", name="T3 Code", url=self.base + "/t3code/mcp",
+                            token=Provider.pairing_code))
+        for provider, expected in [("claude", dict(instanceId="claudeAgent", model="preferred")),
+                                   ("test-model", dict(instanceId="codex", model="test-model")),
+                                   ("", None)]:
+            run = self.req("t3", dict(action="dispatch", provider=provider, prompt="Analisar alterações",
+                                      project="Exemplo", requestId="dispatch-" + provider))
+            self.assertEqual(run["threadId"], "chat-1")
+            call, args = self.mock.calls[-1]
+            self.assertEqual(call, "external:t3_thread_launch")
+            self.assertEqual(args["projectId"], "target")
+            self.assertEqual(args.get("modelSelection"), expected)
+            self.assertEqual(args["message"], "Analisar alterações")
+        launches = [a["clientRequestId"] for k, a in self.mock.calls if k == "external:t3_thread_launch"]
+        self.assertEqual(len(set(launches)), 3)
 
     def test_t3_code_integration_and_approvals(self):
         # Bad approval code is rejected clearly
