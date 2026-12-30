@@ -191,6 +191,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     bots::start(&app);
     let routes = Router::new()
         .route("/mcp", post(bots::mcp).get(bots::mcp_get))
+        .route("/mcp/pending", get(bots::mcp_pending))
         .route(
             "/.well-known/oauth-protected-resource",
             get(bots::oauth::protected_resource),

@@ -53,8 +53,8 @@ impl Site {
         let h = req.headers();
         let host = h.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
         let path = req.uri().path();
-        let bot =
-            matches!(path, "/mcp" | "/hooks/openbot/pair") || path.starts_with("/hooks/github/");
+        let bot = matches!(path, "/mcp" | "/mcp/pending" | "/hooks/openbot/pair")
+            || path.starts_with("/hooks/github/");
         if bot
             && (h.contains_key("origin") || h.contains_key("cookie") || req.uri().query().is_some())
         {

@@ -104,6 +104,16 @@ fn content(v: &Value) -> Reply<String> {
         .map(|s| s.chars().take(12000).collect())
         .ok_or(FORMAT)
 }
+pub fn is_anthropic_routine(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| h.eq_ignore_ascii_case("api.anthropic.com"))
+        })
+        .unwrap_or(false)
+}
+
 impl Providers {
     pub fn load() -> std::result::Result<Self, String> {
         Ok(Self {
@@ -377,14 +387,22 @@ impl Providers {
             openbot::notify_chat(&self.client, url, key, id, &msg, &request).await
         } else {
             let event = format!("maracuja-{handle}-{mid}");
-            let response = self
-                .client
-                .post(url)
-                .bearer_auth(key)
-                .json(&json!({"event":"mention","handle":handle,"message":mid,"requestId":event}))
+            let mut req = self.client.post(url).bearer_auth(key);
+            let response = if is_anthropic_routine(url) {
+                req = req.header("anthropic-version", "2023-06-01");
+                req.json(&json!({
+                    "text": format!(
+                        "Maracujá: nova menção para @{handle} (mensagem #{mid}). Chame maracuja_wakeup para ler o contexto e responder."
+                    )
+                }))
                 .send()
                 .await
-                .map_err(|_| NETWORK)?;
+            } else {
+                req.json(&json!({"event":"mention","handle":handle,"message":mid,"requestId":event}))
+                    .send()
+                    .await
+            }
+            .map_err(|_| NETWORK)?;
             if response.status().is_success() {
                 Ok(())
             } else {
@@ -397,6 +415,14 @@ impl Providers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_anthropic_routine_hosts() {
+        assert!(is_anthropic_routine(
+            "https://api.anthropic.com/v1/claude_code/routines/rt_123/fire"
+        ));
+        assert!(!is_anthropic_routine("https://hooks.grok.example/fire"));
+    }
 
     #[test]
     fn identifiers_are_single_path_segments() {

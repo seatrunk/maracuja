@@ -13,7 +13,8 @@ pub(super) fn init_tables(db: &Connection) -> rusqlite::Result<()> {
             role_desc TEXT NOT NULL DEFAULT '',
             rules TEXT NOT NULL DEFAULT '',
             tone TEXT NOT NULL DEFAULT '',
-            hourly_limit INTEGER NOT NULL DEFAULT 30);
+            hourly_limit INTEGER NOT NULL DEFAULT 30,
+            harness_cfg TEXT NOT NULL DEFAULT '{}');
         CREATE TABLE IF NOT EXISTS bot_models(
             handle TEXT PRIMARY KEY REFERENCES bots(handle),
             provider TEXT NOT NULL,
@@ -40,7 +41,19 @@ pub(super) fn init_tables(db: &Connection) -> rusqlite::Result<()> {
             pending INTEGER NOT NULL DEFAULT 0);
         CREATE TRIGGER IF NOT EXISTS drop_wake_pairing AFTER UPDATE OF token ON bots WHEN NEW.token IS NULL
             BEGIN DELETE FROM wake_pairing WHERE handle=NEW.handle; END;",
-    )
+    )?;
+    let has_harness: bool = db
+        .prepare("PRAGMA table_info(bot_profiles)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .any(|c| c == "harness_cfg");
+    if !has_harness {
+        db.execute(
+            "ALTER TABLE bot_profiles ADD COLUMN harness_cfg TEXT NOT NULL DEFAULT '{}'",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn wake_pairing_active(db: &Connection, handle: &str) -> rusqlite::Result<bool> {
@@ -106,8 +119,9 @@ pub(super) async fn register_wake_mcp(app: &App, key: Vec<u8>, body: Value) -> R
             let row: (String, i64, bool) = db
                 .query_row(
                     "SELECT b.handle,b.pid,b.board FROM bots b JOIN users u ON b.owner=u.id
-                     WHERE b.token=? AND b.phase='active'
-                     AND (u.admin=1 OR EXISTS(SELECT 1 FROM access a WHERE a.uid=u.id AND a.pid=b.pid AND a.role='member' AND a.proposals=1))",
+                     WHERE (b.token=?1 OR EXISTS(SELECT 1 FROM bot_tokens bt WHERE bt.handle=b.handle AND bt.token=?1))
+                       AND b.phase='active'
+                       AND (u.admin=1 OR EXISTS(SELECT 1 FROM access a WHERE a.uid=u.id AND a.pid=b.pid AND a.role='member' AND a.proposals=1))",
                     [key],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
@@ -150,19 +164,28 @@ pub(super) async fn register_wake_mcp(app: &App, key: Vec<u8>, body: Value) -> R
     let Ok(_slot) = app.slots.try_acquire() else {
         return err_reply("Aguarde as execuções atuais e tente novamente.");
     };
-    let resp = app
+    let mut req = app
         .agents
         .client
         .post(&url_str)
         .timeout(Duration::from_secs(15))
-        .bearer_auth(&raw_tok)
-        .json(&json!({
+        .bearer_auth(&raw_tok);
+    let resp = if agents::is_anthropic_routine(&url_str) {
+        req = req.header("anthropic-version", "2023-06-01");
+        req.json(&json!({
+            "text": format!("Maracujá: teste de pareamento do webhook para @{handle}.")
+        }))
+        .send()
+        .await
+    } else {
+        req.json(&json!({
             "event": "test",
             "handle": handle,
             "requestId": format!("maracuja-pair-{}", auth::random())
         }))
         .send()
-        .await;
+        .await
+    };
     match resp {
         Ok(r) if r.status().is_success() => {}
         Ok(_) => {
@@ -306,52 +329,74 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
         ],
         "harnesses": [
             {
-                "id": "Claude Code",
-                "label": "Claude Code",
-                "hint": "Rode o comando abaixo (usa OAuth sem chave no terminal) ou abra as opções manuais.",
-                "where": "Terminal (claude mcp add --transport http maracuja URL).",
-                "cmd": "claude mcp add --transport http maracuja {url}",
-                "manualCmd": "claude mcp add --transport http maracuja {url} --header \"Authorization: Bearer {token}\""
-            },
-            {
                 "id": "Codex",
                 "label": "OpenAI Codex CLI",
-                "hint": "Conecte via OAuth com codex mcp add ou use token estático em MARACUJA_TOKEN.",
-                "where": "Terminal (codex mcp add maracuja --url URL).",
-                "cmd": "codex mcp add maracuja --url {url}",
-                "manualCmd": "codex mcp add maracuja --url {url} --bearer-token-env-var MARACUJA_TOKEN"
+                "hint": "Use perfil isolado em ~/.codex/<perfil>.config.toml + servidor MCP exclusivo por persona.",
+                "where": "~/.codex/<perfil>.config.toml e codex mcp add maracuja_<perfil> --url URL.",
+                "cmd": "codex mcp add maracuja_{profile} --url {url}",
+                "manualCmd": "codex mcp add maracuja_{profile} --url {url} --bearer-token-env-var MARACUJA_TOKEN",
+                "models": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-5.4", "gpt-5.3-codex"],
+                "efforts": ["low", "medium", "high", "xhigh"],
+                "verbosities": ["low", "medium", "high"],
+                "defaultModel": "gpt-6.3-astra",
+                "defaultEffort": "high",
+                "defaultVerbosity": "low",
+                "defaultContext": 6
             },
             {
-                "id": "Gemini CLI",
-                "label": "Gemini CLI",
-                "hint": "Rode o comando abaixo no terminal onde você usa o Gemini CLI.",
-                "where": "Terminal (ou em ~/.gemini/settings.json).",
-                "cmd": "gemini mcp add --transport http maracuja {url}",
-                "manualCmd": "gemini mcp add --transport http maracuja {url} --header \"Authorization: Bearer {token}\""
+                "id": "Claude Code",
+                "label": "Claude Code",
+                "hint": "Conecte via OAuth com claude mcp add --transport http e rode com --allowedTools enxuto.",
+                "where": "Terminal (claude mcp add --transport http maracuja-<handle> URL).",
+                "cmd": "claude mcp add --transport http maracuja-{handle} {url}",
+                "manualCmd": "claude mcp add --transport http maracuja-{handle} {url} --header \"Authorization: Bearer {token}\"",
+                "models": ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
+                "efforts": ["low", "medium", "high", "max"],
+                "defaultModel": "claude-opus-4-6",
+                "defaultEffort": "high",
+                "defaultContext": 6
             },
             {
                 "id": "Antigravity",
                 "label": "Google Antigravity",
-                "hint": "Abra MCP Servers -> Manage MCP Servers -> View raw config e cole o JSON abaixo.",
-                "where": "Antigravity -> MCP Servers -> mcp_config.json.",
-                "cmd": "{\"mcpServers\":{\"maracuja\":{\"serverUrl\":\"{url}\"}}}",
-                "manualCmd": "{\"mcpServers\":{\"maracuja\":{\"serverUrl\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}"
+                "hint": "No App: Plugins -> Installed -> MCP Servers -> + -> + Custom (OAuth Automatic). Na CLI: agy mcp add.",
+                "where": "Antigravity App (MCP Servers) ou CLI (agy mcp add) -> ~/.gemini/config/mcp_config.json.",
+                "cmd": "agy mcp add --type http maracuja-{handle} {url}",
+                "manualCmd": "agy mcp add --type http -H \"Authorization: Bearer {token}\" maracuja-{handle} {url}",
+                "models": ["Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Hydrogen"],
+                "efforts": ["low", "medium", "high", "max"],
+                "defaultModel": "Gemini 4 Neon",
+                "defaultEffort": "high",
+                "defaultContext": 6
+            },
+            {
+                "id": "Gemini CLI",
+                "label": "Gemini CLI",
+                "hint": "Rode o comando abaixo no terminal onde você usa o Gemini CLI (ou edite ~/.gemini/settings.json).",
+                "where": "Terminal (gemini mcp add) ou ~/.gemini/settings.json.",
+                "cmd": "gemini mcp add --transport http maracuja-{handle} {url}",
+                "manualCmd": "gemini mcp add --transport http maracuja-{handle} {url} --header \"Authorization: Bearer {token}\"",
+                "models": ["gemini-2.5-pro", "gemini-2.5-flash"],
+                "defaultModel": "gemini-2.5-pro",
+                "defaultContext": 6
             },
             {
                 "id": "OpenCode",
                 "label": "OpenCode",
-                "hint": "Abra o arquivo opencode.json do projeto (ou ~/.config/opencode/opencode.json) e cole abaixo.",
-                "where": "Arquivo opencode.json na raiz do projeto ou pasta de config.",
-                "cmd": "{\"mcp\":{\"maracuja\":{\"type\":\"remote\",\"url\":\"{url}\"}}}",
-                "manualCmd": "{\"mcp\":{\"maracuja\":{\"type\":\"remote\",\"url\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}"
+                "hint": "Adicione a entrada isolada em opencode.json (do projeto ou ~/.config/opencode/opencode.json).",
+                "where": "Arquivo opencode.json na raiz do projeto ou ~/.config/opencode/opencode.json.",
+                "cmd": "{\"mcp\":{\"maracuja-{handle}\":{\"type\":\"remote\",\"url\":\"{url}\"}}}",
+                "manualCmd": "{\"mcp\":{\"maracuja-{handle}\":{\"type\":\"remote\",\"url\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}",
+                "defaultContext": 6
             },
             {
                 "id": "Cursor",
                 "label": "Cursor",
                 "hint": "Abra Cursor Settings -> Tools & MCP -> New MCP Server (suporta OAuth automático pela URL).",
                 "where": "Cursor -> Settings -> MCP (.cursor/mcp.json).",
-                "cmd": "{\"mcpServers\":{\"maracuja\":{\"url\":\"{url}\"}}}",
-                "manualCmd": "{\"mcpServers\":{\"maracuja\":{\"url\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}"
+                "cmd": "{\"mcpServers\":{\"maracuja-{handle}\":{\"url\":\"{url}\"}}}",
+                "manualCmd": "{\"mcpServers\":{\"maracuja-{handle}\":{\"url\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}",
+                "defaultContext": 6
             },
             {
                 "id": "T3 Code",
@@ -359,7 +404,8 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 "hint": "No T3 Code, abra Settings -> Tools -> Add MCP Server e informe a URL (suporta OAuth automático).",
                 "where": "T3 Code -> Settings -> Tools (todos os agentes lá dentro herdam).",
                 "cmd": "URL: {url} (OAuth automático)",
-                "manualCmd": "URL: {url}\nHeader Authorization: Bearer {token}"
+                "manualCmd": "URL: {url}\nHeader Authorization: Bearer {token}",
+                "defaultContext": 6
             },
             {
                 "id": "MCP",
@@ -367,7 +413,8 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 "hint": "Configure um servidor MCP remoto (Streamable HTTP) apontando para a URL abaixo (OAuth 2.1 + PKCE suportado).",
                 "where": "Configurações de MCP do seu cliente.",
                 "cmd": "URL: {url} (OAuth 2.1 + PKCE)",
-                "manualCmd": "URL: {url}\nHeader Authorization: Bearer {token}"
+                "manualCmd": "URL: {url}\nHeader Authorization: Bearer {token}",
+                "defaultContext": 6
             }
         ],
         "presets": [
@@ -446,6 +493,31 @@ pub struct ProfileInput {
     tone: Option<String>,
     #[serde(rename = "hourlyLimit")]
     hourly_limit: Option<i64>,
+    harness: Option<Value>,
+}
+
+fn sanitize_harness(raw: Option<Value>) -> String {
+    let Some(obj) = raw.as_ref().and_then(|v| v.as_object()) else {
+        return "{}".into();
+    };
+    let mut out = serde_json::Map::new();
+    for (k, max) in [
+        ("profile", 48usize),
+        ("model", 80),
+        ("effort", 16),
+        ("verbosity", 16),
+        ("agent", 48),
+    ] {
+        if let Some(s) = obj.get(k).and_then(|v| v.as_str()).map(str::trim)
+            && !s.is_empty()
+        {
+            out.insert(k.into(), json!(s.chars().take(max).collect::<String>()));
+        }
+    }
+    if let Some(n) = obj.get("contextLimit").and_then(|v| v.as_i64()) {
+        out.insert("contextLimit".into(), json!(n.clamp(1, 11)));
+    }
+    Value::Object(out).to_string()
 }
 
 pub async fn save_profile(
@@ -492,15 +564,16 @@ pub async fn save_profile(
         .take(120)
         .collect();
     let hourly = input.hourly_limit.unwrap_or(30).clamp(1, 200);
+    let harness_cfg = sanitize_harness(input.harness);
 
     let pid = app
         .sql(move |db| {
             let tx = db.transaction()?;
             let u = check_owner(&tx, &h, &handle, false)?;
             tx.execute(
-                "INSERT OR REPLACE INTO bot_profiles(handle,preset,role_desc,rules,tone,hourly_limit)
-                 VALUES(?,?,?,?,?,?)",
-                params![handle, preset, role, rules, tone, hourly],
+                "INSERT OR REPLACE INTO bot_profiles(handle,preset,role_desc,rules,tone,hourly_limit,harness_cfg)
+                 VALUES(?,?,?,?,?,?,?)",
+                params![handle, preset, role, rules, tone, hourly, harness_cfg],
             )?;
             projects::log(&tx, u.pid, &u.name, "Estruturou o bot", &format!("@{handle}"))?;
             bump(&tx, u.pid)?;
@@ -885,24 +958,33 @@ pub async fn configure_grok(
             .slots
             .try_acquire()
             .map_err(|_| Error(429, "Aguarde as execuções atuais."))?;
-        let resp = app
+        let mut req = app
             .agents
             .client
             .post(&url)
             .timeout(Duration::from_secs(15))
-            .bearer_auth(&key)
-            .json(&json!({
+            .bearer_auth(&key);
+        let resp = if agents::is_anthropic_routine(&url) {
+            req = req.header("anthropic-version", "2023-06-01");
+            req.json(&json!({
+                "text": format!("Maracujá: teste de rotina para @{handle}.")
+            }))
+            .send()
+            .await
+        } else {
+            req.json(&json!({
                 "event": "test",
                 "handle": handle,
                 "requestId": format!("maracuja-test-{}", auth::random())
             }))
             .send()
             .await
-            .map_err(|_| Error(502, "Não foi possível alcançar o webhook do Grok Bot."))?;
+        }
+        .map_err(|_| Error(502, "Não foi possível alcançar o webhook configurado."))?;
         if !resp.status().is_success() {
             return Err(Error(
                 502,
-                "O webhook do Grok Bot recusou o teste. Confira URL e chave.",
+                "O webhook recusou o teste. Confira URL e chave.",
             ));
         }
         return Ok(Json(json!({"ok": true})));

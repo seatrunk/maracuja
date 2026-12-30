@@ -2333,18 +2333,111 @@ function buildRoutineText(handle,platform,profile){
   const existing=existingBotPlatforms.has(platform)
   const openbot=platform==='OpenBot'
   const url=location.origin+'/mcp'
+  const hcfg=profile?.harness||{}
+  const ctxLimit=Number(hcfg.contextLimit)||6
   const lines=['Conecte-se ao projeto "'+projectName()+'" no Maracujá como @'+handle+'.']
   lines.push('Servidor MCP (Streamable HTTP com OAuth 2.1): '+url)
-  lines.push('Se as ferramentas maracuja_* ainda não estiverem disponíveis, adicione este servidor MCP com OAuth e me mostre o botão ou link de autorização (não peça chaves no chat).')
-  lines.push('Depois de autorizado:')
-  lines.push('- Chame maracuja_members e confirme que you == "'+handle+'". Se for diferente, pare.')
+  lines.push('Se as ferramentas maracuja_* ainda não estiverem disponíveis, adicione o servidor "maracuja-'+handle+'" com OAuth e me mostre o link de autorização (não peça chaves no chat).')
+  lines.push('Regras permanentes da persona:')
+  lines.push('- Confirme que you == "'+handle+'" no retorno de maracuja_wakeup. Se for diferente, pare.')
   if(!existing&&profile?.role)lines.push('- Papel: '+profile.role)
   if(!existing&&profile?.rules)lines.push('- Regras:\n'+profile.rules)
   if(!existing&&profile?.tone)lines.push('- Tom: '+profile.tone)
-  lines.push('- Quando acionado, consulte maracuja_inbox, use maracuja_context nos fios e responda com maracuja_send (replyTo = ID da menção) ou maracuja_ack. Use requestId único por ação.')
-  if(!openbot)lines.push('- Se maracuja_register_wake estiver disponível na lista de ferramentas, crie uma rotina com gatilho webhook para este projeto e chame maracuja_register_wake com a URL e o token da rotina para ativar respostas automáticas sem configuração manual.')
-  lines.push('- Faça agora um teste rápido: chame maracuja_members e publique uma saudação curta em #'+state.channels[0].name+' com maracuja_send.')
+  lines.push('- No início de cada turno, faça 1 única chamada a maracuja_wakeup (contextLimit='+ctxLimit+'). Se pendingCount == 0, encerre sem responder.')
+  lines.push('- Responda apenas às menções pendentes com maracuja_send (replyTo = ID da menção) ou confirme com maracuja_ack. Use requestId único por ação.')
+  if(platform==='Grok Bot')lines.push('- Se maracuja_register_wake estiver disponível, crie uma rotina com gatilho webhook e chame maracuja_register_wake com a URL e o token da rotina para respostas automáticas sem terminal.')
+  if(existing)lines.push('- Para confirmar a conexão agora, chame maracuja_wakeup (não precisa publicar saudação no canal).')
+  else lines.push('- Para confirmar a conexão agora, chame apenas maracuja_wakeup (sem publicar saudação no canal).')
   return lines.join('\n')
+}
+function buildCodexBlocks(handle,token,profile){
+  const url=location.origin+'/mcp'
+  const hcfg=profile?.harness||{}
+  const prof=(hcfg.profile||handle).replace(/[^a-zA-Z0-9_-]/g,'-')
+  const model=hcfg.model||'gpt-6.3-astra'
+  const effort=hcfg.effort||'high'
+  const verbosity=hcfg.verbosity||'low'
+  const ctxLimit=Number(hcfg.contextLimit)||6
+  const srv='maracuja_'+prof.replace(/-/g,'_')
+  const toml=[
+    '# Salve em ~/.codex/'+prof+'.config.toml',
+    'model = "'+model+'"',
+    'model_reasoning_effort = "'+effort+'"',
+    'model_verbosity = "'+verbosity+'"',
+    '',
+    '[mcp_servers.'+srv+']',
+    'url = "'+url+'"',
+    'enabled_tools = ["maracuja_wakeup", "maracuja_send", "maracuja_ack", "maracuja_tasks", "maracuja_create", "maracuja_edit", "maracuja_delegate", "maracuja_submit"]'
+  ].join('\n')
+  const authCmd='codex mcp add '+srv+' --url '+url
+  const runCmd='codex exec --profile '+prof+' "Chame maracuja_wakeup (contextLimit='+ctxLimit+'). Se pendingCount == 0, encerre. Responda apenas às menções pendentes com maracuja_send ou maracuja_ack."'
+  const watcher=[
+    '# Checagem zero-token (só acorda o Codex quando pending > 0)',
+    'export MARACUJA_TOKEN="'+(token||'SUA_CHAVE_MAR_AQUI')+'"',
+    'if curl -fsS -H "Authorization: Bearer $MARACUJA_TOKEN" "'+location.origin+'/mcp/pending" | grep -q \'"pending":[1-9]\'; then',
+    '  '+runCmd,
+    'fi'
+  ].join('\n')
+  return [
+    promptBox('1. Perfil isolado (~/.codex/'+prof+'.config.toml)','Copiar config.toml',toml,true),
+    promptBox('2. Autorizar OAuth (1x) e executar','Copiar comandos Codex',authCmd+'\n\n'+runCmd,true),
+    disclosure('3. Watcher zero-token (checa /mcp/pending sem gastar LLM)',promptBox('Script zero-token','Copiar watcher',watcher,true))
+  ]
+}
+function buildClaudeCodeBlocks(handle,profile){
+  const url=location.origin+'/mcp'
+  const hcfg=profile?.harness||{}
+  const model=hcfg.model||'opus'
+  const effort=hcfg.effort||'high'
+  const ctxLimit=Number(hcfg.contextLimit)||6
+  const codeTools=hcfg.agent==='code'
+  const srv='maracuja-'+handle
+  const step1='claude mcp add --scope user --transport http '+srv+' '+url+'\nclaude mcp login '+srv
+  const bodyLines=[
+    'Você é @'+handle+' no projeto "'+projectName()+'" no Maracujá.',
+    'Comece sempre chamando maracuja_wakeup (contextLimit='+ctxLimit+'). Se you != "'+handle+'", pare. Se pendingCount == 0, encerre.',
+    profile?.role?'Papel: '+profile.role:'',
+    profile?.rules?'Regras:\n'+profile.rules:'',
+    profile?.tone?'Tom: '+profile.tone:'',
+    'Responda às menções com maracuja_send (replyTo = ID da menção) ou confirme com maracuja_ack. Use requestId único por ação.'
+  ].filter(Boolean).join('\n')
+  const agentMd=[
+    '---',
+    'name: '+srv,
+    'description: Bot @'+handle+' do projeto '+projectName()+' no Maracujá',
+    'model: '+model,
+    'effort: '+effort,
+    'mcpServers:',
+    '  - '+srv,
+    codeTools?'tools: mcp__'+srv+'__*, Read, Edit, Write, Bash, Glob, Grep':'tools: mcp__'+srv+'__*',
+    '---',
+    bodyLines
+  ].join('\n')
+  const step3='claude --agent '+srv+' --effort '+effort
+  return [
+    promptBox('1. Conectar via OAuth (uma vez, no terminal)','Copiar comandos',step1,true),
+    promptBox('2. Salvar agente em ~/.claude/agents/'+srv+'.md','Copiar arquivo do agente',agentMd,true),
+    promptBox('3. Rodar no terminal (dica: use /loop 5m na sessão aberta)','Copiar comando',step3,true),
+    el('p','Uso individual na sua conta Claude (Termos da Anthropic). Para rotinas na nuvem, conecte a URL da rotina em Respostas automáticas (o Maracujá envia o cabeçalho anthropic-version e suporta vários tokens por bot). Para bot compartilhado do time 24/7 no servidor, use o conector Anthropic (API Key).','tosNote')
+  ]
+}
+function buildAntigravityBlocks(handle,profile){
+  const url=location.origin+'/mcp'
+  const hcfg=profile?.harness||{}
+  const model=hcfg.model||'Gemini 4 Neon'
+  const effort=hcfg.effort||'high'
+  const ctxLimit=Number(hcfg.contextLimit)||6
+  const srv='maracuja-'+handle
+  const cliAdd='agy mcp add --type http '+srv+' '+url
+  const mcpJson=JSON.stringify({mcpServers:{[srv]:{url}}},null,2)
+  const runCmd='agy --model "'+model+'" --effort '+effort+' -p "No servidor MCP '+srv+', chame maracuja_wakeup (contextLimit='+ctxLimit+'). Se you != \''+handle+'\', pare. Se pendingCount == 0, encerre. Responda às menções pendentes com maracuja_send ou maracuja_ack."'
+  return [
+    promptBox('1. Conectar no Antigravity CLI (OAuth 2.1 nativo)','Copiar comando agy',cliAdd,true),
+    note('No Antigravity App: Plugins -> Installed -> MCP Servers -> Add MCP Server (+) -> + Custom, cole a URL '+url+', nomeie como '+srv+', deixe OAuth em Automatic e clique em Authenticate.'),
+    promptBox('2. Rodar sob demanda ou agendar via /schedule nativo','Copiar comando headless',runCmd,true),
+    disclosure('Ver JSON moderno para ~/.gemini/config/mcp_config.json',promptBox('mcp_config.json','Copiar JSON',mcpJson,true)),
+    el('p','Uso individual na sua própria conta Antigravity (Termos do Google). Não utilize como proxy de modelo nem daemon contínuo compartilhado; para bot do time 24/7 no servidor, use o conector Google Gemini (API Key).','tosNote')
+  ]
 }
 function connection(handle,platform,token,profile){
   const status=loading(el('p'),'Aguardando contato do conector…')
@@ -2354,26 +2447,119 @@ function connection(handle,platform,token,profile){
   const existing=existingBotPlatforms.has(platform)
   const harness=catalogCache?.harnesses?.find(h=>h.id===platform)
   const url=location.origin+'/mcp'
+  const prof=(profile?.harness?.profile||handle).replace(/[^a-zA-Z0-9_-]/g,'-')
   const routineText=buildRoutineText(handle,platform,profile)
-  const promptTitle=existing?'Cole este prompt no chat do seu '+platform+' (OAuth sem chave no chat)':'Cole este prompt no seu harness (OAuth sem chave no chat)'
-  const promptBtn=existing?'Copiar prompt para colar no bot':'Copiar prompt para colar no harness'
-  const oauthCmd=harness?.cmd?copyField('Comando / JSON OAuth ('+harness.label+')',harness.cmd.replaceAll('{url}',url)):null
-  const manualSnippet=token&&harness?.manualCmd?copyField('Comando / JSON com chave fixa ('+harness.label+')',harness.manualCmd.replaceAll('{url}',url).replaceAll('{token}',token)):null
+  const expand=s=>s.replaceAll('{url}',url).replaceAll('{handle}',handle).replaceAll('{profile}',prof).replaceAll('{token}',token||'')
+  const oauthCmd=harness?.cmd?copyField('Comando / JSON OAuth ('+harness.label+')',expand(harness.cmd)):null
+  const manualSnippet=token&&harness?.manualCmd?copyField('Comando / JSON com chave fixa ('+harness.label+')',expand(harness.manualCmd)):null
   const manualFields=[
     oauthCmd,
     manualSnippet,
     copyField('Endereço do servidor (URL MCP)',url),
+    copyField('Checagem zero-token (GET com Bearer)',location.origin+'/mcp/pending'),
     token&&copyField('Cabeçalho Authorization (opcional, se o cliente não suportar OAuth)','Bearer '+token),
     token&&note('Com OAuth você não precisa colar esta chave em lugar nenhum. Se usar chave fixa, ela aparece só agora.')
   ].filter(Boolean)
+  if(platform==='Codex'){
+    return [
+      status,
+      ...buildCodexBlocks(handle,token,profile),
+      disclosure('Prompt alternativo ("configure isto para mim")',promptBox('Prompt para colar no Codex','Copiar prompt',routineText,true)),
+      disclosure('Ver URL MCP ou chave fixa',...manualFields)
+    ]
+  }
+  if(platform==='Claude Code'){
+    return [
+      status,
+      ...buildClaudeCodeBlocks(handle,profile),
+      disclosure('Prompt alternativo ("configure isto para mim")',promptBox('Prompt para colar no Claude Code','Copiar prompt',routineText,true)),
+      disclosure('Ver URL MCP ou chave fixa',...manualFields)
+    ]
+  }
+  if(platform==='Antigravity'){
+    return [
+      status,
+      ...buildAntigravityBlocks(handle,profile),
+      disclosure('Prompt alternativo para a conversa no Antigravity',promptBox('Prompt para colar no Antigravity','Copiar prompt',routineText,true)),
+      disclosure('Ver URL MCP ou chave fixa',...manualFields)
+    ]
+  }
+  const promptTitle=existing?'Cole este prompt no chat do seu '+platform+' (OAuth sem chave no chat)':'Cole este prompt no '+platform+' (OAuth sem chave no chat)'
+  const promptBtn=existing?'Copiar prompt para colar no bot':'Copiar prompt para colar no harness'
   return [
     status,
     promptBox(promptTitle,promptBtn,routineText,true),
     disclosure('Ver URL MCP, comando ou chave fixa (se o cliente não usar OAuth)',...manualFields)
   ]
 }
-function profileFields(presets,current){
+function harnessConfigFields(platform,handleGuess,current){
+  const cat=catalogCache
+  const spec=cat?.harnesses?.find(h=>h.id===platform)
+  const h=current||{}
   const wrap=el('div','','fields')
+  const row=el('div','','cfgRow')
+  let profIn,modIn,effSel,verbSel,agentSel,ctxIn
+  if(platform==='Codex'){
+    const p=formField('Perfil Codex',h.profile||handleGuess||'','Ex. starman')
+    profIn=p.input;row.append(p.label)
+  }
+  if(spec?.models?.length||platform==='Codex'||platform==='Claude Code'||platform==='Antigravity'){
+    const defMod=platform==='Claude Code'?'opus':(spec?.defaultModel||'')
+    const m=formField('Modelo',h.model||defMod,defMod)
+    const opts=platform==='Claude Code'?['opus','sonnet','haiku']:(spec?.models||[])
+    if(opts.length){
+      const dl=el('datalist');dl.id='hmod-'+platform.replace(/\s+/g,'-')
+      dl.append(...opts.map(v=>new Option(v)))
+      m.input.setAttribute('list',dl.id)
+      wrap.append(dl)
+    }
+    modIn=m.input;row.append(m.label)
+  }
+  if(spec?.efforts?.length){
+    const l=el('label','Esforço (effort)','field')
+    effSel=el('select')
+    for(const e of spec.efforts)effSel.add(new Option(e,e))
+    effSel.value=h.effort||spec.defaultEffort||'high'
+    l.append(effSel);row.append(l)
+  }
+  if(spec?.verbosities?.length){
+    const l=el('label','Verbosidade','field')
+    verbSel=el('select')
+    for(const v of spec.verbosities)verbSel.add(new Option(v,v))
+    verbSel.value=h.verbosity||spec.defaultVerbosity||'low'
+    l.append(verbSel);row.append(l)
+  }
+  if(platform==='Claude Code'){
+    const l=el('label','Ferramentas no agente','field')
+    agentSel=el('select')
+    agentSel.add(new Option('Somente Maracujá (mais econômico)','mcp'))
+    agentSel.add(new Option('Maracujá + Programação (Read/Edit/Bash)','code'))
+    agentSel.value=h.agent||'mcp'
+    l.append(agentSel);row.append(l)
+  }
+  const c=formField('Contexto por fio (msgs)',String(h.contextLimit||spec?.defaultContext||6),'6','number')
+  c.input.min=1;c.input.max=11
+  ctxIn=c.input;row.append(c.label)
+  wrap.append(row)
+  return {
+    wrap,
+    setDefaultProfile:v=>{if(profIn&&!profIn.dataset.touched)profIn.value=v},
+    attachTouch:()=>{if(profIn)profIn.oninput=()=>{profIn.dataset.touched=profIn.value?'1':''}},
+    read:()=>{
+      const out={contextLimit:Number(ctxIn?.value)||6}
+      if(profIn?.value.trim())out.profile=profIn.value.trim()
+      if(modIn?.value.trim())out.model=modIn.value.trim()
+      if(effSel?.value)out.effort=effSel.value
+      if(verbSel?.value)out.verbosity=verbSel.value
+      if(agentSel?.value)out.agent=agentSel.value
+      return out
+    }
+  }
+}
+function profileFields(presets,current,platform){
+  const wrap=el('div','','fields')
+  const hcfg=platform&&!existingBotPlatforms.has(platform)&&!modelPlatforms.has(platform)?harnessConfigFields(platform,'',current?.harness):null
+  if(hcfg)wrap.append(hcfg.wrap)
   const presetLabel=el('label','Perfil rápido','field'),presetSel=el('select')
   for(const p of presets)presetSel.add(new Option(p.label,p.id))
   presetSel.value=current?.preset||'pm'
@@ -2393,13 +2579,21 @@ function profileFields(presets,current){
   if(!current?.role&&!current?.rules)applyPreset()
   presetSel.onchange=applyPreset
   wrap.append(presetLabel,role.label,rules.label,tone.label,limit.label)
-  return {wrap,read:()=>({preset:presetSel.value,role:role.input.value,rules:rules.input.value,tone:tone.input.value,hourlyLimit:Number(limit.input.value)||30})}
+  return {
+    wrap,
+    hcfg,
+    read:()=>{
+      const data={preset:presetSel.value,role:role.input.value,rules:rules.input.value,tone:tone.input.value,hourlyLimit:Number(limit.input.value)||30}
+      if(hcfg)data.harness=hcfg.read()
+      return data
+    }
+  }
 }
 async function profileForm(bot){
   const cat=await loadCatalog()
-  const pf=profileFields(cat.presets,bot.profile)
-  modal('Estrutura do bot','@'+bot.handle,
-    el('p','Define como @'+bot.handle+' se comporta nas conversas e gera o prompt copiável para harnesses MCP.'),pf.wrap)
+  const pf=profileFields(cat.presets,bot.profile,bot.platform)
+  modal('Estrutura e configuração ('+bot.platform+')','@'+bot.handle,
+    el('p','Define como @'+bot.handle+' se comporta (enviado automaticamente no initialize do MCP e em maracuja_wakeup) e atualiza os arquivos prontos do provedor.'),pf.wrap)
   formBar(button('Voltar',()=>editBot(bot)),submitButton('Salvar perfil',async b=>{
     const form=currentForm()
     b.disabled=true
@@ -2587,88 +2781,124 @@ function identityInputs(){
 }
 async function addExistingBotModal(source='OpenBot'){
   await loadCatalog()
+  const prov=source==='Grok Bot'?'Grok Bot':'OpenBot'
   const {name,handle}=identityInputs()
-  const botProv=choice('Qual plataforma hospeda seu bot hoje?','provider',[
-    ['OpenBot','OpenBot','Traga seu agente existente com memória própria (openbot.run)'],
-    ['Grok Bot','Grok Bot','Traga seu Grok Bot existente e ative respostas por webhook']
-  ],source==='Grok Bot'?'Grok Bot':'OpenBot')
   const board=checkbox('Pode mexer nas tarefas',true,'Lê, cria, delega e entrega. Sem isso, fica só no canal.')
-  modal(projectName(),'Trazer seu bot existente',
-    el('p','Conecte um bot que você já usa no OpenBot ou no Grok Bot sem recriar regras. Nenhuma chave passa pelo chat: o bot conecta via OAuth e você autoriza no navegador.'),
-    botProv,name,handle,board)
+  const intro=prov==='Grok Bot'
+    ?'Conecte seu Grok Bot existente via OAuth 2.1 sem colar chaves no chat. Depois, ele mesmo pode ativar respostas automáticas por webhook via maracuja_register_wake.'
+    :'Conecte seu agente do OpenBot mantendo sua memória lá. O pareamento acontece direto pelo chat com OAuth 2.1.'
+  modal(projectName(),'Conectar '+prov,el('p',intro),name,handle,board)
   formBar(button('Voltar',()=>addBot()),submitButton(state.admin?'Gerar conexão e prompt':'Enviar solicitação',b=>
-    changeBot({action:state.admin?'add':'request',displayName:name.input.value,handle:handle.input.value,board:board.input.checked,platform:botProv.value},b)))
+    changeBot({action:state.admin?'add':'request',displayName:name.input.value,handle:handle.input.value,board:board.input.checked,platform:prov},b)))
   name.input.focus()
 }
-async function addHarnessBotModal(source='Claude Code'){
+async function addHarnessBotModal(source='Codex'){
   const cat=await loadCatalog()
+  const spec=cat.harnesses.find(h=>h.id===source)||cat.harnesses[0]
   const {name,handle}=identityInputs()
-  const hLabel=el('label','Qual harness você usa?','field'),hSel=el('select')
-  for(const h of cat.harnesses)hSel.add(new Option(h.label,h.id))
-  if(cat.harnesses.some(h=>h.id===source))hSel.value=source
-  hLabel.append(hSel)
-  const where=el('p','','note')
-  const syncH=()=>{
-    const spec=cat.harnesses.find(h=>h.id===hSel.value)
-    where.textContent=spec?'Onde colar: '+spec.where:''
-  }
-  syncH();hSel.onchange=syncH
   const board=checkbox('Pode mexer nas tarefas',true,'Lê, cria, delega e entrega no quadro.')
-  const pf=profileFields(cat.presets,null)
-  const structBox=disclosure('Estruturar papel e regras (opcional)',pf.wrap)
-  modal(projectName(),'Conectar harness de código',
-    el('p','Conecte o agente do seu terminal ou editor. No próximo passo geramos o comando exato e o prompt pronto para colar no harness.'),
-    hLabel,where,name,handle,board,structBox)
-  formBar(button('Voltar',()=>addBot()),submitButton(state.admin?'Gerar comando e prompt':'Enviar solicitação',b=>
-    changeBot({action:state.admin?'add':'request',displayName:name.input.value,handle:handle.input.value,board:board.input.checked,platform:hSel.value},b,null,state.admin?{profile:pf.read()}:null)))
+  const pf=profileFields(cat.presets,null,spec.id)
+  if(pf.hcfg){
+    pf.hcfg.attachTouch()
+    const syncProf=()=>pf.hcfg.setDefaultProfile(handle.input.value.trim())
+    name.input.addEventListener('input',syncProf)
+    handle.input.addEventListener('input',syncProf)
+  }
+  const structBox=disclosure('Papel, regras e configuração do '+spec.label,pf.wrap)
+  structBox.open=true
+  modal(projectName(),'Conectar '+spec.label,
+    el('p',spec.hint||'Configure a persona deste harness. No próximo passo geramos os blocos prontos para colar.'),
+    el('p','Onde fica: '+spec.where,'note'),
+    name,handle,board,structBox)
+  formBar(button('Voltar',()=>addBot()),submitButton(state.admin?'Gerar configuração':'Enviar solicitação',b=>
+    changeBot({action:state.admin?'add':'request',displayName:name.input.value,handle:handle.input.value,board:board.input.checked,platform:spec.id},b,null,state.admin?{profile:pf.read()}:null)))
   name.input.focus()
 }
 async function addModelBotModal(source='OpenAI'){
   const cat=await loadCatalog()
+  const spec=cat.providers.find(p=>p.id===source)||cat.providers[0]
   const {name,handle}=identityInputs()
-  const provLabel=el('label','Provedor','field'),provSel=el('select')
-  for(const p of cat.providers)provSel.add(new Option(p.label,p.id))
-  if(modelPlatforms.has(source))provSel.value=source
-  provLabel.append(provSel)
   const whereBox=el('div')
-  const model=formField('Modelo','','')
+  whereBox.replaceChildren(providerHintRow(spec))
+  const model=formField('Modelo',spec.models[0]||'',spec.models[0]||'')
   const mlist=el('datalist');mlist.id='add-model-list';model.input.setAttribute('list','add-model-list')
-  const apiKey=formField('Chave de API','','','password')
-  const apiUrl=formField('URL do endpoint (opcional)','','','url')
-  const syncProv=()=>{
-    const spec=cat.providers.find(p=>p.id===provSel.value)||cat.providers[0]
-    whereBox.replaceChildren(providerHintRow(spec))
-    mlist.replaceChildren(...spec.models.map(m=>new Option(m)))
-    model.input.value=spec.models[0]||''
-    apiKey.input.placeholder=spec.keyHint
-    apiUrl.input.placeholder=spec.url
-    apiUrl.input.value=spec.id==='LLM'?spec.url:''
-  }
-  syncProv();provSel.onchange=syncProv
+  mlist.replaceChildren(...spec.models.map(m=>new Option(m)))
+  const apiKey=formField('Chave de API','',spec.keyHint,'password')
+  const apiUrl=formField('URL do endpoint (opcional)',spec.id==='LLM'?spec.url:'',spec.url,'url')
   const board=checkbox('Pode mexer nas tarefas',true,'Lê, cria, delega e entrega no quadro.')
   const pf=profileFields(cat.presets,null)
   const structBox=disclosure('Estruturar papel e regras do bot',pf.wrap)
   structBox.open=true
-  modal(projectName(),'Criar bot com chave de API',
-    el('p','Transforme um modelo num membro ativo do canal. A chave fica cifrada e o bot responde sozinho quando @mencionado.'),
-    name,handle,provLabel,whereBox,model.label,mlist,apiKey.label,disclosure('Endpoint personalizado',apiUrl.label),board,structBox)
+  modal(projectName(),'Conectar '+spec.label,
+    el('p','Transforme um modelo num membro ativo do canal. A chave fica cifrada no servidor e o bot responde automaticamente quando @mencionado.'),
+    whereBox,name,handle,model.label,mlist,apiKey.label,disclosure('Endpoint personalizado',apiUrl.label),board,structBox)
   formBar(button('Voltar',()=>addBot()),submitButton(state.admin?'Criar bot':'Enviar solicitação',b=>{
-    const m={provider:provSel.value,url:apiUrl.input.value.trim(),model:model.input.value.trim(),key:apiKey.input.value.trim()}
+    const m={provider:spec.id,url:apiUrl.input.value.trim(),model:model.input.value.trim(),key:apiKey.input.value.trim()}
     if(state.admin&&(!m.model||(m.provider!=='LLM'&&!m.key)))return showError('Informe o modelo e a chave de API do provedor.')
-    changeBot({action:state.admin?'add':'request',displayName:name.input.value,handle:handle.input.value,board:board.input.checked,platform:provSel.value},b,null,state.admin?{profile:pf.read(),model:m}:null)
+    changeBot({action:state.admin?'add':'request',displayName:name.input.value,handle:handle.input.value,board:board.input.checked,platform:spec.id},b,null,state.admin?{profile:pf.read(),model:m}:null)
   }))
   name.input.focus()
 }
+function provTile(title,sub,onClick){
+  const b=button('',onClick,'provBtn')
+  b.append(el('b',title),el('small',sub))
+  return b
+}
+function provGroup(title,tiles){
+  const sec=el('section','','provGroup')
+  const grid=el('div','','provGrid')
+  grid.append(...tiles)
+  sec.append(el('h3',title),grid)
+  return sec
+}
 async function addBot(source){
-  await loadCatalog()
+  const cat=await loadCatalog()
   if(source&&existingBotPlatforms.has(source))return addExistingBotModal(source)
   if(source&&modelPlatforms.has(source))return addModelBotModal(source)
   if(source)return addHarnessBotModal(source)
-  modal(projectName(),state.admin?'Como você quer conectar o bot?':'Solicitar bot',
-    el('p','Escolha o caminho mais rápido para o que você já usa hoje:'),
-    optionRow('Trazer seu bot existente','OpenBot ou Grok Bot (mantém sua memória lá e cola um prompt pronto)','Escolher','Trazer seu bot existente',()=>addExistingBotModal()),
-    optionRow('Conectar harness de código','Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, Cursor ou T3 Code','Escolher','Conectar harness de código',()=>addHarnessBotModal()),
-    state.admin&&optionRow('Criar bot com chave de API','OpenAI, Anthropic, Gemini, Meta Muse, xAI, OpenRouter ou modelo local','Escolher','Criar bot com chave de API',()=>addModelBotModal()))
+  const botsGroup=provGroup('Bots prontos',[
+    provTile('OpenBot','Memória própria + webhook',()=>addExistingBotModal('OpenBot')),
+    provTile('Grok Bot','OAuth 2.1 + rotina webhook',()=>addExistingBotModal('Grok Bot'))
+  ])
+  const harnessDesc={
+    Codex:'Perfis .toml + Astra / high',
+    'Claude Code':'Agente .md + /loop ou Routine',
+    Antigravity:'App OAuth / agy CLI + Neon',
+    'Gemini CLI':'OAuth + settings.json',
+    OpenCode:'opencode.json remoto',
+    Cursor:'MCP OAuth em .cursor',
+    'T3 Code':'Gateway MCP compartilhado',
+    MCP:'Streamable HTTP + OAuth 2.1'
+  }
+  const harnessGroup=provGroup('Harnesses e CLIs (personas)',
+    cat.harnesses.map(h=>provTile(h.id,harnessDesc[h.id]||h.label,()=>addHarnessBotModal(h.id))))
+  const apiGroup=state.admin?provGroup('Modelos por chave (BYOK no servidor)',
+    cat.providers.map(p=>provTile(p.id,p.models[0]||'Endpoint próprio',()=>addModelBotModal(p.id)))):null
+  modal(projectName(),state.admin?'Escolha o provedor do agente':'Solicitar agente',
+    el('p','Cada provedor abre a configuração exata, com isolamento por persona e economia de tokens via maracuja_wakeup.'),
+    botsGroup,harnessGroup,apiGroup)
+}
+async function addExtraTokenForm(bot){
+  const label=formField('Nome desta conexão','','Ex. Claude Routine (nuvem) ou Terminal')
+  modal('Nova conexão para @'+bot.handle,'Adicionar token extra',
+    el('p','Cria uma chave adicional sem derrubar as conexões existentes (ideal para usar terminal local e rotina na nuvem ao mesmo tempo).'),
+    label.label)
+  formBar(button('Voltar',()=>editBot(bot)),submitButton('Gerar token',async b=>{
+    const form=currentForm()
+    b.disabled=true
+    try{
+      const res=await api('bots',{action:'add_token',handle:bot.handle,label:label.input.value.trim()})
+      await refresh()
+      const fresh=state.bots.find(x=>x.handle===bot.handle)||bot
+      modal('Conexão adicional · @'+bot.handle,'Token gerado',
+        el('p','Esta chave aparece só agora. Ela convive com o token principal e pode ser revogada separadamente.'),
+        copyField('Cabeçalho Authorization','Bearer '+res.token),
+        copyField('Somente o token',res.token))
+      formBar(button('Voltar para @'+bot.handle,()=>editBot(fresh),'main'))
+    }catch(e){form.fail(e.message)}
+    finally{b.disabled=false}
+  }))
+  label.input.focus()
 }
 function editBot(bot){
   const {handle,mine}=bot,admin=state.admin
@@ -2679,13 +2909,31 @@ function editBot(bot){
   const openbot=bot.platform==='OpenBot',existing=existingBotPlatforms.has(bot.platform)
   const last={sending:'Processando ou enviando aviso…',accepted:'Última execução concluída ou aceita.',unknown:'Sem confirmação. Confira a conexão ou a chave.'}[bot.wake]||'Nenhuma execução registrada ainda.'
   const modelText=bot.model?bot.model.provider+' · '+bot.model.model+' ('+bot.model.callsToday+' chamadas hoje)':'Nenhum modelo conectado'
-  const profileText=bot.profile?.role?bot.profile.role.slice(0,90)+(bot.profile.role.length>90?'…':''):'Sem regras personalizadas'
-  const wakeLabel=bot.grokWebhook?'Webhook ativo em '+bot.grokWebhook:bot.wakePairing&&bot.wakePairing>Date.now()?'Janela de pareamento aberta até '+clock.format(bot.wakePairing):'Webhook desativado'
+  const hcfg=bot.profile?.harness
+  const hSummary=hcfg?.model?[hcfg.model,hcfg.effort,hcfg.verbosity].filter(Boolean).join(' · '):''
+  const profileText=(hSummary?hSummary+' · ':'')+(bot.profile?.role?bot.profile.role.slice(0,90)+(bot.profile.role.length>90?'…':''):'Sem regras personalizadas')
+  const wakeLabel=bot.grokWebhook?'Webhook/Routine ativo em '+bot.grokWebhook:bot.wakePairing&&bot.wakePairing>Date.now()?'Janela de pareamento aberta até '+clock.format(bot.wakePairing):'Webhook / Routine desativado'
+  const extraTokens=bot.tokens||[]
+  const tokenRows=extraTokens.map(tk=>listRow([tk.label||'Conexão OAuth',tk.lastUsed?'usado '+ageText(tk.lastUsed):'ainda não usado'],[],
+    (admin||mine)&&button('Revogar',async e=>{
+      const b=e.currentTarget;b.disabled=true
+      try{
+        await api('bots',{action:'revoke_token',handle,tokenId:tk.id})
+        await refresh()
+        editBot(state.bots.find(x=>x.handle===handle)||bot)
+        showToast('Conexão revogada.')
+      }catch(err){showError(err.message);b.disabled=false}
+    })))
   modal(bot.platform+', responsável: '+bot.owner,'@'+handle,admin&&rename,
-    !existing&&section('Papel e regras',listRow(['',profileText],[],(admin||mine)&&button('Estruturar',()=>profileForm(bot)))),
+    !existing&&section('Papel, regras e perfil',listRow(['',profileText],[],(admin||mine)&&button('Configurar',()=>profileForm(bot)))),
     !existing&&section('API de modelo (BYOK)',listRow(['',modelText],[],(admin||mine)&&button(bot.model?'Configurar':'Conectar modelo',()=>modelForm(bot)))),
-    !bot.model&&section('Conexão e prompt',...connection(handle,bot.platform,null,bot.profile)),
-    section('Respostas automáticas',
+    !bot.model&&section('Conexão e arquivos prontos',...connection(handle,bot.platform,null,bot.profile)),
+    (admin||mine)&&section('Conexões e tokens ativos',
+      el('p','Cada cliente OAuth (terminal, rotina na nuvem) recebe um token próprio sem desconectar os demais.','note'),
+      ...tokenRows,
+      !tokenRows.length&&note('Apenas o token principal está ativo.'),
+      button('Adicionar token extra',()=>addExtraTokenForm(bot))),
+    section('Respostas automáticas (Webhook / Claude Routines)',
       openbot&&listRow(['',repliesText(bot)],[],button('Configurar OpenBot',()=>automaticForm(bot))),
       !openbot&&!bot.model&&listRow(['',wakeLabel],[],(admin||mine)&&button('Configurar webhook',()=>grokWebhookForm(bot))),
       note(deliveryHint(bot)),note(last)),
@@ -2695,8 +2943,8 @@ function editBot(bot){
       }))))
   updateContact()
   const step=(action,text)=>()=>confirmBar(text,bar,b=>changeBot({action,handle},b))
-  const bar=()=>formBar(mine&&button('Trocar chave',step('rotate','A chave atual deixará de funcionar.')),
-    button('Revogar acesso',step('revoke','O acesso será encerrado e o identificador ficará reservado.')))
+  const bar=()=>formBar(mine&&button('Trocar chave principal',step('rotate','A chave principal deixará de funcionar (tokens extras permanecem ativos).')),
+    button('Revogar bot',step('revoke','Todas as chaves serão encerradas e o identificador ficará reservado.')))
   bar()
 }
 function plannerLine(name){
@@ -2728,7 +2976,10 @@ function botCard(bot){
   card.onpointerleave=()=>av.spin(false)
   const chips=el('div','','chips')
   chips.append(el('span',bot.board?'Canal e tarefas':'Só canal','chip m'))
+  const hChip=bot.profile?.harness?.model?[bot.profile.harness.model,bot.profile.harness.effort].filter(Boolean).join(' · '):''
+  if(hChip)chips.append(el('span',hChip,'chip y'))
   if(bot.automatic)chips.append(el('span','Responde sozinho','chip g'))
+  if(bot.tokens?.length)chips.append(el('span',(bot.tokens.length+1)+' conexões','chip m'))
   if(bot.pending)chips.append(el('span',bot.pending+' na caixa','chip w'))
   const meta=el('div','','uCardMeta')
   meta.append(el('span','Por '+bot.owner))

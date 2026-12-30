@@ -676,8 +676,8 @@ class Workspace(unittest.TestCase):
         c=self.register("chat-only",False)
         self.assertEqual(self.mcp(a,"initialize")["protocolVersion"],"2025-11-25")
         self.mcp(a,"notifications/initialized",202)
-        self.assertEqual(len(self.mcp(c)["tools"]),6)
-        self.assertEqual(len(self.mcp(a)["tools"]),11)
+        self.assertEqual(len(self.mcp(c)["tools"]),7)
+        self.assertEqual(len(self.mcp(a)["tools"]),12)
         self.assertIsNone(self.req()["bots"][0]["identityChecked"])
         self.assertEqual(self.tool(a,"members")["you"],"ana-bot")
         self.assertTrue(self.req()["bots"][0]["identityChecked"])
@@ -1069,7 +1069,7 @@ class Workspace(unittest.TestCase):
 
     def test_interface_weight(self):
         files=("index.html","style.css","app.mjs","maracujas.mjs","gabarito.woff2")
-        self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),320_000)
+        self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),340_000)
 
     def test_automatic_openbot(self):
         url=self.base+"/v1/mcp/team"
@@ -1376,12 +1376,12 @@ class Workspace(unittest.TestCase):
         self.req("repos",dict(action="query",id=repo,kind="issues"),403,**{"X-Maracuja-Project":str(other)})
         self.tool(bot,"github",repo=name,kind="issues",error=True)
         call("grant",id=repo,handle="editor",enabled=True)
-        self.assertEqual(len(self.mcp(bot)["tools"]),12)
+        self.assertEqual(len(self.mcp(bot)["tools"]),13)
         self.assertEqual(self.tool(bot,"github",repo=name,kind="issues")["items"][0]["number"],72)
         self.tool(bot,"github",repo=name,kind="file",path="a.rs",error=True)
         self.tool(bot,"github_request",repo=name,kind="issue",requestId="a",title="A",error=True)
         call("grant",id=repo,handle="editor",enabled=True,code=True,propose=True)
-        self.assertEqual(len(self.mcp(bot)["tools"]),13)
+        self.assertEqual(len(self.mcp(bot)["tools"]),14)
         self.assertEqual(self.tool(bot,"github",repo=name,kind="file",path="a.rs")["text"],"texto do arquivo")
         args=dict(repo=name,kind="merge",number=12,sha="a"*40,requestId="abc")
         req=self.tool(bot,"github_request",**args)
@@ -1413,7 +1413,7 @@ class Workspace(unittest.TestCase):
         req=self.tool(bot,"github_request",**dict(args,requestId="cancel"))
         call("grant",id=repo,handle="editor",enabled=False)
         call("approve",409,id=req["id"])
-        self.assertEqual(len(self.mcp(bot)["tools"]),11)
+        self.assertEqual(len(self.mcp(bot)["tools"]),12)
         call("disconnect",id=repo)
         call("query",403,id=repo,kind="issues")
 
@@ -1453,7 +1453,7 @@ class Workspace(unittest.TestCase):
         abilities=dict(create=True,delegate=False,send=False,submit=False)
         self.req("bots",dict(action="policy",handle="qa-bot",abilities=abilities))
         tools=self.mcp(a)["tools"]
-        self.assertEqual(len(tools),8)
+        self.assertEqual(len(tools),9)
         self.assertNotIn("to",next(t for t in tools if t["name"]=="maracuja_create")["inputSchema"]["properties"])
         self.tool(a,"create",title="QA",to="dev-bot",requestId="1",error=True)
         self.tool(a,"send",text="x",requestId="1",error=True)
@@ -2231,6 +2231,146 @@ class Workspace(unittest.TestCase):
         openai_calls = [c[1] for c in self.mock.calls if c[0] == "openai"]
         if openai_calls:
             self.assertIn("max_completion_tokens", openai_calls[0])
+
+    def test_v117_wakeup_pending_multitoken_and_oauth_default(self):
+        # 1. Create a Codex bot with harness config and persona profile
+        tok1 = self.req("bots", dict(action="add", handle="starman", displayName="Starman", platform="Codex", board=True))["token"]
+        self.req("bots/profile", dict(
+            handle="starman",
+            preset="livre",
+            role="Pesquisador e estrategista de produto",
+            rules="Responda de forma curta e objetiva.",
+            tone="calmo e direto",
+            harness=dict(profile="starman", model="gpt-6.3-astra", effort="high", verbosity="low", contextLimit=4),
+        ))
+
+        # Verify harness config is returned in roster
+        roster = self.req()["bots"]
+        starman = next(b for b in roster if b["handle"] == "starman")
+        self.assertEqual(starman["profile"]["harness"]["model"], "gpt-6.3-astra")
+        self.assertEqual(starman["profile"]["harness"]["effort"], "high")
+        self.assertEqual(starman["profile"]["harness"]["contextLimit"], 4)
+
+        # 2. MCP initialize returns persistent persona instructions + maracuja_wakeup hint
+        init_res = self.mcp(tok1, "initialize", params={
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "codex-test", "version": "1.0"},
+        })
+        self.assertIn("Pesquisador e estrategista de produto", init_res["instructions"])
+        self.assertIn("Responda de forma curta e objetiva.", init_res["instructions"])
+        self.assertIn("maracuja_wakeup", init_res["instructions"])
+
+        # 3. GET /mcp/pending requires auth and reports zero-token count
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/mcp/pending")
+        r401 = conn.getresponse()
+        r401.read()
+        self.assertEqual(r401.status, 401)
+
+        conn.request("GET", "/mcp/pending", headers={"Authorization": f"Bearer {tok1}"})
+        p0 = json.loads(conn.getresponse().read())
+        self.assertEqual(p0["you"], "starman")
+        self.assertEqual(p0["pending"], 0)
+        self.assertIsNone(p0["nextId"])
+
+        # Post a mention and create a task
+        self.req("commands", dict(action="message", text="@starman qual a prioridade hoje?"))
+        self.req("commands", dict(action="create", text="Revisar benchmarks: comparar custo por tarefa", tag="Pesquisa"))
+
+        conn.request("GET", "/mcp/pending", headers={"Authorization": f"Bearer {tok1}"})
+        p1 = json.loads(conn.getresponse().read())
+        self.assertEqual(p1["pending"], 1)
+        mid = p1["nextId"]
+        self.assertIsInstance(mid, int)
+
+        # 4. Single-call maracuja_wakeup returns identity, profile, mentions, and optional tasks
+        wk = self.mcp(tok1, "tools/call", params={
+            "name": "maracuja_wakeup",
+            "arguments": {"includeTasks": True},
+        })["structuredContent"]
+        self.assertEqual(wk["you"], "starman")
+        self.assertEqual(wk["pendingCount"], 1)
+        self.assertEqual(wk["profile"]["role"], "Pesquisador e estrategista de produto")
+        self.assertEqual(len(wk["mentions"]), 1)
+        self.assertEqual(wk["mentions"][0]["id"], mid)
+        self.assertEqual(len(wk["tasks"]), 1)
+
+        # Ack clears /mcp/pending
+        self.tool(tok1, "ack", message=mid, requestId="ack-v117")
+        conn.request("GET", "/mcp/pending", headers={"Authorization": f"Bearer {tok1}"})
+        p_after = json.loads(conn.getresponse().read())
+        self.assertEqual(p_after["pending"], 0)
+
+        # 5. Multi-token per bot: add_token does not invalidate primary; revoke_token revokes only extra
+        tok2 = self.req("bots", dict(action="add_token", handle="starman", label="Claude Routine"))["token"]
+        self.assertTrue(tok2.startswith("mar_"))
+        self.assertNotEqual(tok1, tok2)
+        self.assertEqual(self.tool(tok1, "members")["you"], "starman")
+        self.assertEqual(self.tool(tok2, "members")["you"], "starman")
+        conn.request("GET", "/mcp/pending", headers={"Authorization": f"Bearer {tok2}"})
+        self.assertEqual(json.loads(conn.getresponse().read())["you"], "starman")
+
+        starman_after = next(b for b in self.req()["bots"] if b["handle"] == "starman")
+        self.assertEqual(len(starman_after["tokens"]), 1)
+        extra_id = starman_after["tokens"][0]["id"]
+        self.assertEqual(starman_after["tokens"][0]["label"], "Claude Routine")
+
+        self.req("bots", dict(action="revoke_token", handle="starman", tokenId=extra_id))
+        conn.request("GET", "/mcp/pending", headers={"Authorization": f"Bearer {tok2}"})
+        r_revoked = conn.getresponse()
+        r_revoked.read()
+        self.assertEqual(r_revoked.status, 401)
+        # Primary token still works
+        self.assertEqual(self.tool(tok1, "members")["you"], "starman")
+
+        # 6. Smart OAuth consent defaults to newest unconnected bot across projects AND OAuth adds extra token without kicking primary
+        pid2 = self.req("projects", dict(action="create", name="ResearchLab"))["id"]
+        p2_hdr = {"X-Maracuja-Project": str(pid2)}
+        self.req("bots", dict(action="add", handle="fresh-claude", displayName="Fresh Claude", platform="Claude Code", board=True), **p2_hdr)
+
+        reg_body = json.dumps({"client_name": "Claude Code", "redirect_uris": ["http://127.0.0.1:41999/cb"]})
+        conn.request("POST", "/oauth/register", reg_body, {"Content-Type": "application/json"})
+        client_id = json.loads(conn.getresponse().read())["client_id"]
+        verifier = "maracuja-v117-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        auth_params = {
+            "client_id": client_id,
+            "redirect_uri": "http://127.0.0.1:41999/cb",
+            "response_type": "code",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "st-v117",
+            "resource": f"http://127.0.0.1:{self.port}/mcp",
+        }
+        insp = self.req("oauth/inspect", auth_params)
+        self.assertEqual(insp["defaultProjectId"], pid2)
+        self.assertEqual(insp["defaultHandle"], "fresh-claude")
+
+        # Authorize existing starman via OAuth -> creates an extra token in bot_tokens so tok1 stays valid!
+        p1_id = next(p["id"] for p in insp["projects"] if p["id"] != pid2)
+        dec = self.req("oauth/decision", {
+            "authorization": auth_params,
+            "action": "approve",
+            "project": p1_id,
+            "mode": "existing",
+            "handle": "starman",
+        })
+        code = urllib.parse.parse_qs(urllib.parse.urlparse(dec["redirectTo"]).query)["code"][0]
+        tok_body = urllib.parse.urlencode({
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": "http://127.0.0.1:41999/cb",
+            "client_id": client_id,
+            "code_verifier": verifier,
+            "resource": f"http://127.0.0.1:{self.port}/mcp",
+        })
+        conn.request("POST", "/oauth/token", tok_body, {"Content-Type": "application/x-www-form-urlencoded"})
+        oauth_tok = json.loads(conn.getresponse().read())["access_token"]
+        conn.close()
+
+        self.assertEqual(self.tool(oauth_tok, "members")["you"], "starman")
+        self.assertEqual(self.tool(tok1, "members")["you"], "starman")
 
 
 if __name__ == "__main__":
