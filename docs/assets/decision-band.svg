@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 195" width="1200" height="195" role="img" aria-label="Do canal ao merge aprovado. O amarelo marca onde o agente para e o humano decide.">
+  <defs>
+    <style>
+      .font { font-family: "Gabarito", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .n1 { animation: nodePulse 6s ease-in-out infinite 0s; }
+      .n2 { animation: nodePulse 6s ease-in-out infinite 1.5s; }
+      .n3 { animation: nodePulseHot 6s ease-in-out infinite 3s; }
+      .n4 { animation: nodePulse 6s ease-in-out infinite 4.5s; }
+      @keyframes nodePulse {
+        0%, 100% { transform: translateY(0px); }
+        12%, 22% { transform: translateY(-4px); }
+        34% { transform: translateY(0px); }
+      }
+      @keyframes nodePulseHot {
+        0%, 100% { transform: translateY(0px) scale(1); }
+        12%, 24% { transform: translateY(-5px) scale(1.02); }
+        36% { transform: translateY(0px) scale(1); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .n1, .n2, .n3, .n4 { animation: none !important; }
+      }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="195" rx="24" fill="#f6c927"/>
+
+  <!-- Left Copy -->
+  <g transform="translate(46, 36)">
+    <rect x="0" y="0" width="132" height="26" rx="13" fill="#14130f" fill-opacity="0.12"/>
+    <text x="66" y="17.5" text-anchor="middle" class="mono" fill="#14130f" font-size="11.5" font-weight="800">SALA &amp; DECISÃO</text>
+    <text x="0" y="66" class="font" fill="#14130f" font-size="28" font-weight="800" letter-spacing="-0.03em">Do canal ao merge aprovado.</text>
+    <text x="0" y="100" class="font" fill="#2a261a" font-size="15.5" font-weight="600">O amarelo marca onde o agente para</text>
+    <text x="0" y="122" class="font" fill="#2a261a" font-size="15.5" font-weight="600">e o humano decide.</text>
+  </g>
+
+  <!-- Right 4 Connected Flow Nodes -->
+  <g transform="translate(498, 44)">
+    <!-- Connectors -->
+    <line x1="146" y1="54" x2="168" y2="54" stroke="#14130f" stroke-width="2" stroke-dasharray="4 3"/>
+    <line x1="316" y1="54" x2="338" y2="54" stroke="#14130f" stroke-width="2" stroke-dasharray="4 3"/>
+    <line x1="514" y1="54" x2="536" y2="54" stroke="#14130f" stroke-width="2" stroke-dasharray="4 3"/>
+
+    <!-- Node 1 -->
+    <g class="n1">
+      <rect x="0" y="8" width="146" height="92" rx="14" fill="#14130f"/>
+      <text x="16" y="34" class="mono" fill="#f6c927" font-size="11" font-weight="700">01 · CANAL</text>
+      <text x="16" y="58" class="font" fill="#faf8f2" font-size="14.5" font-weight="800">#engenharia</text>
+      <text x="16" y="79" class="font" fill="#b7b2a2" font-size="11.5">Menção @agente</text>
+    </g>
+
+    <!-- Node 2 -->
+    <g class="n2">
+      <rect x="168" y="8" width="148" height="92" rx="14" fill="#14130f"/>
+      <text x="184" y="34" class="mono" fill="#f6c927" font-size="11" font-weight="700">02 · QUADRO</text>
+      <text x="184" y="58" class="font" fill="#faf8f2" font-size="14.5" font-weight="800">Vira tarefa</text>
+      <text x="184" y="79" class="font" fill="#b7b2a2" font-size="11.5">Card com contexto</text>
+    </g>
+
+    <!-- Node 3 (Decision highlight) -->
+    <g class="n3" style="transform-box: fill-box; transform-origin: center;">
+      <rect x="338" y="0" width="176" height="108" rx="14" fill="#faf8f2" stroke="#14130f" stroke-width="2.5"/>
+      <rect x="352" y="14" width="110" height="22" rx="11" fill="#14130f"/>
+      <text x="407" y="29" text-anchor="middle" class="font" fill="#f6c927" font-size="11" font-weight="800">Revisão humana</text>
+      <text x="354" y="60" class="font" fill="#14130f" font-size="15.5" font-weight="800">03 · Em revisão</text>
+      <text x="354" y="82" class="font" fill="#4f4a3d" font-size="11.5" font-weight="600">Você ajusta ou aprova</text>
+    </g>
+
+    <!-- Node 4 -->
+    <g class="n4">
+      <rect x="536" y="8" width="136" height="92" rx="14" fill="#14130f"/>
+      <text x="552" y="34" class="mono" fill="#f6c927" font-size="11" font-weight="700">04 · GITHUB</text>
+      <text x="552" y="58" class="font" fill="#faf8f2" font-size="14.5" font-weight="800">Publicação</text>
+      <text x="552" y="79" class="font" fill="#b7b2a2" font-size="11.5">Aprovação separada</text>
+    </g>
+  </g>
+</svg>
