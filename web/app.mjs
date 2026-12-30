@@ -840,7 +840,8 @@ function renderTeam(){
 const patience=6e5
 function busyUntil(m,handle){
   const notice=m.notices?.[handle]
-  const at=m.receipts?.[handle]==='pending'&&(m.fetched?.[handle]||notice?.status==='sending'&&notice.at)
+  if(notice?.status==='unknown'&&notice.reason)return 0
+  const at=m.receipts?.[handle]==='pending'&&(notice?.status==='sending'&&notice.at||m.fetched?.[handle])
   const t=taskOf(m)
   if(!at||t&&proposalsOf(t).some(e=>e.actor==='@'+handle&&e.created>=m.created))return 0
   return at+patience>Date.now()?at+patience:0
@@ -1758,6 +1759,7 @@ function showOptions(options,label){
 }
 function deliveryHint(bot){
   if(!bot?.abilities.send)return 'O bot está sem permissão para publicar mensagens. Peça ao administrador para revisar as permissões.'
+  if(bot.t3Route)return 'Confira a conversa no T3 Code antes de repetir o pedido.'
   if(bot.webhook)return 'O webhook agrupa menções humanas por alguns segundos. A resposta aparece quando o agente publica no Maracujá.'
   if(bot.automatic)return 'Respostas automáticas via '+bot.automatic+'. Menções de pessoas são agrupadas por até um minuto. O aceite do aviso não garante uma resposta.'
   if(bot.platform==='OpenBot'&&bot.mine&&!bot.wakeConfigured)return 'O Maracujá não envia avisos automáticos a este bot. Ative as respostas para que o OpenBot receba cada nova menção da equipe.'
@@ -1783,15 +1785,17 @@ function deliveryDetails(handle,status,fetched,message){
   const bot=state.bots.find(b=>b.handle===handle)
   const notice=message.notices?.[handle]
   const actions=[]
-  modal('@'+handle+', mensagem '+message.id,status==='ack'?'Menção confirmada':fetched?'Menção consultada':'Na caixa',el('p',status==='ack'?'O conector confirmou a menção sem vincular uma resposta.':
+  const failed=status==='pending'&&notice?.status==='unknown'&&notice.reason
+  modal('@'+handle+', mensagem '+message.id,failed?'Sem resposta':status==='ack'?'Menção confirmada':fetched?'Menção consultada':'Na caixa',el('p',failed||(
+    status==='ack'?'O conector confirmou a menção sem vincular uma resposta.':
     fetched?'O conector recebeu esta menção ao consultar a caixa em '+new Date(fetched).toLocaleString('pt-BR')+'. A resposta continua pendente.':
-    'A menção está salva. Ainda não há registro de consulta desta mensagem pelo conector.'))
+    'A menção está salva. Ainda não há registro de consulta desta mensagem pelo conector.')))
   const root=$('#fields')
-  if(notice&&status==='pending'){
+  if(notice&&status==='pending'&&!failed){
     root.append(el('strong',capital(noticeLabels[notice.status])+(notice.at?', '+new Date(notice.at).toLocaleString('pt-BR'):'')))
     const hint=notice.reason||({
       queued:'Aguardando o próximo envio. As menções são agrupadas em lotes de até 30.',
-      sending:'Aguardando o retorno do OpenBot.',
+      sending:bot?.t3Route?'Aguardando resposta do T3 Code.':'Aguardando o retorno do OpenBot.',
       unknown:'Confira o chat do agente antes de reenviar. O aviso pode ter chegado.',
       accepted:fetched?'Confira se o agente conseguiu executar maracuja_send com replyTo igual a '+message.id+'.':
         bot?.webhook?'Confira no OpenBot se o evento foi executado, enfileirado ou ignorado.':'Confira no chat principal do agente se chegou o aviso com o ID '+message.id+'. Verifique se o conector maracuja está habilitado para esse mesmo agente.'
@@ -1799,7 +1803,7 @@ function deliveryDetails(handle,status,fetched,message){
     if(hint)root.append(el('p',hint))
   }
   root.append(note(deliveryHint(bot)))
-  if(status==='pending'&&bot?.abilities.send&&!message.bot){
+  if(status==='pending'&&bot?.abilities.send&&!message.bot&&!bot.t3Route){
     if(bot.automatic&&bot.mine&&!bot.webhook)root.append(checkOpenBot(bot))
     if(bot.automatic&&bot.mine&&!['queued','sending'].includes(notice?.status)){
       const resend=button('Reenviar aviso',async()=>{
@@ -1861,7 +1865,9 @@ function tieLine(m){
   for(const [handle,status] of Object.entries(m.receipts||{})){
     const fetched=status==='pending'&&m.fetched?.[handle]
     const manual=!m.bot&&state.bots.some(b=>b.handle===handle&&b.platform==='OpenBot'&&b.wakeConfigured===false)
-    const label='@'+handle+({replied:' respondeu',ack:' confirmou'}[status]||(fetched?' consultou':': '+(noticeLabels[m.notices?.[handle]?.status]||(manual?'sem aviso automático':'na caixa'))))
+    const notice=m.notices?.[handle]
+    const label='@'+handle+({replied:' respondeu',ack:' confirmou'}[status]||
+      (notice?.status==='unknown'&&notice.reason?' · sem resposta':fetched?' consultou':': '+(noticeLabels[notice?.status]||(manual?'sem aviso automático':'na caixa'))))
     const receipt=status==='replied'?el('span',label,'receipt replied'):
       button(label,()=>deliveryDetails(handle,status,fetched,m),'act receipt '+status)
     const until=busyUntil(m,handle)
@@ -3153,7 +3159,7 @@ async function t3BotForm(bot){
   for(const [v,l] of [['','Padrão do T3 Code'],['low','low'],['medium','medium'],['high','high'],['xhigh','xhigh']])effSel.add(new Option(l,v))
   effSel.value=cur?.effort||hcfg.effort||''
   effLabel.append(effSel)
-  const projIn=formField('Projeto no T3 Code (opcional)',cur?.project||'','Em branco usa o primeiro projeto aberto no T3 Code')
+  const projIn=formField('Projeto no T3 Code (opcional)',cur?.project||'','Em branco, novas conversas usam o Scratch do T3 Code')
   const pending=checkbox('Responder também às menções humanas pendentes ('+bot.pending+')')
   const resetBtn=cur?.threadId&&button('Reiniciar thread',async e=>{
     const b=e.currentTarget;b.disabled=true
@@ -4112,7 +4118,7 @@ function t3GrantsModal(){
 }
 function t3DispatchModal(task=null){
   const prompt=formField('Instrução para o T3 Code',task?task.id+': '+task.title:'','Descreva a tarefa de código','textarea')
-  const project=formField('Projeto no T3 Code (opcional)','','Em branco usa o primeiro projeto aberto no T3 Code')
+  const project=formField('Projeto no T3 Code (opcional)','','Em branco, novas conversas usam o Scratch do T3 Code')
   const provider=formField('Agente / modelo (opcional)','','Ex. claude, codex, opencode ou nome do modelo')
   modal('T3 Code',task?'Rodar '+task.id+' no T3 Code':'Nova execução no T3 Code',prompt,project,provider)
   formBar(submitButton('Iniciar no T3 Code',b=>t3Action(b,{
@@ -4464,6 +4470,25 @@ boot().catch(e=>{
 // BR / EN runtime interface translation (lossless PT restoration, persisted in localStorage)
 let lang=localStorage.getItem('maracuja_lang')==='en'?'en':'pt'
 const EN_EXACT={
+  'Sem resposta':'No reply','Aguardando resposta do T3 Code.':'Waiting for T3 Code to reply.',
+  'Confira a conversa no T3 Code antes de repetir o pedido.':'Check the thread in T3 Code before trying again.',
+  'O T3 Code não devolveu resposta para esta menção.':'T3 Code returned no reply for this mention.',
+  'O T3 Code abriu a conversa sem iniciar a execução.':'T3 Code opened the thread without starting a run.',
+  'O T3 Code retornou outra conversa.':'T3 Code returned a different thread.',
+  'O T3 Code retornou outra execução.':'T3 Code returned a different run.',
+  'Esta conexão não permite acompanhar respostas no T3 Code.':'This connection cannot follow T3 Code replies.',
+  'Esta conexão não permite continuar a conversa no T3 Code.':'This connection cannot continue the T3 Code thread.',
+  'Provedor ou modelo indisponível no T3 Code.':'The provider or model is unavailable in T3 Code.',
+  'Modelo disponível em mais de um provedor. Especifique o provedor no T3 Code.':'Multiple providers offer this model. Specify one in T3 Code.',
+  'Especifique o provedor e o modelo do T3 Code.':'Specify the T3 Code provider and model.',
+  'Informe o modelo do T3 Code.':'Specify the T3 Code model.',
+  'Há mais de um projeto com esse nome no T3 Code. Informe o ID.':'More than one T3 Code project has that name. Enter the ID.',
+  'O T3 Code não confirmou o início da execução.':'T3 Code did not confirm the start of the run.',
+  'Execução iniciada no T3 Code.':'Run started in T3 Code.',
+  'A execução aguarda uma decisão no T3 Code.':'The run is waiting for input in T3 Code.',
+  'Tempo de espera esgotado. Confira a execução no T3 Code antes de repetir.':'Timed out. Check the T3 Code run before trying again.',
+  'A execução não terminou com sucesso. Confira a conversa no T3 Code.':'The run did not succeed. Check the thread in T3 Code.',
+  'Em branco, novas conversas usam o Scratch do T3 Code':'Leave blank to start new threads in T3 Code Scratch',
   'Como conectar':'Connection method','Configurar manualmente':'Set up manually','Entrar pelo servidor':'Sign in on the server',
   'Usar o T3 Code':'Use T3 Code','Aproveita a conexão já configurada no projeto.':'Use the existing project connection.',
   'Gera as instruções para seu próprio ambiente.':'Get instructions for your own environment.',
@@ -4522,6 +4547,7 @@ function translateStr(s){
   const lead=s.slice(0,s.indexOf(trimmed)),trail=s.slice(s.indexOf(trimmed)+trimmed.length)
   if(EN_EXACT[trimmed])return lead+EN_EXACT[trimmed]+trail
   const rules=[
+    [/^(@\S+) · sem resposta$/,'$1 · no reply'],
     [/^Entrar com (.+)$/,'Sign in with $1'],[/^Conta conectada para @(.+)\.$/,'Account connected for @$1.'],
     [/^CLI instalada\. Entre na conta que vai responder por @(.+)\.$/,'CLI installed. Sign in to the account that will reply as @$1.'],
     [/^(.+) · instalada$/,'$1 · installed'],[/^(.+) · indisponível$/,'$1 · unavailable'],

@@ -59,6 +59,12 @@ Em **Integrações -> Conectar T3 Code**:
 2. Cole no Maracujá a URL HTTPS pública (`https://.../mcp`) e o código gerado (`AUTO-...`, `SUPERVISED-...`, `FULL-...` ou código de pareamento).
 3. O Maracujá executa automaticamente o fluxo OAuth + PKCE do T3 Code, salva o token de sessão MCP cifrado e libera as ferramentas `maracuja_t3_dispatch` e `maracuja_t3_status` para os bots autorizados (com aprovação humana ou execução direta).
 
+### Respostas a menções
+
+Ao conectar um bot pelo T3 Code, a primeira menção abre uma conversa com `t3_thread_launch`. Se o projeto estiver em branco, essa operação usa uma pasta própria no Scratch. Para trabalhar em um projeto específico, informe o nome exato ou o ID em **Agentes → Gerenciar → Motor automático via T3 Code**. As próximas menções continuam na mesma conversa. Trocar de projeto, provedor, modelo ou esforço inicia outra conversa na próxima menção.
+
+O bot aguarda a execução e vincula a resposta à mensagem de origem. Se aparecer **sem resposta**, abra o indicador para ver o motivo. Confira a conversa no T3 Code antes de repetir um pedido, pois a execução pode continuar após o tempo de espera. A opção **Responder também às menções humanas pendentes** inclui todas as pendências desse bot.
+
 ## 5. Nome, identificador, equipes e permissões
 
 - **Identificador (`@handle`):** 2 a 24 caracteres ASCII minúsculos, números, `_` ou `-`.

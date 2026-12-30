@@ -239,6 +239,32 @@ async fn t3_send(req: reqwest::RequestBuilder) -> agents::Reply<reqwest::Respons
 }
 
 impl Session {
+    async fn tool_names(&mut self) -> agents::Reply<Vec<String>> {
+        let mut names = Vec::new();
+        let mut params = json!({});
+        for _ in 0..16 {
+            let page = self.call("tools/list", params).await?;
+            let tools = page["tools"].as_array().ok_or(agents::FORMAT)?;
+            names.extend(
+                tools
+                    .iter()
+                    .filter_map(|t| t["name"].as_str().map(str::to_owned)),
+            );
+            let Some(cursor) = page["nextCursor"].as_str().filter(|s| !s.is_empty()) else {
+                return Ok(names);
+            };
+            params = json!({"cursor": cursor});
+        }
+        Err(agents::FORMAT)
+    }
+
+    async fn tool(&mut self, name: &str, arguments: Value) -> agents::Reply<Value> {
+        let result = self
+            .call("tools/call", json!({"name": name, "arguments": arguments}))
+            .await?;
+        unwrap_mcp_result(&result)
+    }
+
     async fn send(&mut self, body: Value) -> agents::Reply<reqwest::Response> {
         let req = self
             .base
@@ -746,7 +772,8 @@ fn apply_provider_target(target: &mut Value, provider: &str) {
     }
 }
 
-pub(crate) struct T3BotTurn<'a> {
+pub(crate) struct T3Turn<'a> {
+    pub request_id: &'a str,
     pub existing_thread: Option<&'a str>,
     pub project: &'a str,
     pub driver: &'a str,
@@ -756,200 +783,303 @@ pub(crate) struct T3BotTurn<'a> {
     pub prompt: &'a str,
 }
 
-fn extract_assistant_reply(v: &Value) -> Option<String> {
-    if let Some(items) = v["items"].as_array() {
+pub(crate) struct BotRun {
+    pub thread_id: String,
+    pub reply: agents::Reply<String>,
+}
+
+async fn model_selection(
+    session: &mut Session,
+    names: &[String],
+    turn: &T3Turn<'_>,
+) -> agents::Reply<Option<Value>> {
+    let driver = turn.driver.trim();
+    let model = turn.model.trim();
+    if driver.is_empty() && model.is_empty() {
+        return Ok(None);
+    }
+    let mut target = json!({});
+    apply_provider_target(&mut target, driver);
+    let instance = target["driverKind"].as_str().unwrap_or(driver);
+    let mut selection = json!({"instanceId": instance, "model": model});
+    if instance.is_empty() || model.is_empty() {
+        if !names.iter().any(|s| s == "orchestrator_capabilities") {
+            return Err("Especifique o provedor e o modelo do T3 Code.");
+        }
+        let query = if model.is_empty() {
+            json!({})
+        } else {
+            json!({"search":model})
+        };
+        let catalog = session.tool("orchestrator_capabilities", query).await?;
+        let mut providers = catalog["providers"]
+            .as_array()
+            .ok_or(agents::FORMAT)?
+            .iter()
+            .filter(|p| {
+                if instance.is_empty() {
+                    p["models"]
+                        .as_array()
+                        .is_some_and(|ms| ms.iter().any(|m| m["id"] == model))
+                } else {
+                    p["providerInstanceId"] == instance
+                }
+            });
+        let provider = providers
+            .next()
+            .ok_or("Provedor ou modelo indisponível no T3 Code.")?;
+        if providers.next().is_some() {
+            return Err(
+                "Modelo disponível em mais de um provedor. Especifique o provedor no T3 Code.",
+            );
+        }
+        selection["instanceId"] = json!(
+            provider["providerInstanceId"]
+                .as_str()
+                .ok_or(agents::FORMAT)?
+        );
+        if model.is_empty() {
+            let models = provider["models"].as_array().ok_or(agents::FORMAT)?;
+            let picked = models
+                .iter()
+                .find(|m| m["favorite"] == true)
+                .or_else(|| models.first());
+            selection["model"] = json!(
+                picked
+                    .and_then(|m| m["id"].as_str())
+                    .ok_or("Informe o modelo do T3 Code.")?
+            );
+        }
+    }
+    if !turn.effort.trim().is_empty() {
+        let id = match instance {
+            "claudeAgent" => "effort",
+            "antigravity" => "thought_level",
+            _ => "reasoningEffort",
+        };
+        selection["options"] = json!([{"id":id, "value":turn.effort.trim()}]);
+    }
+    Ok(Some(selection))
+}
+
+async fn launch_external(
+    session: &mut Session,
+    names: &[String],
+    turn: &T3Turn<'_>,
+) -> agents::Reply<Value> {
+    let mut args = json!({
+        "title": turn.title,
+        "message": turn.prompt,
+        "clientRequestId": turn.request_id
+    });
+    let project = turn.project.trim();
+    if project.is_empty() {
+        // An external client has no parent workspace to inherit.
+        args["scratch"] = json!(true);
+    } else {
+        let projects = list_t3_projects(session, names).await;
+        let mut matches = projects.iter().filter(|p| {
+            ["id", "title", "name", "workspaceRoot"].iter().any(|k| {
+                p[*k]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(project))
+            })
+        });
+        let id = matches
+            .next()
+            .and_then(|p| p["id"].as_str())
+            .unwrap_or(project);
+        if matches.next().is_some() {
+            return Err("Há mais de um projeto com esse nome no T3 Code. Informe o ID.");
+        }
+        args["projectId"] = json!(id);
+    }
+
+    if let Some(selection) = model_selection(session, names, turn).await? {
+        args["modelSelection"] = selection;
+    }
+    session.tool("t3_thread_launch", args).await
+}
+
+fn assistant_reply(page: &Value, run: Option<&str>, strict: bool) -> Option<String> {
+    for key in ["items", "messages"] {
+        let Some(items) = page[key].as_array() else {
+            continue;
+        };
         for item in items.iter().rev() {
+            let id = item["runId"].as_str();
+            if (strict || id.is_some()) && id != run {
+                continue;
+            }
             let role = item["role"]
                 .as_str()
                 .or_else(|| item["author"].as_str())
                 .or_else(|| item["type"].as_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            let is_assistant = role.contains("assistant")
-                || role.contains("agent")
-                || role == "model"
-                || role == "bot";
-            if is_assistant
-                && let Some(text) = item["text"]
-                    .as_str()
-                    .or_else(|| item["content"].as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+            if matches!(
+                role.as_str(),
+                "assistant_message" | "assistant" | "agent" | "model" | "bot"
+            ) && let Some(text) = item["text"]
+                .as_str()
+                .or_else(|| item["content"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
             {
-                return Some(text.to_string());
+                return Some(text.chars().take(800).collect());
             }
         }
     }
-    if let Some(msgs) = v["messages"].as_array() {
-        for m in msgs.iter().rev() {
-            let role = m["role"].as_str().unwrap_or("").to_ascii_lowercase();
-            if (role == "assistant" || role == "agent")
-                && let Some(text) = m["text"]
-                    .as_str()
-                    .or_else(|| m["content"].as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            {
-                return Some(text.to_string());
+    None
+}
+
+async fn read_bot_reply(
+    session: &mut Session,
+    thread: &str,
+    run: Option<&str>,
+    wait: bool,
+    strict: bool,
+) -> agents::Reply<String> {
+    if strict && run.is_none() {
+        return Err("O T3 Code abriu a conversa sem iniciar a execução.");
+    }
+    if wait {
+        let mut args = json!({"threadId": thread, "timeoutMs": 45000});
+        if let Some(id) = run {
+            args["runId"] = json!(id);
+        }
+        for attempt in 0..2 {
+            let status = session.tool("t3_thread_wait", args.clone()).await?;
+            if status["timedOut"] == true {
+                if attempt == 0 {
+                    continue;
+                }
+                return Err(
+                    "Tempo de espera esgotado. Confira a execução no T3 Code antes de repetir.",
+                );
             }
+            if status["threadId"].as_str().is_some_and(|id| id != thread)
+                || run
+                    .zip(status["runId"].as_str())
+                    .is_some_and(|(a, b)| a != b)
+            {
+                return Err("O T3 Code retornou outra execução.");
+            }
+            match status["status"].as_str() {
+                Some("completed" | "idle") => (),
+                Some("waiting") => return Err("A execução aguarda uma decisão no T3 Code."),
+                None if !strict => (),
+                _ => {
+                    return Err(
+                        "A execução não terminou com sucesso. Confira a conversa no T3 Code.",
+                    );
+                }
+            }
+            break;
         }
     }
-    v["output"]
+    let page = session
+        .tool(
+            "t3_thread_read",
+            json!({
+                "threadId": thread, "view": "messages", "limit": 100, "maxCharsPerItem": 2000
+            }),
+        )
+        .await?;
+    if page["thread"]["threadId"]
         .as_str()
-        .or_else(|| v["summary"].as_str())
-        .or_else(|| v["text"].as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+        .is_some_and(|id| id != thread)
+    {
+        return Err("O T3 Code retornou outra conversa.");
+    }
+    assistant_reply(&page, run, strict).ok_or("O T3 Code não devolveu resposta para esta menção.")
 }
 
 pub(crate) async fn run_bot_turn(
     client: &reqwest::Client,
     url: &str,
     token: &str,
-    turn: T3BotTurn<'_>,
-) -> agents::Reply<(String, Option<String>)> {
+    turn: T3Turn<'_>,
+) -> agents::Reply<BotRun> {
     let mut session = connect_mcp(client, url, token).await?;
-    let listed = session.call("tools/list", json!({})).await?;
-    let names: Vec<String> = listed["tools"]
-        .as_array()
-        .ok_or(agents::FORMAT)?
-        .iter()
-        .filter_map(|t| t["name"].as_str().map(str::to_owned))
-        .collect();
-
-    let mut thread_id: Option<String> = None;
-    let mut run_id: Option<String> = None;
-
-    // 1. Reuse persistent thread when available, falling back to creating a fresh one.
-    if let Some(existing) = turn.existing_thread.filter(|s| !s.trim().is_empty())
-        && names.iter().any(|n| n == "t3_thread_send")
-        && let Ok(raw) = session
-            .call(
-                "tools/call",
+    let names = session.tool_names().await?;
+    let has = |name| names.iter().any(|s| s == name);
+    let external = has("t3_thread_launch");
+    let existing = turn.existing_thread.filter(|s| !s.trim().is_empty());
+    if !external && !has("t3_create_threads") && existing.is_none() {
+        // Custom gateways that implement a synchronous start tool.
+        let (thread_id, summary) =
+            start_custom(&mut session, &names, turn.project, turn.driver, turn.prompt).await?;
+        return Ok(BotRun {
+            thread_id: thread_id.unwrap_or_default(),
+            reply: Ok(summary),
+        });
+    }
+    if !has("t3_thread_read") || (external && !has("t3_thread_wait")) {
+        return Err("Esta conexão não permite acompanhar respostas no T3 Code.");
+    }
+    let started = if let Some(thread) = existing {
+        // A failed send may have reached T3. Never launch another thread to retry it.
+        if !has("t3_thread_send") {
+            return Err("Esta conexão não permite continuar a conversa no T3 Code.");
+        }
+        session.tool("t3_thread_send", json!({
+            "threadId":thread, "message":turn.prompt, "mode":"auto", "clientRequestId":turn.request_id
+        })).await?
+    } else if external {
+        launch_external(&mut session, &names, &turn).await?
+    } else {
+        let projects = list_t3_projects(&mut session, &names).await;
+        let project_id = resolve_project_id(&projects, turn.project).ok_or(
+            "Nenhum projeto aberto no T3 Code. Abra um projeto lá ou informe o ID do projeto.",
+        )?;
+        let mut target = json!({"projectId": project_id});
+        apply_provider_target(&mut target, turn.driver);
+        if !turn.model.trim().is_empty() {
+            target["model"] = json!(turn.model.trim());
+        }
+        if !turn.effort.trim().is_empty() {
+            target["options"] = json!({"reasoningEffort": turn.effort.trim()});
+        }
+        let v = session
+            .tool(
+                "t3_create_threads",
                 json!({
-                    "name": "t3_thread_send",
-                    "arguments": {
-                        "threadId": existing,
-                        "message": turn.prompt,
-                        "mode": "auto"
-                    }
+                    "threads": [{"title":turn.title,"prompt":turn.prompt,"target":target}]
                 }),
             )
-            .await
-        && let Ok(v) = unwrap_mcp_result(&raw)
-    {
-        thread_id = Some(existing.to_string());
-        run_id = v["runId"].as_str().map(str::to_owned);
+            .await?;
+        v["threads"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .cloned()
+            .unwrap_or(v)
+    };
+    let thread_id = started["threadId"]
+        .as_str()
+        .or(existing)
+        .or_else(|| started["id"].as_str())
+        .filter(|s| !s.trim().is_empty() && s.len() <= 256)
+        .ok_or("O T3 Code não devolveu o identificador da thread.")?
+        .to_owned();
+    if existing.is_some_and(|id| id != thread_id) {
+        return Err("O T3 Code retornou outra conversa.");
     }
-
-    if thread_id.is_none() {
-        if names.iter().any(|n| n == "t3_create_threads") {
-            let projects = list_t3_projects(&mut session, &names).await;
-            let project_id = resolve_project_id(&projects, turn.project).ok_or(
-                "Nenhum projeto aberto no T3 Code. Abra um projeto lá ou informe o ID do projeto.",
-            )?;
-            let mut target = json!({"projectId": project_id});
-            apply_provider_target(&mut target, turn.driver);
-            if !turn.model.trim().is_empty() {
-                target["model"] = json!(turn.model.trim());
-            }
-            if !turn.effort.trim().is_empty() {
-                target["options"] = json!({"reasoningEffort": turn.effort.trim()});
-            }
-            let raw = session
-                .call(
-                    "tools/call",
-                    json!({
-                        "name": "t3_create_threads",
-                        "arguments": {
-                            "threads": [{
-                                "title": turn.title,
-                                "prompt": turn.prompt,
-                                "target": target
-                            }]
-                        }
-                    }),
-                )
-                .await?;
-            let v = unwrap_mcp_result(&raw)?;
-            let first = v["threads"]
-                .as_array()
-                .and_then(|arr| arr.first())
-                .unwrap_or(&v);
-            thread_id = first["threadId"]
-                .as_str()
-                .or_else(|| first["id"].as_str())
-                .map(|s| s.chars().take(128).collect());
-            run_id = first["runId"].as_str().map(str::to_owned);
-        } else {
-            let (tid, summary) =
-                exec_t3_start(client, url, token, turn.project, turn.driver, turn.prompt).await?;
-            return Ok((tid.unwrap_or_default(), Some(summary)));
-        }
-    }
-
-    let tid = thread_id.ok_or("O T3 Code não devolveu o identificador da thread.")?;
-
-    // 2. Wait for the assistant's turn to settle (up to 2 x 45s = 90s for deep reasoning).
-    if names.iter().any(|n| n == "t3_thread_wait") {
-        for _ in 0..2 {
-            let mut w_args = json!({"threadId": tid, "timeoutMs": 45000});
-            if let Some(ref rid) = run_id {
-                w_args["runId"] = json!(rid);
-            }
-            let Ok(raw) = session
-                .call(
-                    "tools/call",
-                    json!({"name": "t3_thread_wait", "arguments": w_args}),
-                )
-                .await
-            else {
-                break;
-            };
-            let Ok(w) = unwrap_mcp_result(&raw) else {
-                break;
-            };
-            if !w["timedOut"].as_bool().unwrap_or(false) {
-                break;
-            }
-        }
-    }
-
-    // 3. Read the final assistant reply from the thread.
-    let mut reply = None;
-    if names.iter().any(|n| n == "t3_thread_read")
-        && let Ok(raw) = session
-            .call(
-                "tools/call",
-                json!({
-                    "name": "t3_thread_read",
-                    "arguments": {
-                        "threadId": tid,
-                        "view": "messages",
-                        "limit": 20,
-                        "maxCharsPerItem": 12000
-                    }
-                }),
-            )
-            .await
-        && let Ok(page) = unwrap_mcp_result(&raw)
-    {
-        reply = extract_assistant_reply(&page);
-    }
-
-    Ok((tid, reply))
+    let run = started["runId"].as_str().filter(|s| !s.is_empty());
+    let reply = read_bot_reply(
+        &mut session,
+        &thread_id,
+        run,
+        has("t3_thread_wait"),
+        external,
+    )
+    .await;
+    Ok(BotRun { thread_id, reply })
 }
 
 async fn probe_t3(client: &reqwest::Client, url: &str, token: &str) -> agents::Reply<Value> {
     let mut session = connect_mcp(client, url, token).await?;
-    let listed = session.call("tools/list", json!({})).await?;
-    let names: Vec<String> = listed["tools"]
-        .as_array()
-        .ok_or(agents::FORMAT)?
-        .iter()
-        .filter_map(|t| t["name"].as_str().map(str::to_owned))
-        .collect();
+    let names = session.tool_names().await?;
     let projects = list_t3_projects(&mut session, &names).await;
     Ok(json!({
         "tools": names,
@@ -964,16 +1094,34 @@ async fn exec_t3_start(
     project: &str,
     provider: &str,
     prompt: &str,
+    request_id: &str,
 ) -> agents::Reply<(Option<String>, String)> {
     let mut session = connect_mcp(client, url, token).await?;
-    let listed = session.call("tools/list", json!({})).await?;
-    let names: Vec<String> = listed["tools"]
-        .as_array()
-        .ok_or(agents::FORMAT)?
-        .iter()
-        .filter_map(|t| t["name"].as_str().map(str::to_owned))
-        .collect();
+    let names = session.tool_names().await?;
 
+    if names.iter().any(|n| n == "t3_thread_launch") {
+        let mut target = json!({});
+        apply_provider_target(&mut target, provider);
+        let turn = T3Turn {
+            request_id,
+            existing_thread: None,
+            project,
+            driver: text(&target, "driverKind"),
+            model: text(&target, "model"),
+            effort: "",
+            title: "Maracujá",
+            prompt,
+        };
+        let started = launch_external(&mut session, &names, &turn).await?;
+        let tid = text(&started, "threadId");
+        if tid.is_empty() || text(&started, "runId").is_empty() {
+            return Err("O T3 Code não confirmou o início da execução.");
+        }
+        return Ok((
+            Some(tid.to_owned()),
+            "Execução iniciada no T3 Code.".to_owned(),
+        ));
+    }
     if names.iter().any(|n| n == "t3_create_threads") {
         let projects = list_t3_projects(&mut session, &names).await;
         let project_id = resolve_project_id(&projects, project).ok_or(
@@ -1017,8 +1165,18 @@ async fn exec_t3_start(
         return Ok((thread_id, summary));
     }
 
+    start_custom(&mut session, &names, project, provider, prompt).await
+}
+
+async fn start_custom(
+    session: &mut Session,
+    names: &[String],
+    project: &str,
+    provider: &str,
+    prompt: &str,
+) -> agents::Reply<(Option<String>, String)> {
     let tool = pick_tool(
-        &names,
+        names,
         &[
             "start_thread",
             "create_thread",
@@ -1067,13 +1225,7 @@ async fn exec_t3_control(
     message: &str,
 ) -> agents::Reply<String> {
     let mut session = connect_mcp(client, url, token).await?;
-    let listed = session.call("tools/list", json!({})).await?;
-    let names: Vec<String> = listed["tools"]
-        .as_array()
-        .ok_or(agents::FORMAT)?
-        .iter()
-        .filter_map(|t| t["name"].as_str().map(str::to_owned))
-        .collect();
+    let names = session.tool_names().await?;
 
     let (tool, args) = if action == "stop" {
         if names.iter().any(|n| n == "t3_thread_interrupt") {
@@ -1199,6 +1351,7 @@ async fn run_dispatch(app: &App, pid: i64, run_id: i64) -> Result<Value> {
             &project,
             &provider,
             &prompt,
+            &format!("maracuja:dispatch:{pid}:{run_id}"),
         ),
     )
     .await
