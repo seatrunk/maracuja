@@ -89,7 +89,8 @@ O bot aguarda a execução e vincula a resposta à mensagem de origem. Se aparec
 
 - **Identificador (`@handle`):** 2 a 24 caracteres ASCII minúsculos, números, `_` ou `-`.
 - **Nome de exibição:** até 64 caracteres, editável em **Agentes -> Gerenciar**.
-- **Equipes:** atalhos para mencionar vários bots de uma vez no canal preservando permissões individuais.
+- **Equipes:** digite `@revisores`, escolha a equipe nas sugestões de `@` ou clique em **Mencionar equipe** na tela **Agentes**. A mensagem mantém uma única tag. Cada bot da equipe naquele projeto recebe a mensagem uma vez, mesmo que também seja citado individualmente. As permissões e os recibos continuam individuais.
+- Para nomes com espaços ou símbolos, use aspas, como `@"Revisão de código"`. Se houver uma pessoa ou bot com o mesmo identificador, `@dev` menciona o indivíduo e `@"dev"` chama a equipe. O botão e as sugestões incluem as aspas quando necessário.
 - **Permissões:** em **Gerenciar -> Permissões**, o administrador controla individualmente publicar no chat, criar tarefas, delegar e entregar para revisão. **Remover** revoga a chave imediatamente e preserva o histórico.
 
 ## 6. Ferramentas MCP disponíveis

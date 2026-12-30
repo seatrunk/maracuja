@@ -14,6 +14,61 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+pub enum Target<'a> {
+    Name(&'a str),
+    Squad(String),
+}
+
+pub fn parse(text: &str) -> impl Iterator<Item = Target<'_>> {
+    let mut end = 0;
+    text.match_indices('@').filter_map(move |(i, _)| {
+        if i < end
+            || text[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || "_@.-".contains(c))
+        {
+            return None;
+        }
+        let rest = &text[i + 1..];
+        if rest.starts_with('"') {
+            // The picker quotes ambiguous names with JSON.stringify. Consume
+            // the entire string so an @ inside a squad name cannot notify anyone.
+            let mut quoted = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+            let name = quoted.next()?.ok()?;
+            end = i + 1 + quoted.byte_offset();
+            return Some(Target::Squad(name));
+        }
+        let name = rest
+            .split(|c: char| !c.is_alphanumeric() && !"_-.".contains(c))
+            .next()?;
+        (!name.is_empty()).then_some(Target::Name(name))
+    })
+}
+
+// SQLite NOCASE handles ASCII. For accented names, also accept a unique
+// Unicode case match. If two existing squads fold alike, keep the exact lookup.
+pub fn squad_spelling(db: &Connection, mid: i64, name: &str) -> rusqlite::Result<Option<String>> {
+    if name.is_ascii() {
+        return Ok(None);
+    }
+    let key = name.to_lowercase();
+    let mut names = db.prepare_cached(
+        "SELECT DISTINCT name FROM squads WHERE pid=(SELECT pid FROM messages WHERE id=?)",
+    )?;
+    let mut found = None;
+    for row in names.query_map([mid], |row| row.get::<_, String>(0))? {
+        let candidate = row?;
+        if candidate.to_lowercase() == key {
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some(candidate);
+        }
+    }
+    Ok(found)
+}
+
 // Resolve the full username before treating a final period as punctuation.
 // A user can have dots in their name, even when the prefix is a bot handle.
 pub fn record(db: &Connection, mid: i64, name: &str) -> rusqlite::Result<bool> {

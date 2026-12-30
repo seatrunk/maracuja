@@ -377,7 +377,7 @@ def run(browser, url, width):
     p.get_by_role('checkbox').check()
     click('Salvar equipe')
     click('Mencionar equipe Produto')
-    expect(p.locator('#send textarea')).to_have_value('@especialista ')
+    expect(p.locator('#send textarea')).to_have_value('@Produto ')
     menu('[data-view=agents]')
     click('Gerenciar')
     click('Permissões')
@@ -1889,7 +1889,7 @@ def mentions(browser,url,width):
     p.click('[data-lang="en"]')
     expect(add).to_have_text('New channel')
     expect(p.locator('#team svg[aria-label="Person"]')).to_have_count(2)
-    expect(p.locator('#addMention')).to_have_attribute('aria-label','Mention a person or bot')
+    expect(p.locator('#addMention')).to_have_attribute('aria-label','Mention a person, bot or squad')
     p.click('[data-lang="pt"]')
     expect(add).to_have_text('Novo canal')
     add.click()
@@ -1961,6 +1961,63 @@ def mentions(browser,url,width):
     p.context.close()
     assert not errors,errors
     print('OK menções',width)
+
+
+def squads(browser,url,width):
+    errors=[]
+    admin=Person(url,"Ana")
+    handles=["editor","bots-qa"]
+    for handle in handles:
+        admin.post("bots",action="add",handle=handle,platform="MCP",board=False)
+    for name in ["bots","Editor","Revisão de código"]:
+        admin.post("projects",action="squad",name=name,handles=handles)
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    to_chat(p)
+    box=p.locator('#send textarea')
+    box.fill('confiram')
+    visit(p,'agents')
+    p.get_by_role('button',name='Mencionar equipe bots',exact=True).click()
+    expect(box).to_have_value('@bots confiram')
+    expect(box).to_be_focused()
+    box.press('Enter')
+    expect(p.locator('#messages mark')).to_have_text('@bots')
+    expect(p.locator('#messages .receipt')).to_have_count(2)
+    box.fill('Oi @bots')
+    options=p.locator('#suggestions [role=option]')
+    expect(options.first).to_contain_text('Equipe')
+    box.press('Tab')
+    expect(box).to_have_value('Oi @bots ')
+    box.fill('Oi @BOTS.')
+    box.press('Enter')
+    expect(p.locator('#messages mark').last).to_have_text('@BOTS')
+    expect(p.locator('#messages .receipt')).to_have_count(4)
+    p.click('#addMention')
+    options.filter(has_text='@bots').filter(has_text='Equipe').click()
+    expect(box).to_have_value('@bots ')
+    box.fill('@revi')
+    box.press('Tab')
+    expect(box).to_have_value('@"Revisão de código" ')
+    box.press('Enter')
+    expect(p.locator('#messages mark').last).to_have_text('@"Revisão de código"')
+    box.fill('@editor')
+    expect(options).to_have_count(2)
+    expect(options.first).to_contain_text('@editor')
+    options.filter(has_text='Equipe').click()
+    expect(box).to_have_value('@"Editor" ')
+    box.press('Enter')
+    expect(p.locator('#messages .receipt')).to_have_count(8)
+    visit(p,'agents')
+    Person(url,"Bots",admin.post("invite")["code"])
+    expect(cards(p,'Equipes')).to_contain_text(['@"bots"'])
+    p.get_by_role('button',name='Mencionar equipe bots',exact=True).click()
+    expect(box).to_have_value('@"bots" ')
+    box.press('Enter')
+    expect(p.locator('#messages .receipt')).to_have_count(10)
+    assert not p.evaluate(OVERFLOW)
+    p.context.close()
+    assert not errors,errors
+    print('OK equipes',width)
 
 
 def talk(browser,url,width):
@@ -4038,7 +4095,7 @@ else:
             process.wait()
 
 
-scenes={scene.__name__:scene for scene in (evidence,collective,native,strips,lanes,holders,window,sheet,decision,mentions,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
+scenes={scene.__name__:scene for scene in (evidence,collective,native,strips,lanes,holders,window,sheet,decision,mentions,squads,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
 widths=[int(arg) for arg in sys.argv[1:] if arg.isdigit()] or [1440,820,390]
 chosen=[scenes[arg] for arg in sys.argv[1:] if not arg.isdigit()] or list(scenes.values())
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:
