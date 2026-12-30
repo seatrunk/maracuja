@@ -2372,6 +2372,61 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.tool(oauth_tok, "members")["you"], "starman")
         self.assertEqual(self.tool(tok1, "members")["you"], "starman")
 
+    def test_v118_providers_catalog_caching_and_gpt6(self):
+        cat = self.req("catalog")
+        provs = {p["id"]: p for p in cat["providers"]}
+        self.assertEqual(provs["OpenAI"]["models"][0], "gpt-6.3-astra")
+        self.assertEqual(provs["Anthropic"]["models"][0], "claude-sonnet-5-6")
+        self.assertEqual(provs["xAI"]["models"][0], "grok-4.7")
+        self.assertEqual(provs["Gemini"]["models"][0], "gemini-4-carbon")
+        self.assertEqual(provs["Meta Muse"]["url"], "https://api.meta.ai/v1/chat/completions")
+        self.assertEqual(provs["Meta Muse"]["models"][0], "muse-spark-1.3")
+
+        harnesses = {h["id"]: h for h in cat["harnesses"]}
+        self.assertIn("--scope user", harnesses["Gemini CLI"]["cmd"])
+        self.assertIn("opencode mcp add", harnesses["OpenCode"]["cmd"])
+        self.assertIn("models", harnesses["OpenCode"])
+        self.assertIn("models", harnesses["Cursor"])
+
+        # BYOK OpenAI gpt-6.3-astra uses max_completion_tokens and exposes maracuja_edit
+        self.req("bots", dict(action="add", handle="astra-bot", platform="OpenAI", board=True))
+        self.req("bots/model", dict(
+            action="enable", handle="astra-bot", provider="OpenAI",
+            url=self.base + "/openai/chat/completions", model="gpt-6.3-astra", key="test-provider",
+        ))
+        # BYOK Anthropic sends structured system block with ephemeral prompt caching
+        self.req("bots", dict(action="add", handle="claude5-bot", platform="Anthropic", board=True))
+        self.req("bots/model", dict(
+            action="enable", handle="claude5-bot", provider="Anthropic",
+            url=self.base + "/anthropic/messages", model="claude-sonnet-5-6", key="test-provider",
+        ))
+
+        self.req("commands", dict(action="message", text="@astra-bot @claude5-bot confere a v1.18"))
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            oai = [c[1] for c in self.mock.calls if c[0] == "openai" and c[1].get("model") == "gpt-6.3-astra"]
+            ant = [c[1] for c in self.mock.calls if c[0] == "anthropic" and c[1].get("model") == "claude-sonnet-5-6"]
+            if oai and ant:
+                break
+            time.sleep(0.15)
+
+        oai_calls = [c[1] for c in self.mock.calls if c[0] == "openai" and c[1].get("model") == "gpt-6.3-astra"]
+        ant_calls = [c[1] for c in self.mock.calls if c[0] == "anthropic" and c[1].get("model") == "claude-sonnet-5-6"]
+        self.assertTrue(oai_calls, "OpenAI gpt-6.3-astra call not observed")
+        self.assertTrue(ant_calls, "Anthropic claude-sonnet-5-6 call not observed")
+
+        self.assertIn("max_completion_tokens", oai_calls[0])
+        self.assertNotIn("max_tokens", oai_calls[0])
+        oai_tool_names = {t["function"]["name"] for t in oai_calls[0].get("tools", [])}
+        self.assertIn("maracuja_edit", oai_tool_names)
+
+        ant_sys = ant_calls[0]["system"]
+        self.assertIsInstance(ant_sys, list)
+        self.assertEqual(ant_sys[0]["cache_control"], {"type": "ephemeral"})
+        ant_tools = ant_calls[0].get("tools", [])
+        self.assertTrue(ant_tools)
+        self.assertEqual(ant_tools[-1].get("cache_control"), {"type": "ephemeral"})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

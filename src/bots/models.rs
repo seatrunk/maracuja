@@ -261,60 +261,60 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 "label": "OpenAI (GPT / Codex)",
                 "protocol": "openai",
                 "url": "https://api.openai.com/v1/chat/completions",
-                "models": ["gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex", "o4-mini"],
+                "models": ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-5.4", "gpt-5.4-mini"],
                 "keyHint": "sk-...",
                 "keyUrl": "https://platform.openai.com/api-keys",
-                "where": "Em platform.openai.com → API keys → Create new secret key."
+                "where": "Em platform.openai.com -> API keys -> Create new secret key."
             },
             {
                 "id": "Anthropic",
                 "label": "Anthropic (Claude)",
                 "protocol": "anthropic",
                 "url": "https://api.anthropic.com/v1/messages",
-                "models": ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"],
+                "models": ["claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"],
                 "keyHint": "sk-ant-...",
                 "keyUrl": "https://console.anthropic.com/settings/keys",
-                "where": "Em console.anthropic.com → Settings → API Keys → Create Key."
+                "where": "Em console.anthropic.com -> Settings -> API Keys -> Create Key (prompt caching ativado automaticamente)."
             },
             {
                 "id": "xAI",
                 "label": "xAI (Grok API)",
                 "protocol": "openai",
                 "url": "https://api.x.ai/v1/chat/completions",
-                "models": ["grok-4", "grok-4-fast", "grok-code-fast-1"],
+                "models": ["grok-4.7", "grok-4.6", "grok-4.5", "grok-4.3"],
                 "keyHint": "xai-...",
                 "keyUrl": "https://console.x.ai",
-                "where": "Em console.x.ai → API Keys → Create API Key."
+                "where": "Em console.x.ai -> API Keys -> Create API Key."
             },
             {
                 "id": "Gemini",
                 "label": "Google Gemini",
                 "protocol": "openai",
                 "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-                "models": ["gemini-2.5-pro", "gemini-2.5-flash"],
+                "models": ["gemini-4-carbon", "gemini-3.6-flash", "gemini-3.1-pro", "gemini-2.5-pro", "gemini-2.5-flash"],
                 "keyHint": "AIza...",
                 "keyUrl": "https://aistudio.google.com/apikey",
-                "where": "Em aistudio.google.com → Get API key → Create API key."
+                "where": "Em aistudio.google.com -> Get API key -> Create API key."
             },
             {
                 "id": "Meta Muse",
                 "label": "Meta (Muse API)",
                 "protocol": "openai",
-                "url": "https://api.llama.com/compat/v1/chat/completions",
-                "models": ["muse-spark", "muse-wonder", "Llama-4-Maverick-17B-128E-Instruct-FP8"],
+                "url": "https://api.meta.ai/v1/chat/completions",
+                "models": ["muse-spark-1.3", "muse-wonder-1.0", "muse-ember-1.1"],
                 "keyHint": "LLM|...",
                 "keyUrl": "https://dev.meta.ai",
-                "where": "Em dev.meta.ai → API Keys (use o endpoint compatível ou ajuste abaixo)."
+                "where": "Em dev.meta.ai -> API Keys (endpoint Meta Model API https://api.meta.ai/v1/chat/completions)."
             },
             {
                 "id": "OpenRouter",
                 "label": "OpenRouter (300+ modelos)",
                 "protocol": "openai",
                 "url": "https://openrouter.ai/api/v1/chat/completions",
-                "models": ["anthropic/claude-sonnet-4.6", "openai/gpt-5.4", "google/gemini-2.5-pro", "deepseek/deepseek-r1"],
+                "models": ["anthropic/claude-sonnet-5-6", "openai/gpt-6.3-astra", "google/gemini-3.6-flash", "x-ai/grok-4.7", "meta/muse-spark-1.3"],
                 "keyHint": "sk-or-...",
                 "keyUrl": "https://openrouter.ai/keys",
-                "where": "Em openrouter.ai → Keys → Create Key."
+                "where": "Em openrouter.ai -> Keys -> Create Key (headers HTTP-Referer e X-Title enviados automaticamente)."
             },
             {
                 "id": "LLM",
@@ -324,7 +324,7 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 "models": ["qwen2.5-coder", "llama3.3", "deepseek-r1"],
                 "keyHint": "Opcional para local",
                 "keyUrl": "",
-                "where": "No Ollama ou LM Studio local, use o endereço http://127.0.0.1:11434/v1/chat/completions (sem chave)."
+                "where": "No Ollama (porta 11434) ou LM Studio local, use http://127.0.0.1:11434/v1/chat/completions. Use modelos com suporte a tools (Qwen 2.5, Llama 3.x, Mistral)."
             }
         ],
         "harnesses": [
@@ -335,7 +335,7 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 "where": "~/.codex/<perfil>.config.toml e codex mcp add maracuja_<perfil> --url URL.",
                 "cmd": "codex mcp add maracuja_{profile} --url {url}",
                 "manualCmd": "codex mcp add maracuja_{profile} --url {url} --bearer-token-env-var MARACUJA_TOKEN",
-                "models": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-5.4", "gpt-5.3-codex"],
+                "models": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.4"],
                 "efforts": ["low", "medium", "high", "xhigh"],
                 "verbosities": ["low", "medium", "high"],
                 "defaultModel": "gpt-6.3-astra",
@@ -346,13 +346,13 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
             {
                 "id": "Claude Code",
                 "label": "Claude Code",
-                "hint": "Conecte via OAuth com claude mcp add --transport http e rode com --allowedTools enxuto.",
-                "where": "Terminal (claude mcp add --transport http maracuja-<handle> URL).",
-                "cmd": "claude mcp add --transport http maracuja-{handle} {url}",
-                "manualCmd": "claude mcp add --transport http maracuja-{handle} {url} --header \"Authorization: Bearer {token}\"",
-                "models": ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
+                "hint": "Conecte via OAuth com claude mcp add --scope user --transport http e arquivo de agente em ~/.claude/agents/.",
+                "where": "Terminal (claude mcp add) e ~/.claude/agents/maracuja-<handle>.md.",
+                "cmd": "claude mcp add --scope user --transport http maracuja-{handle} {url}",
+                "manualCmd": "claude mcp add --scope user --transport http maracuja-{handle} {url} --header \"Authorization: Bearer {token}\"",
+                "models": ["opus", "sonnet", "haiku", "claude-opus-5-6", "claude-sonnet-5-6"],
                 "efforts": ["low", "medium", "high", "max"],
-                "defaultModel": "claude-opus-4-6",
+                "defaultModel": "opus",
                 "defaultEffort": "high",
                 "defaultContext": 6
             },
@@ -372,37 +372,43 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
             {
                 "id": "Gemini CLI",
                 "label": "Gemini CLI",
-                "hint": "Rode o comando abaixo no terminal onde você usa o Gemini CLI (ou edite ~/.gemini/settings.json).",
-                "where": "Terminal (gemini mcp add) ou ~/.gemini/settings.json.",
-                "cmd": "gemini mcp add --transport http maracuja-{handle} {url}",
-                "manualCmd": "gemini mcp add --transport http maracuja-{handle} {url} --header \"Authorization: Bearer {token}\"",
-                "models": ["gemini-2.5-pro", "gemini-2.5-flash"],
-                "defaultModel": "gemini-2.5-pro",
+                "hint": "Conecte via OAuth com gemini mcp add --transport http --scope user e /mcp auth, com persona em GEMINI.md.",
+                "where": "Terminal (gemini mcp add), ~/.gemini/settings.json (httpUrl) e GEMINI.md.",
+                "cmd": "gemini mcp add --transport http --scope user maracuja-{handle} {url}",
+                "manualCmd": "gemini mcp add --transport http --scope user maracuja-{handle} {url} -H \"Authorization: Bearer {token}\"",
+                "models": ["gemini-3.6-flash", "gemini-3.1-pro", "gemini-2.5-pro", "gemini-2.5-flash"],
+                "defaultModel": "gemini-3.6-flash",
                 "defaultContext": 6
             },
             {
                 "id": "OpenCode",
                 "label": "OpenCode",
-                "hint": "Adicione a entrada isolada em opencode.json (do projeto ou ~/.config/opencode/opencode.json).",
-                "where": "Arquivo opencode.json na raiz do projeto ou ~/.config/opencode/opencode.json.",
-                "cmd": "{\"mcp\":{\"maracuja-{handle}\":{\"type\":\"remote\",\"url\":\"{url}\"}}}",
-                "manualCmd": "{\"mcp\":{\"maracuja-{handle}\":{\"type\":\"remote\",\"url\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}",
+                "hint": "Conecte via OAuth com opencode mcp add --global + opencode mcp auth e agente isolado em .opencode/agents/.",
+                "where": "~/.config/opencode/opencode.json e .opencode/agents/maracuja-<handle>.md.",
+                "cmd": "opencode mcp add maracuja-{handle} --url {url} --global",
+                "manualCmd": "opencode mcp add maracuja-{handle} --url {url} --global --header \"Authorization=Bearer {token}\"",
+                "models": ["anthropic/claude-sonnet-5-6", "anthropic/claude-opus-5-6", "openai/gpt-6.3-astra", "google/gemini-3.6-flash"],
+                "efforts": ["low", "medium", "high"],
+                "defaultModel": "anthropic/claude-sonnet-5-6",
+                "defaultEffort": "medium",
                 "defaultContext": 6
             },
             {
                 "id": "Cursor",
                 "label": "Cursor",
-                "hint": "Abra Cursor Settings -> Tools & MCP -> New MCP Server (suporta OAuth automático pela URL).",
-                "where": "Cursor -> Settings -> MCP (.cursor/mcp.json).",
+                "hint": "Configure .cursor/mcp.json com Streamable HTTP + OAuth nativo (Needs login) e regra em .cursor/rules/*.mdc.",
+                "where": "~/.cursor/mcp.json (ou .cursor/mcp.json) e .cursor/rules/maracuja-<handle>.mdc.",
                 "cmd": "{\"mcpServers\":{\"maracuja-{handle}\":{\"url\":\"{url}\"}}}",
-                "manualCmd": "{\"mcpServers\":{\"maracuja-{handle}\":{\"url\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer {token}\"}}}}",
+                "manualCmd": "{\"mcpServers\":{\"maracuja-{handle}\":{\"url\":\"{url}\",\"headers\":{\"Authorization\":\"Bearer ${env:MARACUJA_TOKEN}\"}}}}",
+                "models": ["claude-sonnet-5-6", "claude-opus-5-6", "gpt-6.3-astra", "gemini-3.6-flash"],
+                "defaultModel": "claude-sonnet-5-6",
                 "defaultContext": 6
             },
             {
                 "id": "T3 Code",
                 "label": "T3 Code (MCP Gateway)",
-                "hint": "No T3 Code, abra Settings -> Tools -> Add MCP Server e informe a URL (suporta OAuth automático).",
-                "where": "T3 Code -> Settings -> Tools (todos os agentes lá dentro herdam).",
+                "hint": "Conecte o Maracujá como servidor MCP no T3 Code (Settings -> Tools) ou dispare threads via Integrações -> T3 Code.",
+                "where": "T3 Code -> Settings -> Tools -> Add MCP Server (OAuth automático).",
                 "cmd": "URL: {url} (OAuth automático)",
                 "manualCmd": "URL: {url}\nHeader Authorization: Bearer {token}",
                 "defaultContext": 6
@@ -608,19 +614,31 @@ fn default_provider_spec(provider: &str) -> (&'static str, &'static str) {
             "openai",
             "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         ),
-        "Meta Muse" => ("openai", "https://api.llama.com/compat/v1/chat/completions"),
+        "Meta Muse" => ("openai", "https://api.meta.ai/v1/chat/completions"),
         "OpenRouter" => ("openai", "https://openrouter.ai/api/v1/chat/completions"),
         _ => ("openai", ""),
     }
 }
 
+fn is_openrouter(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| h.eq_ignore_ascii_case("openrouter.ai"))
+        })
+        .unwrap_or(false)
+}
+
 fn uses_max_completion_tokens(url: &str, model: &str) -> bool {
     let m = model.trim().to_ascii_lowercase();
+    let short = m.strip_prefix("openai/").unwrap_or(&m);
     url.contains("api.openai.com")
-        || m.starts_with("gpt-5")
-        || m.starts_with("o1")
-        || m.starts_with("o3")
-        || m.starts_with("o4")
+        || short.starts_with("gpt-5")
+        || short.starts_with("gpt-6")
+        || short.starts_with("o1")
+        || short.starts_with("o3")
+        || short.starts_with("o4")
 }
 
 async fn ping_model(
@@ -655,6 +673,11 @@ async fn ping_model(
             body["max_tokens"] = json!(16);
         }
         let mut r = client.post(url).json(&body);
+        if is_openrouter(url) {
+            r = r
+                .header("HTTP-Referer", "https://maracuja.cc")
+                .header("X-Title", "Maracuja");
+        }
         if !key.is_empty() {
             r = r.bearer_auth(key);
         }
@@ -1424,7 +1447,7 @@ fn build_context_and_tools(db: &Connection, job: &ModelJob) -> Result<BuiltConte
             let n = t["name"].as_str().unwrap_or("");
             if matches!(
                 n,
-                "maracuja_create" | "maracuja_delegate" | "maracuja_submit"
+                "maracuja_create" | "maracuja_edit" | "maracuja_delegate" | "maracuja_submit"
             ) && bot.abilities.allows(n)
             {
                 avail_tools.push(t.clone());
@@ -1488,6 +1511,11 @@ async fn call_openai_turn(
         .post(url)
         .timeout(Duration::from_secs(55))
         .json(&payload);
+    if is_openrouter(url) {
+        req = req
+            .header("HTTP-Referer", "https://maracuja.cc")
+            .header("X-Title", "Maracuja");
+    }
     if !key.is_empty() {
         req = req.bearer_auth(key);
     }
@@ -1529,11 +1557,15 @@ async fn call_anthropic_turn(
     let mut payload = json!({
         "model": model,
         "max_tokens": 900,
-        "system": system,
+        "system": [{
+            "type": "text",
+            "text": system,
+            "cache_control": {"type": "ephemeral"}
+        }],
         "messages": messages
     });
     if !mcp_tools.is_empty() {
-        let defs: Vec<Value> = mcp_tools
+        let mut defs: Vec<Value> = mcp_tools
             .iter()
             .map(|t| {
                 json!({
@@ -1543,6 +1575,9 @@ async fn call_anthropic_turn(
                 })
             })
             .collect();
+        if let Some(last) = defs.last_mut() {
+            last["cache_control"] = json!({"type": "ephemeral"});
+        }
         payload["tools"] = Value::Array(defs);
     }
     let mut req = client
@@ -1578,6 +1613,12 @@ async fn call_anthropic_turn(
         }
     }
     let tokens = body["usage"]["input_tokens"].as_i64().unwrap_or(0)
+        + body["usage"]["cache_creation_input_tokens"]
+            .as_i64()
+            .unwrap_or(0)
+        + body["usage"]["cache_read_input_tokens"]
+            .as_i64()
+            .unwrap_or(0)
         + body["usage"]["output_tokens"].as_i64().unwrap_or(0);
     Ok(ModelTurn {
         text: text_parts.join("\n").trim().to_string(),
@@ -1949,4 +1990,34 @@ async fn finish_model(
         })
         .await;
     app.notify(pid);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openai_token_param_and_openrouter_host_detection() {
+        assert!(uses_max_completion_tokens(
+            "https://api.openai.com/v1/chat/completions",
+            "gpt-6.3-astra"
+        ));
+        assert!(uses_max_completion_tokens(
+            "https://openrouter.ai/api/v1/chat/completions",
+            "openai/gpt-6.3-astra"
+        ));
+        assert!(uses_max_completion_tokens("http://127.0.0.1/v1", "o4-mini"));
+        assert!(!uses_max_completion_tokens(
+            "https://api.x.ai/v1/chat/completions",
+            "grok-4.7"
+        ));
+        assert!(!uses_max_completion_tokens(
+            "https://api.meta.ai/v1/chat/completions",
+            "muse-spark-1.3"
+        ));
+        assert!(is_openrouter(
+            "https://openrouter.ai/api/v1/chat/completions"
+        ));
+        assert!(!is_openrouter("https://api.openai.com/v1/chat/completions"));
+    }
 }
