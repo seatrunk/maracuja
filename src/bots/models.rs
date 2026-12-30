@@ -1637,25 +1637,20 @@ fn build_context_and_tools(db: &Connection, job: &ModelJob) -> Result<BuiltConte
         .optional()?
         .unwrap_or_else(|| ("livre".into(), String::new(), String::new(), String::new()));
 
-    // Shared Decision Memory: recent approved decisions + open board summary
-    let mut decisions = Vec::new();
+    let assignment = decisions::assignment(db, job.pid, job.since, job.board, job.mid)?;
     let mut open_tasks = Vec::new();
-    if let Ok(mut q) =
-        db.prepare("SELECT payload FROM tasks WHERE pid=? ORDER BY rowid DESC LIMIT 25")
-        && let Ok(rows) = q.query_map([job.pid], |r| r.get::<_, String>(0))
-    {
-        for raw in rows.flatten() {
-            if let Ok(t) = serde_json::from_str::<Value>(&raw) {
-                let id = t["id"].as_str().unwrap_or("");
-                let title = t["title"].as_str().unwrap_or("");
-                let status = t["status"].as_str().unwrap_or("");
-                let owner = t["owner"].as_str().unwrap_or("");
-                if status == "done" && decisions.len() < 5 {
-                    decisions.push(format!("- {id}: {title}"));
-                } else if status != "done" && open_tasks.len() < 10 {
-                    open_tasks.push(format!("- {id} [{status}] ({owner}): {title}"));
-                }
-            }
+    if job.board {
+        let mut q=db.prepare_cached(
+            "SELECT payload FROM tasks WHERE pid=? AND source>? AND json_extract(payload,'$.status')!='done'
+             ORDER BY rowid DESC LIMIT 10")?;
+        for raw in q.query_map(params![job.pid, job.since], |r| r.get::<_, String>(0))? {
+            let t: Value =
+                serde_json::from_str(&raw?).map_err(|_| Error(500, "Tarefa inválida."))?;
+            let id = t["id"].as_str().unwrap_or_default();
+            let title = t["title"].as_str().unwrap_or_default();
+            let status = t["status"].as_str().unwrap_or_default();
+            let owner = t["owner"].as_str().unwrap_or_default();
+            open_tasks.push(format!("- {id} [{status}] ({owner}): {title}"));
         }
     }
 
@@ -1685,10 +1680,10 @@ fn build_context_and_tools(db: &Connection, job: &ModelJob) -> Result<BuiltConte
             }
         }
     }
-    if !decisions.is_empty() {
-        sys.push_str("\nDecisões recentes aprovadas no projeto:\n");
-        sys.push_str(&decisions.join("\n"));
-        sys.push('\n');
+    if !assignment.is_null() {
+        sys.push_str(&format!(
+            "\nTarefa e decisões vigentes desta área: {assignment}\n"
+        ));
     }
     if !open_tasks.is_empty() {
         sys.push_str("\nTarefas abertas no quadro:\n");

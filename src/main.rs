@@ -3,6 +3,7 @@ mod auth;
 mod board;
 mod bots;
 mod channels;
+mod decisions;
 mod github;
 mod limits;
 mod mail;

@@ -562,9 +562,9 @@ pre{font:14px/22px ui-monospace,monospace;color:var(--meio);white-space:pre-wrap
 .taskEdit textarea{width:100%;padding:10px 12px;border-radius:8px;background:var(--papel);border:1px solid #17150e26;color:var(--semente);font:inherit;line-height:22px;resize:vertical;min-height:92px}
 .taskEdit textarea:focus{outline:2px solid var(--semente);outline-offset:1px}
 .taskEdit fieldset{display:flex;flex-wrap:wrap;gap:6px}
-.taskEdit label{display:inline-flex;align-items:center;padding:5px 12px;border-radius:999px;background:var(--papel);border:1px solid #17150e22;font-size:13px;font-weight:600;color:var(--casca);cursor:pointer}
-.taskEdit label input{position:absolute;opacity:0;pointer-events:none}
-.taskEdit label:has(:checked){background:var(--semente);border-color:var(--semente);color:var(--maracuja)}
+.taskEdit fieldset label{display:inline-flex;align-items:center;padding:5px 12px;border-radius:999px;background:var(--papel);border:1px solid #17150e22;font-size:13px;font-weight:600;color:var(--casca);cursor:pointer}
+.taskEdit fieldset label input{position:absolute;opacity:0;pointer-events:none}
+.taskEdit fieldset label:has(:checked){background:var(--semente);border-color:var(--semente);color:var(--maracuja)}
 .taskEditOps{display:flex;justify-content:flex-end;align-items:center;gap:14px}
 .provGroup{display:grid;gap:8px;margin-top:14px}
 .provGroup h3{font-size:13px;line-height:17px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--casca);margin:0}
@@ -583,3 +583,20 @@ pre{font:14px/22px ui-monospace,monospace;color:var(--meio);white-space:pre-wrap
 .langBtn:active{transform:scale(.96)}
 .flagIc{width:17px;height:11.5px;border-radius:2px;flex:none;display:block;box-shadow:0 0 0 .5px #0004}
 .projectPicker{padding:10px 0 10px}
+
+#new .field{display:block;margin-top:8px;font-size:13px;color:var(--meio)}
+#new .field input{font-size:15px}
+.decide .adjustForm{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px 24px;max-height:55dvh;overflow:auto}
+.adjustForm>textarea,.adjustForm>.decisionFields{grid-column:1/-1;width:100%}
+.adjustForm>.actions{grid-column:2;justify-self:end}
+.decisionFields{display:grid;gap:12px;min-width:0;padding:12px 0}
+.decisionFields .field{min-width:0}
+.decisionFields .main{justify-self:start}
+.decisionRow{overflow-wrap:anywhere;border-bottom:1px solid #17150e26;padding:6px 0 12px}
+.decisionRow summary{font-weight:600;cursor:pointer;padding:6px 0}
+.decisionRow b{display:block;margin:6px 0}
+.decisionRow .note{margin-top:8px}
+@media(max-width:680px){
+  .decide .adjustForm{grid-template-columns:1fr}
+  .adjustForm>.actions{grid-column:1;justify-self:start}
+}

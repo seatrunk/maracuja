@@ -219,6 +219,7 @@ fn tasks(db: &Connection, bot: &Bot, id: Option<&str>) -> Result<Value> {
             .as_array()
             .ok_or(Error(500, "Histórico inválido."))?;
         rows.push(json!({"id":t["id"],"title":t["title"],"tag":t["tag"],"status":t["status"],"owner":t["owner"],
+           "area":t["area"],"decisions":decisions::active(db,bot.pid,bot.since,&t)?,
            "version":history.len(),"revision":history.iter().rev().find(|h|h["action"]=="revise").map(|h|&h["note"])}));
     }
     Ok(json!({"tasks":rows}))
@@ -320,7 +321,13 @@ fn wakeup(db: &Connection, bot: &Bot, a: &Value) -> Result<(Value, bool)> {
         } else {
             Vec::new()
         };
+        let assignment = if task.is_some() {
+            decisions::assignment(db, bot.pid, bot.since, bot.board, mid)?
+        } else {
+            Value::Null
+        };
         mentions.push(json!({
+            "taskTitle":assignment["title"],"area":assignment["area"],"decisions":assignment["decisions"],
             "id": mid,
             "channelId": ch_id,
             "channel": ch_name,
@@ -376,6 +383,7 @@ fn wakeup(db: &Connection, bot: &Bot, a: &Value) -> Result<(Value, bool)> {
                 "tag": t["tag"],
                 "status": t["status"],
                 "owner": t["owner"],
+                "area": t["area"],
                 "version": hist_len
             }));
         }

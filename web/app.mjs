@@ -978,6 +978,11 @@ async function refresh(){
   if(view==='board'||view==='chat')renderBoard()
   else settings()
   if(openView?.root.isConnected)openView.draw()
+  const areas=[...new Set(currentRules().filter(d=>!d.revoked).map(d=>d.area))]
+  if(areaOptions.dataset.stamp!==JSON.stringify(areas)){
+    areaOptions.dataset.stamp=JSON.stringify(areas)
+    areaOptions.replaceChildren(...areas.map(v=>new Option(v,v)))
+  }
   updateContact()
   updatePairing()
   if(view==='chat')renderMessages()
@@ -1099,6 +1104,76 @@ function closeAdjust(){
   updateSheet()
   ;($('#decide [data-act=adjust]')||$('#detail-title')).focus({preventScroll:true})
 }
+const decisionKey=d=>d.task+'-'+d.origin
+function currentRules(){
+  const rules=new Map()
+  for(const d of state?.decisions||[]){
+    const key=decisionKey(d)
+    if(!rules.has(key)||d.version>rules.get(key).version)rules.set(key,d)
+  }
+  return [...rules.values()]
+}
+const areaOptions=el('datalist')
+areaOptions.id='decisionAreas'
+document.body.append(areaOptions)
+function areaField(value=''){
+  const field=formField('Área da tarefa',value,'Ex. Login')
+  field.input.maxLength=48
+  field.input.setAttribute('list',areaOptions.id)
+  return field
+}
+function decisionInputs(d){
+  const area=areaField(d.area)
+  const rule=formField('Regra',d.rule,'O que vale nas próximas tarefas?')
+  const reason=formField('Motivo',d.reason,'Por que a equipe decidiu assim?')
+  const fields=el('div','','decisionFields')
+  fields.append(area.label,rule.label,reason.label)
+  rule.input.maxLength=reason.input.maxLength=800
+  const read=()=>{
+    for(const {input} of [area,rule,reason]){
+      if(!input.value.trim()){input.focus();showError('Preencha área, regra e motivo.');return null}
+    }
+    return {area:area.input.value,rule:rule.input.value,reason:reason.input.value}
+  }
+  return {fields,read,rule:rule.input,area:area.input}
+}
+function decisionPanel(t,rules){
+  const block=section('Decisões do projeto')
+  for(const d of rules){
+    const same=x=>decisionKey(x)===decisionKey(d)
+    const versions=state.decisions.filter(same)
+    const details=disclosure(d.area+' · '+(d.revoked?'Revogada':'v'+d.version)+' · '+d.task)
+    details.className='decisionRow'
+    details.open=!d.revoked
+    const versionLine=v=>el('p','v'+v.version+' · '+v.author+' · '+new Date(v.created).toLocaleString(),'note')
+    if(!d.revoked)details.append(el('b',d.rule),el('p',d.reason,'text'))
+    details.append(versionLine(d))
+    if(versions.length>1)details.append(disclosure('Versões anteriores',...versions.slice(1).flatMap(v=>[versionLine(v),el('b',v.rule),el('p',v.reason,'text')])))
+    const ops=el('div','','actions')
+    if(t.id!==d.task)ops.append(button('Ver origem',()=>openTask(d.task)))
+    else if(state.admin&&!d.revoked){
+      const update=(action,data)=>command({action,id:t.id,version:t.history.length,decision:{origin:d.origin,version:d.version,...data}})
+      const replace=button('Substituir',()=>{
+        const editor=decisionInputs(d)
+        const save=button('Salvar versão',async()=>{
+          const data=editor.read()
+          if(data&&await update('replaceDecision',data))editor.fields.remove()
+        },'main')
+        editor.fields.append(save,button('Cancelar',()=>{editor.fields.remove();ops.hidden=false}))
+        ops.hidden=true
+        details.append(editor.fields)
+        editor.rule.focus()
+      })
+      const revoke=button('Revogar',()=>{
+        if(confirm('Revogar esta decisão para as próximas tarefas? O histórico será mantido.'))update('revokeDecision',{})
+      })
+      ops.append(replace,revoke)
+    }
+    details.append(ops)
+    block.append(details)
+  }
+  return block
+}
 function openAdjust(t){
   const form=el('form')
   const field=el('textarea')
@@ -1108,17 +1183,30 @@ function openAdjust(t){
   const send=el('button','Enviar ajuste','main')
   const row=el('div','','actions')
   row.append(send,button('Cancelar',closeAdjust))
-  form.append(field,row)
+  form.className='adjustForm'
+  const saveRule=checkbox('Guardar como decisão')
+  const editor=decisionInputs({area:t.area||''})
+  editor.fields.hidden=true
+  saveRule.input.onchange=()=>{
+    editor.fields.hidden=!saveRule.input.checked
+    if(!editor.fields.hidden){
+      if(!editor.rule.value)editor.rule.value=field.value
+      ;(editor.area.value?editor.rule:editor.area).focus()
+    }
+  }
+  form.append(field,...(state.admin?[saveRule.label,editor.fields]:[]),row)
   const entry={form,field,version:t.history.length,sending:false}
   form.onsubmit=async e=>{
     e.preventDefault()
     if(submitting)return
     if(!field.value.trim())return field.focus()
+    const decision=saveRule.input.checked?editor.read():undefined
+    if(decision===null)return
     const open=sheet
     open.acting=true
     clearProblem()
     entry.sending=field.readOnly=true
-    const ok=await command({id:t.id,action:'revise',version:entry.version,text:field.value})
+    const ok=await command({id:t.id,action:'revise',version:entry.version,text:field.value,decision})
     entry.sending=field.readOnly=false
     open.acting=false
     if(ok)adjusting.delete(t.id)
@@ -1149,10 +1237,11 @@ for(const tag of tags){
 const newFoot=el('div','','foot')
 const newChannel=el('span','','grow')
 newFoot.append(newChannel,el('button','Criar','main'))
-creation.append(newTitle,newTag,newFoot)
+const newArea=areaField()
+creation.append(newTitle,newTag,newArea.label,newFoot)
 function toggleCreation(open){
   creation.classList.toggle('on',open)
-  newTag.hidden=newFoot.hidden=!open
+  newArea.label.hidden=newTag.hidden=newFoot.hidden=!open
 }
 toggleCreation(false)
 creation.addEventListener('focusin',()=>toggleCreation(true))
@@ -1160,7 +1249,7 @@ creation.onsubmit=e=>{
   e.preventDefault()
   const text=newTitle.value
   if(!text.trim())return newTitle.focus()
-  command({action:'create',text,tag:new FormData(creation).get('tag')},id=>{
+  command({action:'create',text,area:newArea.input.value,tag:new FormData(creation).get('tag')},id=>{
     if(newTitle.value!==text)return
     creation.reset()
     toggleCreation(false)
@@ -1494,14 +1583,15 @@ function toggleTaskEdit(open){
   const saveBtn=el('button','Salvar alterações','main')
   const cancelBtn=button('Cancelar',()=>toggleTaskEdit(false))
   ops.append(cancelBtn,saveBtn)
-  form.append(el('h3','Editar cartão'),area,field,ops)
+  const taskArea=areaField(t.area)
+  form.append(el('h3','Editar cartão'),area,field,taskArea.label,ops)
   form.onsubmit=async e=>{
     e.preventDefault()
     const nextText=area.value.trim()
     if(!nextText)return area.focus()
     const nextTag=new FormData(form).get('tag')
     saveBtn.disabled=true
-    await act('edit',{text:nextText,tag:nextTag})
+    await act('edit',{text:nextText,tag:nextTag,area:taskArea.input.value})
     if(sheet){
       saveBtn.disabled=false
       if(!$('#problem').textContent){
@@ -1518,7 +1608,7 @@ function toggleTaskEdit(open){
 }
 function drawSheet(){
   const t=sheet.task,status=statusOf(t)
-  $('#kind').textContent=t.tag||'Produto'
+  $('#kind').textContent=[t.tag||'Produto',t.area].filter(Boolean).join(' · ')
   $('#detail-title').textContent=t.title
   $('#detail-title').className=t.title.length>120?'long':''
   const focused=dialog.contains(document.activeElement)
@@ -1569,6 +1659,8 @@ function drawSheet(){
     content.push(el('p',proposal.note,'text'+(proposal.note.length>400?' long':'')),end)
     return update(section(proposal.actor==='GitHub'?'Aviso do GitHub':'Proposta de '+plan(proposal.actor),...content))
   }])
+  const rules=currentRules().filter(d=>d.task===t.id||(!d.revoked&&d.area.toLowerCase()===t.area?.toLowerCase()))
+  if(rules.length)items.push(['decisions',JSON.stringify(rules),()=>decisionPanel(t,rules)])
   if(failure)items.push(['failure',String(t.history.length),()=>section('O plano não saiu',el('p',failure.note,'text'))])
   if(status==='queued'&&!readOnly()){
     const bots=state.admin?state.bots.filter(b=>b.board&&b.abilities.submit&&t.source>b.since).map(b=>['@'+b.handle,botInfo(b)]):[]

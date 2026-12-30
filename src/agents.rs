@@ -241,9 +241,12 @@ impl Providers {
             .and_then(|v| v.iter().rev().find(|x| x["action"] == "revise"))
             .and_then(|x| x["note"].as_str())
             .unwrap_or("");
-        let prompt = format!(
+        let mut prompt = format!(
             "Produza um plano em português com passos e critérios verificáveis. Apenas responda em texto, sem executar ações ou usar ferramentas.\nTarefa: {title}\nAjuste solicitado: {revision}"
         );
+        if let Some(rules) = t["decisions"].as_array().filter(|v| !v.is_empty()) {
+            prompt.push_str(&format!("\nDecisões vigentes desta área: {}", json!(rules)));
+        }
         if self.remote.selected(agent) {
             return tokio::time::timeout(
                 Duration::from_secs(300),

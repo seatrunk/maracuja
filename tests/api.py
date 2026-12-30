@@ -908,6 +908,57 @@ print('ok')
                 time.sleep(.03)
             self.assertEqual(db.execute("SELECT parent FROM bot_replies ORDER BY message").fetchall(),[(m,) for m,_ in rows])
 
+    def test_decisions_follow_area_project_and_access(self):
+        one=self.register("writer",platform="Claude Code")
+        two=self.register("reviewer",platform="Codex")
+        chat=self.register("chat-only",board=False,platform="MCP")
+        old=self.command("create",text="Ajustar login")["id"]
+        self.command("delegate",id=old,agent="@writer",version=0)
+        self.tool(one,"submit",id=old,version=1,text="Implementado",requestId="s1")
+        rule=dict(area="Login",rule="Preservar o foco",reason="Evitar perder o código.")
+        self.command("revise",400,id=old,version=2,text="Mudar campo",decision=dict(rule,reason=" "))
+        self.assertEqual(self.req()["decisions"],[])
+        self.command("revise",id=old,version=2,text="Ajuste privado deste cartão",decision=rule)
+        item,=self.req()["decisions"]
+        self.assertEqual([item["version"],item["author"],item["task"],item["origin"]],[1,"admin",old,3])
+        self.assertEqual(self.tool(one,"memory_read")["entries"],[])
+        self.stop(self.app)
+        self.start()
+        next_id=self.command("create",text="Exibir tempo restante",area=" login ")["id"]
+        self.command("delegate",id=next_id,agent="@reviewer",version=0)
+        def packet():
+            wk=self.tool(two,"wakeup")
+            return next(m for m in wk["mentions"] if m["task"]==next_id)
+        self.assertEqual(packet()["decisions"][0]["rule"],rule["rule"])
+        self.assertNotIn("Ajuste privado",json.dumps(packet()))
+        self.assertEqual(self.tool(two,"tasks",id=next_id)["tasks"][0]["decisions"],packet()["decisions"])
+        self.command("message",text="@chat-only @reviewer Oi")
+        self.assertNotIn(rule["rule"],json.dumps(self.tool(chat,"wakeup")))
+        other=self.command("create",text="Faturamento",area="Pedidos")["id"]
+        self.command("delegate",id=other,agent="@reviewer",version=0)
+        self.assertEqual(self.tool(two,"tasks",id=other)["tasks"][0]["decisions"],[])
+        self.assertFalse(any(m.get("decisions") for m in self.tool(two,"wakeup")["mentions"] if m.get("task")!=next_id))
+        change=dict(rule,rule="Não limpar o campo",origin=3,version=1)
+        self.command("replaceDecision",id=old,version=3,decision=change)
+        self.command("replaceDecision",409,id=old,version=3,decision=change)
+        self.assertEqual([d["rule"] for d in packet()["decisions"]],[change["rule"]])
+        self.assertEqual(packet()["decisions"][0]["version"],2)
+        pid=self.req("projects",dict(action="create",name="Outro projeto"))["id"]
+        header={"X-Maracuja-Project":str(pid)}
+        self.assertEqual(self.req(**header)["decisions"],[])
+        self.req("commands",dict(action="revokeDecision",id=old,version=3,decision=dict(origin=3,version=2)),404,**header)
+        admin=self.cookie
+        self.login("membro", self.req("invite",dict(role="member"))["code"])
+        self.command("revokeDecision",403,id=old,version=3,decision=dict(origin=3,version=2))
+        self.cookie=admin
+        self.req("bots",dict(action="restrict",handle="reviewer"))
+        self.assertFalse(packet().get("decisions"))
+        self.command("revokeDecision",id=old,version=3,decision=dict(origin=3,version=2))
+        self.assertEqual([v["version"] for v in self.req()["decisions"]],[3,2,1])
+        self.assertTrue(self.req()["decisions"][0]["revoked"])
+        self.assertEqual(self.tool(one,"tasks",id=next_id)["tasks"][0]["decisions"],[])
+        self.command("replaceDecision",409,id=old,version=3,decision=dict(change,version=3))
+
     def test_bot_members(self):
         a=self.register("ana-bot")
         b=self.register("bia-bot",platform="Grok Bot")

@@ -3580,6 +3580,75 @@ def fruits(browser,url,width):
     print('OK maracujás',width)
 
 
+def collective(browser,url,width):
+    errors=[]
+    admin=Person(url,"Lia")
+    a=admin.post("bots",action="add",handle="writer",board=True,platform="Claude Code")["token"]
+    b=admin.post("bots",action="add",handle="reviewer",board=True,platform="Codex")["token"]
+    key=admin.act("create",text="Ajustar login")
+    admin.act("delegate",id=key,version=0,agent="@writer")
+    call(url,a,"submit",id=key,version=1,requestId="draft",text="Primeira versão")
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    panel=p.locator("dialog")
+    def show(task,status):
+        if panel.is_visible():
+            p.click('#close')
+        if width<=860:
+            p.click(f'[role=tab][data-tab={status}]')
+        p.locator(f'#board [data-open="{task}"]').first.click()
+        expect(p.locator('#ref')).to_have_text(task)
+    def click(label):
+        panel.get_by_role('button',name=label,exact=True).click()
+    show(key,"review")
+    click("Pedir ajuste")
+    panel.get_by_label("Ajuste para "+key).fill("O formulário perdeu o foco")
+    panel.get_by_label("Guardar como decisão").check()
+    panel.get_by_label("Área da tarefa").fill("Login")
+    panel.get_by_label("Regra",exact=True).fill("Mantenha o valor e o foco do código.")
+    panel.get_by_label("Motivo",exact=True).fill("Evitar redigitação.")
+    assert not p.evaluate(OVERFLOW)
+    click("Enviar ajuste")
+    expect(panel.locator(".decisionRow")).to_contain_text("Evitar redigitação.")
+    p.click("#close")
+    if width<=860:
+        p.click('[role=tab][data-tab=queued]')
+    p.locator("#new textarea").fill("Exibir tempo restante")
+    p.locator("#new").get_by_label("Área da tarefa").fill("Login")
+    p.locator("#new").get_by_role("button",name="Criar").click()
+    show("MAR-2","queued")
+    expect(panel.locator(".decisionRow")).to_contain_text("Mantenha o valor")
+    p.wait_for_timeout(650)
+    panel.get_by_role("button",name="Passar para @reviewer").click()
+    expect(panel.locator('#decide')).to_contain_text("Com @reviewer")
+    msg,=call(url,b,"wakeup")["mentions"]
+    assert msg["decisions"][0]["rule"]=="Mantenha o valor e o foco do código."
+    assert "O formulário perdeu o foco" not in str(msg)
+    call(url,b,"submit",id="MAR-2",version=1,requestId="draft",text="Tempo visível")
+    expect(panel.locator("#decide")).to_contain_text("Aguardando decisão")
+    assert not p.evaluate(OVERFLOW)
+    click("Ver origem")
+    expect(p.locator('#ref')).to_have_text(key)
+    click("Substituir")
+    panel.get_by_label("Regra",exact=True).fill("Preservar também a seleção")
+    click("Salvar versão")
+    expect(panel.locator(".decisionRow")).to_contain_text("v2")
+    p.once("dialog",lambda d:d.accept())
+    click("Revogar")
+    expect(panel.locator(".decisionRow")).to_contain_text("Revogada")
+    assert not p.evaluate(OVERFLOW)
+    p.click("#close")
+    visit(p,"agents")
+    p.locator(".uCard").filter(has_text="@reviewer").get_by_role("button",name="Gerenciar").click()
+    expect(panel.get_by_label("Instalar e iniciar o acionador")).to_have_value(f"maracuja watch install {url} reviewer codex")
+    click("Gerar código de conexão")
+    expect(panel.get_by_label("Código de uso único · 5 minutos")).to_have_value(re.compile("^[a-f0-9]{64}$"))
+    assert not p.evaluate(OVERFLOW)
+    p.context.close()
+    assert not errors,errors
+    print("OK collective",width)
+
+
 def native(browser,url,width):
     errors=[]
     admin=Person(url,"Lia")
@@ -3696,7 +3765,7 @@ def server(width,empty,fake_cli=False):
             process.wait()
 
 
-scenes={scene.__name__:scene for scene in (native,strips,lanes,holders,window,sheet,decision,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
+scenes={scene.__name__:scene for scene in (collective,native,strips,lanes,holders,window,sheet,decision,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
 widths=[int(arg) for arg in sys.argv[1:] if arg.isdigit()] or [1440,820,390]
 chosen=[scenes[arg] for arg in sys.argv[1:] if not arg.isdigit()] or list(scenes.values())
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:
