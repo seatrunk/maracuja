@@ -1172,16 +1172,37 @@ const columns=Object.keys(statuses).map((status,index)=>{
   const head=el('h2'),title=el('b',statuses[status]+' ','grow'),count=el('span')
   title.append(count)
   head.append(scene(index),title)
-  root.append(head)
+  const cue=el('div','','colCue'),cueBtn=el('button','','colScrollBtn'),cueText=el('span','Mais abaixo')
+  cueBtn.type='button'
+  const cueIc=svg('svg',{viewBox:'0 0 20 20','aria-hidden':'true'})
+  svg('path',{d:'m5.5 7.5 4.5 5 4.5-5'},cueIc)
+  cueBtn.append(cueIc,cueText)
+  cueBtn.onclick=()=>root.scrollBy({top:Math.round(root.clientHeight*.72),behavior:'smooth'})
+  cue.append(cueBtn)
+  root.append(head,cue)
   $('#board').append(root)
-  return {status,root,head,name:title.firstChild,count}
+  const col={status,root,head,name:title.firstChild,count,cue,cueText}
+  root.addEventListener('scroll',()=>syncColCue(col),{passive:true})
+  return col
 })
+function syncColCue({root,cueText}){
+  const below=root.scrollHeight-root.scrollTop-root.clientHeight
+  if(below>14){
+    const cut=root.scrollTop+root.clientHeight-8
+    let rem=0
+    for(const c of root.querySelectorAll('.card'))if(c.offsetTop+c.offsetHeight>cut)rem++
+    setText(cueText,rem>0?`Mais ${rem} abaixo`:'Mais abaixo')
+    root.dataset.more='1'
+  }else root.dataset.more=''
+}
+window.addEventListener('resize',()=>columns.forEach(syncColCue),{passive:true})
 const emptyText={queued:'Escreva aqui em cima ou transforme uma mensagem em tarefa.',working:'Ninguém pegou nada ainda.',review:'Nada para revisar.',done:'Nada concluído ainda.'}
 function renderBoard(){
   const term=query()
   const held=document.activeElement.closest('#board .card')?.dataset.open
   setText(newChannel,'Também sai em #'+state.channels[0].name)
-  for(const {status,root,head,name,count} of columns){
+  for(const col of columns){
+    const {status,root,head,name,count,cue}=col
     const tasks=state.tasks.filter(t=>statusOf(t)===status)
     const found=term?tasks.filter(matches):tasks
     const title=status==='review'&&view==='chat'?'Em revisão no projeto':statuses[status]
@@ -1200,12 +1221,30 @@ function renderBoard(){
     const hidden=status==='done'&&!term&&!allDone?Math.max(0,found.length-5):0
     const items=found.slice(0,found.length-hidden).map(t=>[t.id,JSON.stringify([t.history.length,t.title,t.tag,holderStamp(t),shownChannel(t),term]),()=>taskCard(t)])
     if(hidden)items.push(['more',String(hidden),()=>{
-      const more=el('div')
-      more.append(button(hidden===1?'Ver a outra':'Ver as outras '+hidden,()=>{
+      const more=el('div','','colMoreWrap')
+      const btn=button('',()=>{
         allDone=true
         renderBoard()
         root.querySelectorAll('.card')[5]?.focus()
-      }))
+      },'colMoreBtn')
+      const ic=svg('svg',{viewBox:'0 0 20 20','aria-hidden':'true'})
+      svg('path',{d:'m5.5 7.5 4.5 5 4.5-5'},ic)
+      btn.append(el('span','Mostrar concluídas'),el('b','+'+hidden),ic)
+      more.append(btn)
+      return more
+    }])
+    else if(status==='done'&&!term&&allDone&&found.length>5)items.push(['less','1',()=>{
+      const more=el('div','','colMoreWrap')
+      const btn=button('',()=>{
+        allDone=false
+        renderBoard()
+        root.scrollTo({top:0,behavior:'smooth'})
+      },'colMoreBtn')
+      btn.dataset.open='1'
+      const ic=svg('svg',{viewBox:'0 0 20 20','aria-hidden':'true'})
+      svg('path',{d:'m5.5 7.5 4.5 5 4.5-5'},ic)
+      btn.append(el('span','Recolher concluídas'),ic)
+      more.append(btn)
       return more
     }])
     if(!items.length&&term)items.push(none('Nada com “'+term+'”.'))
@@ -1217,10 +1256,11 @@ function renderBoard(){
         return empty
       }])
     }
-    fill(root,[head,...(status==='queued'&&!readOnly()?[creation]:[]),...items])
+    fill(root,[head,...(status==='queued'&&!readOnly()?[creation]:[]),...items,cue])
   }
   if(held&&document.activeElement===document.body)$('#board [data-open="'+held+'"]')?.focus({preventScroll:true})
   updateAges()
+  requestAnimationFrame(()=>columns.forEach(syncColCue))
 }
 function selectTab(next){
   tab=next
@@ -3627,7 +3667,8 @@ const EN_EXACT={
   'Escreva aqui em cima ou transforme uma mensagem em tarefa.':'Write above or turn a chat message into a task.',
   'Ninguém pegou nada ainda.':'Nothing in progress yet.','Nada para revisar.':'Nothing to review.','Nada concluído ainda.':'Nothing completed yet.',
   'Seu acesso a este projeto é só de leitura.':'Your access to this project is read-only.','Sem conexão. Tentando de novo.':'Offline. Reconnecting.',
-  'Entrar':'Sign in','Usuário':'Username','Senha':'Password','Tenho um convite':'I have an invite','Esqueci a senha':'Forgot password'
+  'Entrar':'Sign in','Usuário':'Username','Senha':'Password','Tenho um convite':'I have an invite','Esqueci a senha':'Forgot password',
+  'Mostrar concluídas':'Show completed','Recolher concluídas':'Collapse completed','Mais abaixo':'More below'
 }
 function translateStr(s){
   if(!s||lang!=='en')return s
@@ -3650,7 +3691,8 @@ function translateStr(s){
     [/^(\d+)ª proposta$/,'#$1 proposal'],[/^há (\d+) min$/,'$1m ago'],[/^há (\d+) h$/,'$1h ago'],
     [/^há (\d+) dias?$/,(_,n)=>n==='1'?'1d ago':n+'d ago'],[/^há instantes$/,'just now'],
     [/^Consultou (.+)$/,'Checked $1'],[/^Contato (.+)$/,'Contact $1'],[/^ontem$/,'yesterday'],[/^hoje$/,'today'],
-    [/^Mensagem em #(.+)$/,'Message in #$1'],[/^Também sai em #(.+)$/,'Also posts in #$1']
+    [/^Mensagem em #(.+)$/,'Message in #$1'],[/^Também sai em #(.+)$/,'Also posts in #$1'],
+    [/^Mais (\d+) abaixo$/,(_,n)=>n+' more below']
   ]
   for(const [re,rep] of rules)if(re.test(trimmed))return lead+trimmed.replace(re,rep)+trail
   return s

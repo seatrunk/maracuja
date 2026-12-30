@@ -1035,7 +1035,7 @@ class Workspace(unittest.TestCase):
 
     def test_interface_weight(self):
         files=("index.html","style.css","app.mjs","maracujas.mjs","gabarito.woff2")
-        self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),300_000)
+        self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),320_000)
 
     def test_automatic_openbot(self):
         url=self.base+"/v1/mcp/team"

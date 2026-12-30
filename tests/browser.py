@@ -826,7 +826,7 @@ def strips(browser,url,width):
     expect(p.locator('.done .card')).to_have_count(5)
     expect(p.locator('.done .card').first).to_contain_text('Concluída 5')
     expect(p.locator('.done .card').first).to_contain_text('hoje')
-    p.get_by_role('button',name='Ver as outras 3').click()
+    p.locator('.done .colMoreBtn').click()
     expect(p.locator('.done .card')).to_have_count(8)
     assert not p.evaluate(OVERFLOW)
 
@@ -1188,7 +1188,7 @@ def window(browser,url,width):
         p.click('#close')
 
     tab('done')
-    p.get_by_role('button',name='Ver as outras 4').click()
+    p.locator('.done .colMoreBtn').click()
     column=p.locator('.column.done')
     last=column.locator('.card').last
     last.focus()
