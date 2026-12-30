@@ -36,6 +36,8 @@ use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 struct App {
     site: Arc<site::Site>,
     db: Arc<Mutex<Connection>>,
+    data_dir: std::path::PathBuf,
+    cli_auth: bots::runtime::AuthFlows,
     snapshot: board::Cache,
     changes: broadcast::Sender<i64>,
     typing: broadcast::Sender<(i64, String)>,
@@ -178,6 +180,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         site: site.clone(),
         mail: mail::Mail::load(&site).map(Arc::new),
         db: Arc::new(Mutex::new(db)),
+        data_dir: dir.clone(),
+        cli_auth: bots::runtime::AuthFlows::default(),
         snapshot: Default::default(),
         changes: broadcast::channel(32).0,
         typing: broadcast::channel(32).0,
@@ -228,6 +232,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/api/bots/model", post(bots::configure_model))
         .route("/api/bots/grok", post(bots::configure_grok))
         .route("/api/bots/t3", post(bots::configure_t3_route))
+        .route("/api/bots/runtime/status", get(bots::runtime::status))
+        .route("/api/bots/runtime/auth", post(bots::runtime::auth_api))
         .route(
             "/api/bots/memory",
             get(bots::memory_get).post(bots::memory_manage),

@@ -2967,6 +2967,136 @@ async function memoryForm(bot){
   listWrap.append(loading(el('p'),'Carregando memória…'))
   api('bots/memory?handle='+encodeURIComponent(handle)).then(r=>{if(listWrap.isConnected)renderEntries(r.entries||[])}).catch(e=>{if(listWrap.isConnected)listWrap.replaceChildren(el('p',e.message,'error'))})
 }
+const cliDriverMap={
+  Codex:'codex',
+  'Claude Code':'claude',
+  Antigravity:'agy',
+  'Gemini CLI':'gemini',
+  OpenCode:'opencode',
+  Cursor:'cursor'
+}
+async function cliRuntimeForm(bot){
+  const handle=bot.handle
+  const cur=bot.cliRuntime
+  const hcfg=bot.profile?.harness||{}
+  const statusBox=el('div','','fields')
+  const flowBox=el('div','','fields')
+  const drvLabel=el('label','CLI oficial no servidor','field'),drvSel=el('select')
+  const modelIn=formField('Modelo (opcional)',cur?.model||hcfg.model||'','Ex. gpt-6.3-astra, opus, Gemini 4 Neon')
+  const effLabel=el('label','Esforço (opcional)','field'),effSel=el('select')
+  for(const [v,l] of [['','Padrão da CLI'],['low','low'],['medium','medium'],['high','high'],['xhigh','xhigh']])effSel.add(new Option(l,v))
+  effSel.value=cur?.effort||hcfg.effort||''
+  effLabel.append(effSel)
+  const verbLabel=el('label','Verbosidade (Codex)','field'),verbSel=el('select')
+  for(const [v,l] of [['','Padrão'],['low','low'],['medium','medium'],['high','high']])verbSel.add(new Option(l,v))
+  verbSel.value=cur?.verbosity||hcfg.verbosity||''
+  verbLabel.append(verbSel)
+  let drivers=[],pollTimer=null
+  const stopPoll=()=>{if(pollTimer){clearTimeout(pollTimer);pollTimer=null}}
+  const renderDriverHint=()=>{
+    const d=drivers.find(x=>x.id===drvSel.value)
+    if(!d){statusBox.replaceChildren();return}
+    statusBox.replaceChildren(d.installed
+      ?el('p','CLI instalada neste servidor ('+d.label+'). Login isolado em pasta exclusiva do bot.','note')
+      :el('p','CLI não instalada neste servidor. Instale no host ('+d.installHint+') ou use o motor T3 Code / chave de API.','error'))
+  }
+  const startLogin=async btn=>{
+    stopPoll()
+    btn.disabled=true
+    flowBox.replaceChildren(loading(el('p'),'Iniciando login oficial da CLI…'))
+    try{
+      await api('bots/runtime/auth',{
+        action:'start',handle,driver:drvSel.value,
+        model:modelIn.input.value.trim(),effort:effSel.value,verbosity:verbSel.value
+      })
+      pollLogin()
+    }catch(err){
+      flowBox.replaceChildren(el('p',err.message,'error'))
+      btn.disabled=false
+    }
+  }
+  const pollLogin=async()=>{
+    if(!flowBox.isConnected)return stopPoll()
+    try{
+      const r=await api('bots/runtime/auth',{action:'poll',handle})
+      if(!flowBox.isConnected)return stopPoll()
+      if(r.phase==='done'||r.signedIn){
+        stopPoll()
+        flowBox.replaceChildren(el('p','Login concluído! @'+handle+' já responde automaticamente às @menções via CLI nativa.','text'))
+        await refresh()
+        showToast('@'+handle+' autenticado na CLI nativa.')
+        return
+      }
+      if(r.phase==='failed'){
+        stopPoll()
+        flowBox.replaceChildren(el('p',r.error||'O login não foi concluído.','error'),r.outputTail&&el('pre',r.outputTail,'promptBox'))
+        return
+      }
+      const bits=[]
+      if(r.url){
+        const link=extLink(r.url,'Abrir página oficial de login')
+        link.className='main'
+        bits.push(el('p','Clique abaixo para entrar na sua conta oficial. O Maracujá não lê nem armazena sua senha.'),link)
+      }else{
+        bits.push(loading(el('p'),'Aguardando link de login da CLI oficial…'))
+      }
+      if(r.deviceCode)bits.push(copyField('Código do dispositivo (cole na página oficial)',r.deviceCode))
+      if(r.needsCodeInput&&r.url){
+        const codeIn=formField('Código exibido após autorizar','','Cole aqui o código de uso único')
+        const sendCode=button('Enviar código',async e=>{
+          const c=codeIn.input.value.trim()
+          if(!c)return showError('Cole o código exibido pela página oficial.')
+          e.currentTarget.disabled=true
+          try{
+            await api('bots/runtime/auth',{action:'submit',handle,code:c})
+            codeIn.input.value=''
+            showToast('Código enviado para a CLI.')
+          }catch(err){showError(err.message);e.currentTarget.disabled=false}
+        },'main')
+        bits.push(codeIn.label,sendCode)
+      }
+      bits.push(button('Cancelar login',async()=>{
+        stopPoll()
+        await api('bots/runtime/auth',{action:'cancel',handle}).catch(()=>{})
+        flowBox.replaceChildren(note('Login cancelado.'))
+      }))
+      flowBox.replaceChildren(...bits.filter(Boolean))
+      pollTimer=setTimeout(pollLogin,1200)
+    }catch(err){
+      stopPoll()
+      flowBox.replaceChildren(el('p',err.message,'error'))
+    }
+  }
+  const offBtn=cur&&button('Sair e apagar sessão',async e=>{
+    stopPoll()
+    const b=e.currentTarget,form=currentForm()
+    b.disabled=true
+    try{
+      await api('bots/runtime/auth',{action:'logout',handle})
+      await refresh()
+      form.close()
+      showToast('Sessão CLI de @'+handle+' encerrada e pasta isolada apagada.')
+    }catch(err){form.fail(err.message);b.disabled=false}
+  })
+  const loginBtn=button(cur?.signedIn?'Refazer login oficial':'Entrar em 1 clique (login oficial)',e=>startLogin(e.currentTarget),'main')
+  modal('Runtime CLI nativo (estilo OpenBot)','@'+handle,
+    el('p','Executa a CLI oficial sem modificações direto neste servidor em uma pasta isolada por bot, com persona e memória persistente do Maracujá.'),
+    cur&&note('Estado atual: '+cur.driver+(cur.signedIn?' · conectado':' · aguardando login')+(cur.model?' · '+cur.model:'')+' ('+cur.callsToday+' chamadas hoje)'),
+    drvLabel,statusBox,modelIn.label,effLabel,verbLabel,
+    flowBox,
+    el('p','Cada conta segue os Termos do provedor escolhido. Para uso compartilhado de equipe 24/7 no plano hospedado, prefira chave de API (BYOK).','tosNote'))
+  formBar(offBtn,button('Voltar',()=>{stopPoll();editBot(state.bots.find(x=>x.handle===handle)||bot)}),loginBtn)
+  try{
+    const res=await api('bots/runtime/status')
+    drivers=res.drivers||[]
+    for(const d of drivers)drvSel.add(new Option(d.label+(d.installed?' · instalada':' · não instalada'),d.id))
+    drvSel.value=cur?.driver||cliDriverMap[bot.platform]||'codex'
+    drvSel.onchange=renderDriverHint
+    renderDriverHint()
+  }catch(err){
+    statusBox.replaceChildren(el('p',err.message,'error'))
+  }
+}
 async function t3BotForm(bot){
   const handle=bot.handle
   const cur=bot.t3Route
@@ -3224,13 +3354,15 @@ function editBot(bot){
       }catch(err){showError(err.message);b.disabled=false}
     })))
   const t3Text=bot.t3Route?bot.t3Route.driver+(bot.t3Route.model?' · '+bot.t3Route.model:'')+(bot.t3Route.effort?' · '+bot.t3Route.effort:'')+' ('+bot.t3Route.callsToday+' chamadas hoje)':'Desativado'
+  const cliText=bot.cliRuntime?bot.cliRuntime.driver+(bot.cliRuntime.signedIn?' · conectado':' · aguardando login')+(bot.cliRuntime.model?' · '+bot.cliRuntime.model:'')+' ('+bot.cliRuntime.callsToday+' chamadas hoje)':'Desativado'
   const memText=(bot.memoryCount||0)+(bot.memoryCount===1?' entrada salva':' entradas salvas')
   modal(bot.platform+', responsável: '+bot.owner,'@'+handle,admin&&rename,
     !existing&&section('Papel, regras e perfil',listRow(['',profileText],[],(admin||mine)&&button('Configurar',()=>profileForm(bot)))),
     (admin||mine)&&section('Memória persistente',listRow(['',memText],[],button('Abrir memória',()=>memoryForm(bot)))),
     !existing&&(state.t3?.connected||bot.t3Route)&&section('Motor automático via T3 Code (1 clique)',listRow(['',t3Text],[],(admin||mine)&&button(bot.t3Route?'Configurar':'Ativar',()=>t3BotForm(bot)))),
+    !existing&&section('Runtime CLI nativo no servidor (login 1-clique)',listRow(['',cliText],[],(admin||mine)&&button(bot.cliRuntime?'Gerenciar':'Conectar CLI',()=>cliRuntimeForm(bot)))),
     !existing&&section('API de modelo (BYOK)',listRow(['',modelText],[],(admin||mine)&&button(bot.model?'Configurar':'Conectar modelo',()=>modelForm(bot)))),
-    !bot.model&&!bot.t3Route&&section('Conexão e arquivos prontos',...connection(handle,bot.platform,null,bot.profile)),
+    !bot.model&&!bot.t3Route&&!bot.cliRuntime?.signedIn&&section('Conexão e arquivos prontos',...connection(handle,bot.platform,null,bot.profile)),
     (admin||mine)&&section('Conexões e tokens ativos',
       el('p','Cada cliente OAuth (terminal, ChatGPT, rotina na nuvem) recebe um token próprio sem desconectar os demais.','note'),
       ...tokenRows,
@@ -3279,7 +3411,11 @@ function botCard(bot){
   card.onpointerleave=()=>av.spin(false)
   const chips=el('div','','chips')
   chips.append(el('span',bot.board?'Canal e tarefas':'Só canal','chip m'))
-  const hChip=bot.t3Route?('T3 · '+bot.t3Route.driver+(bot.t3Route.model?' · '+bot.t3Route.model:'')):(bot.profile?.harness?.model?[bot.profile.harness.model,bot.profile.harness.effort].filter(Boolean).join(' · '):'')
+  const hChip=bot.t3Route
+    ?('T3 · '+bot.t3Route.driver+(bot.t3Route.model?' · '+bot.t3Route.model:''))
+    :(bot.cliRuntime?.signedIn
+      ?('CLI · '+bot.cliRuntime.driver+(bot.cliRuntime.model?' · '+bot.cliRuntime.model:''))
+      :(bot.profile?.harness?.model?[bot.profile.harness.model,bot.profile.harness.effort].filter(Boolean).join(' · '):''))
   if(hChip)chips.append(el('span',hChip,'chip y'))
   if(bot.automatic)chips.append(el('span','Responde sozinho','chip g'))
   if(bot.memoryCount)chips.append(el('span',bot.memoryCount+(bot.memoryCount===1?' memória':' memórias'),'chip m'))
