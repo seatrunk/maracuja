@@ -20,6 +20,8 @@ import urllib.parse
 
 
 class Provider(http.server.BaseHTTPRequestHandler):
+    pairing_code = "AUTO-TESTONLY1234"
+
     def log_message(self, *args):
         pass
 
@@ -75,7 +77,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
         if self.path == "/oauth/mcp/decision":
             dec = data.get("decision", {})
             auth = data.get("authorization", {})
-            if dec.get("_tag") != "pairing-code" or dec.get("code") != "AUTO-Q8RZ3NWD5KTC" or dec.get("access") != "auto":
+            if dec.get("_tag") != "pairing-code" or dec.get("code") != self.pairing_code or dec.get("access") != "auto":
                 return self.reply({"message": "The code is invalid or expired."}, 400)
             self.server.t3_auth = auth
             self.server.calls.append(("t3:oauth_decision", dec))
@@ -1825,7 +1827,7 @@ class Workspace(unittest.TestCase):
         prov_ids = {p["id"] for p in cat["providers"]}
         self.assertTrue({"OpenAI", "Anthropic", "xAI", "Gemini", "Meta Muse", "OpenRouter", "LLM"} <= prov_ids)
         harness_ids = {h["id"] for h in cat["harnesses"]}
-        self.assertTrue({"Claude Code", "Codex", "Gemini CLI", "Antigravity", "OpenCode", "Cursor", "T3 Code"} <= harness_ids)
+        self.assertTrue({"Claude Code", "Codex", "Antigravity", "OpenCode", "Cursor", "T3 Code"} <= harness_ids)
         self.assertTrue(any(p["id"] == "pm" for p in cat["presets"]))
 
         for handle, platform in [
@@ -1943,7 +1945,7 @@ class Workspace(unittest.TestCase):
         # Connect real T3 Code MCP server using one-time approval code (automatic OAuth + PKCE exchange)
         conn_res = self.req("t3", dict(
             action="connect", name="T3 Code",
-            url=self.base + "/t3code/mcp", token="AUTO-Q8RZ3NWD5KTC",
+            url=self.base + "/t3code/mcp", token=Provider.pairing_code,
         ))
         self.assertTrue(conn_res["connected"])
         self.assertIn("t3_create_threads", conn_res["tools"])
@@ -1952,6 +1954,10 @@ class Workspace(unittest.TestCase):
 
         # Human creates a task and dispatches it directly to T3 Code (resolves project by title + maps claude -> claudeAgent)
         task_id = self.req("commands", dict(action="create", text="Implementar cache"))["id"]
+        self.req("t3", dict(
+            action="dispatch", taskId=task_id, project="maracujá",
+            provider="Gemini CLI", prompt="Implementar cache", requestId="retired-cli",
+        ), 400)
         run = self.req("t3", dict(
             action="dispatch", taskId=task_id, project="maracujá",
             provider="claude", prompt="Implementar cache em src/board.rs", requestId="hum-1",
@@ -2398,7 +2404,8 @@ class Workspace(unittest.TestCase):
         self.assertEqual(provs["Meta Muse"]["models"][0], "muse-spark-1.3")
 
         harnesses = {h["id"]: h for h in cat["harnesses"]}
-        self.assertIn("--scope user", harnesses["Gemini CLI"]["cmd"])
+        self.assertNotIn("Gemini CLI", harnesses)
+        self.assertIn("agy mcp add", harnesses["Antigravity"]["cmd"])
         self.assertIn("opencode mcp add", harnesses["OpenCode"]["cmd"])
         self.assertIn("models", harnesses["OpenCode"])
         self.assertIn("models", harnesses["Cursor"])
@@ -2575,10 +2582,11 @@ class Workspace(unittest.TestCase):
         self.assertEqual(len(self.req("bots/memory?handle=gpt-web", method="GET")["entries"]), 1)
 
         # 4. 1-Click T3 Code auto-bot: mention -> t3_create_threads + wait + read -> auto reply; 2nd mention reuses thread via t3_thread_send
-        self.req("t3", dict(action="connect", name="T3 Code", url=self.base + "/t3code/mcp", token="AUTO-Q8RZ3NWD5KTC"))
+        self.req("t3", dict(action="connect", name="T3 Code", url=self.base + "/t3code/mcp", token=Provider.pairing_code))
         self.req("bots", dict(action="add", handle="starman", displayName="Starman", platform="Codex", board=True))
         self.req("bots/profile", dict(handle="starman", preset="pesquisador", role="Estrategista", rules="Curto", tone="Calmo"))
         self.req("bots/memory", dict(action="set", handle="starman", key="modelo", value="gpt-6.3-astra"))
+        self.req("bots/t3", dict(action="enable", handle="starman", driver="gemini"), 400)
         self.req("bots/t3", dict(action="enable", handle="starman", driver="codex", model="gpt-6.3-astra", effort="high"))
 
         self.req("commands", dict(action="message", text="@starman qual o status?"))
@@ -2619,6 +2627,121 @@ class Workspace(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM bot_t3_routes WHERE handle='starman'").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT count(*) FROM mcp_oauth_refresh WHERE handle='gpt-web'").fetchone()[0], 0)
 
+    def test_only_embedded_assets_revalidate_by_content(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        self.addCleanup(conn.close)
+        for path in ("/app.mjs", "/maracujas.mjs", "/style.css", "/gabarito.woff2", "/oauth.mjs"):
+            conn.request("GET", path)
+            r = conn.getresponse()
+            self.assertEqual(r.status, 200)
+            body = r.read()
+            self.assertTrue(body)
+            tag = r.getheader("ETag")
+            self.assertTrue(tag, path)
+            self.assertEqual(r.getheader("Cache-Control"), "no-cache")
+            conn.request("GET", path, headers={"If-None-Match": '"old", ' + tag})
+            r = conn.getresponse()
+            self.assertEqual(r.status, 304)
+            self.assertEqual(r.read(), b"")
+            self.assertEqual(r.getheader("ETag"), tag)
+            conn.request("GET", path, headers={"If-None-Match": '"old"'})
+            r = conn.getresponse()
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.read(), body)
+        for path in ("/", "/api/session", "/api/state", "/api/bots/runtime/status"):
+            conn.request("GET", path, headers={"Cookie": self.cookie, "If-None-Match": "*"})
+            r = conn.getresponse()
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.getheader("Cache-Control"), "no-store")
+            self.assertIsNone(r.getheader("ETag"))
+            r.read()
+
+    def test_large_board_cache_tracks_channel_and_revision(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            with db:
+                for i in range(600):
+                    mid = db.execute("INSERT INTO messages(text,bot,created,author,pid,channel_id) VALUES('Past',0,1,'admin',1,1)").lastrowid
+                    record = dict(id=f'MAR-{i+1}', title='Task '+str(i), status='done', history=[dict(note='x'*300)], source=mid)
+                    db.execute("INSERT INTO tasks VALUES(?,?,?,1)", (record['id'], mid, json.dumps(record)))
+                db.execute("UPDATE projects SET revision=revision+1 WHERE id=1")
+        first = self.req()
+        self.assertEqual(len(first["tasks"]), 600)
+        self.assertEqual(first, self.req())
+        channel = self.req("channels", dict(action="create", name="Outra"))["id"]
+        self.assertEqual(self.req(f"state?channel={channel}")["messages"], [])
+        self.command("message", text="nova", channelId=channel)
+        self.assertEqual([m["text"] for m in self.req(f"state?channel={channel}")["messages"]], ["nova"])
+        self.assertEqual(self.req()["messages"], first["messages"])
+        self.command("create", text="nova tarefa")
+        self.assertEqual(self.req()["tasks"][0]["title"], "nova tarefa")
+
+    def test_retired_cli_never_runs_or_claims_a_session(self):
+        directory = os.path.dirname(self.db)
+        self.req("bots", dict(action="add", handle="legacy", platform="MCP"))
+        self.req("bots/memory", dict(action="set", handle="legacy", key="item", value="preservar"))
+        self.stop(self.app)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE bots SET platform='Gemini CLI' WHERE handle='legacy'")
+            db.execute("INSERT INTO bot_cli_runtimes(handle,driver,signed_in) VALUES('legacy','gemini',1)")
+            db.commit()
+        marker = os.path.join(directory, "invoked")
+        fake = os.path.join(directory, "gemini")
+        with open(fake, "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\ntouch "' + marker + '"\nexit 0\n')
+        os.chmod(fake, 0o755)
+        self.env["MARACUJA_GEMINI_BIN"] = fake
+        self.start()
+        self.assertNotIn("gemini", {d["id"] for d in self.req("bots/runtime/status")["drivers"]})
+        self.assertFalse(self.req("bots/runtime/auth", dict(action="poll", handle="legacy"))["signedIn"])
+        legacy = next(b for b in self.req()["bots"] if b["handle"] == "legacy")
+        self.assertFalse(legacy["cliRuntime"]["signedIn"])
+        self.assertFalse(legacy["automatic"])
+        self.assertEqual(self.req("bots/memory?handle=legacy")["entries"][0]["value"], "preservar")
+        self.req("bots", dict(action="add", handle="bad-cli", platform="Gemini CLI"), 400)
+        self.req("bots", dict(action="add", handle="byok", platform="Gemini"))
+        for driver in ("gemini", "Gemini CLI", " GEMINI-CLI "):
+            for action in ("start", "save"):
+                self.req("bots/runtime/auth", dict(action=action, handle="byok", driver=driver), 400)
+        self.assertIsNone(next(b for b in self.req()["bots"] if b["handle"] == "byok")["cliRuntime"])
+        self.assertFalse(os.path.exists(marker))
+
+    def test_antigravity_login_requires_separate_status(self):
+        directory = os.path.dirname(self.db)
+        fake = os.path.join(directory, "agy")
+        with open(fake, "w", encoding="utf-8") as f:
+            f.write("""#!/bin/sh
+case "$*" in
+  'login --no-browser')
+    echo 'https://accounts.google.com/test'
+    read -r answer
+    if [ "$answer" = ok ]; then touch "$HOME/ok"; fi
+    exit 0 ;;
+  'login --status') test -f "$HOME/ok" ;;
+  *) exit 5 ;;
+esac
+""")
+        os.chmod(fake, 0o755)
+        self.stop(self.app)
+        self.env["MARACUJA_AGY_BIN"] = fake
+        self.start()
+        self.req("bots", dict(action="add", handle="gravity", platform="Antigravity"))
+        def auth(action, **fields):
+            return self.req("bots/runtime/auth", dict(action=action, handle="gravity", **fields))
+        def wait_for(*phases):
+            until = time.monotonic() + 4
+            while time.monotonic() < until:
+                result = auth("poll")
+                if result["phase"] in phases:
+                    return result
+                time.sleep(.025)
+            self.fail("Login did not reach " + repr(phases))
+        for answer, expected in (("no", False), ("ok", True)):
+            auth("start", driver="agy")
+            self.assertEqual(wait_for("awaiting_user", "failed")["url"], "https://accounts.google.com/test")
+            auth("submit", code=answer)
+            self.assertEqual(wait_for("done", "failed")["signedIn"], expected)
+            self.assertEqual(self.req()["bots"][0]["cliRuntime"]["signedIn"], expected)
+
     def test_v120_native_cli_runtime_login_and_autobot(self):
         # Create a mock official CLI script pointed via MARACUJA_CLAUDE_BIN
         directory = os.path.dirname(self.db)
@@ -2639,7 +2762,8 @@ class Workspace(unittest.TestCase):
                 "    prompt = sys.argv[sys.argv.index('-p') + 1]\n"
                 "    has_mem = 'regra-secreta-cli' in prompt\n"
                 "    has_cred = os.path.exists(os.path.join(cfg, 'creds.txt'))\n"
-                "    print('Claude CLI nativa respondeu!' if (has_mem and has_cred) else 'MISSING_STATE', flush=True)\n"
+                "    sys.stderr.write('diagnostics' * 100000)\n"
+                "    print(('Claude CLI nativa respondeu!' if (has_mem and has_cred) else 'MISSING_STATE') + ' ' * 65536, flush=True)\n"
                 "    sys.exit(0)\n"
                 "sys.exit(1)\n"
             )
@@ -2674,6 +2798,7 @@ class Workspace(unittest.TestCase):
                 break
             time.sleep(0.15)
         self.assertEqual(login_url, "https://claude.ai/oauth/authorize?code=true")
+        self.assertNotIn("outputTail", polled)
 
         # Submit one-time code to CLI stdin and wait for sign-in completion
         self.req("bots/runtime/auth", dict(action="submit", handle="native-cli", code="ONE-TIME-CODE-42"))

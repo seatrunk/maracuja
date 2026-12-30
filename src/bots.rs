@@ -64,6 +64,7 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
         handle TEXT NOT NULL, message INTEGER NOT NULL, attempt INTEGER NOT NULL,
         status TEXT NOT NULL, reason TEXT, PRIMARY KEY(handle,message),
         FOREIGN KEY(handle,message) REFERENCES bot_inbox(handle,message) ON DELETE CASCADE);
+    CREATE INDEX IF NOT EXISTS notices_by_attempt ON bot_notices(handle,attempt);
     UPDATE bot_notices SET status='unknown' WHERE status='sending';
     UPDATE bots SET wake_status='unknown' WHERE wake_status='sending';
     CREATE INDEX IF NOT EXISTS inbox_pending ON bot_inbox(handle,pending,message);
@@ -270,18 +271,15 @@ pub struct Abilities {
 }
 fn abilities(db: &Connection, name: &str, board: bool) -> rusqlite::Result<Abilities> {
     let mut a = db
-        .query_row(
-            "SELECT send,make,delegate,submit FROM bot_limits WHERE handle=?",
-            [name],
-            |r| {
-                Ok(Abilities {
-                    send: r.get(0)?,
-                    create: r.get(1)?,
-                    delegate: r.get(2)?,
-                    submit: r.get(3)?,
-                })
-            },
-        )
+        .prepare_cached("SELECT send,make,delegate,submit FROM bot_limits WHERE handle=?")?
+        .query_row([name], |r| {
+            Ok(Abilities {
+                send: r.get(0)?,
+                create: r.get(1)?,
+                delegate: r.get(2)?,
+                submit: r.get(3)?,
+            })
+        })
         .optional()?
         .unwrap_or(Abilities {
             send: true,
@@ -494,7 +492,6 @@ fn apply_change(
                 | "Claude Code"
                 | "Codex"
                 | "ChatGPT"
-                | "Gemini CLI"
                 | "Antigravity"
                 | "OpenCode"
                 | "Cursor"

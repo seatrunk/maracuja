@@ -700,6 +700,16 @@ fn resolve_project_id(projects: &[Value], wanted: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+// Preserve existing remote routes. New connections cannot select the retired CLI.
+pub(crate) fn check_new_provider(provider: &str) -> Result<()> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "gemini" | "gemini-cli" | "gemini cli" => {
+            Err(Error(400, "CLI descontinuada. Escolha outro provedor."))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn apply_provider_target(target: &mut Value, provider: &str) {
     let p = provider.trim();
     if p.is_empty() {
@@ -1281,6 +1291,7 @@ pub(crate) async fn enqueue_and_maybe_run(app: &App, req: DispatchReq) -> Result
     }
     let project = req.project.trim().chars().take(120).collect::<String>();
     let provider = req.provider.trim().chars().take(64).collect::<String>();
+    check_new_provider(&provider)?;
     let rid = if req.rid.trim().is_empty() {
         format!("t3-{}", auth::random())
     } else {

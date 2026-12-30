@@ -397,17 +397,6 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 "defaultContext": 6
             },
             {
-                "id": "Gemini CLI",
-                "label": "Gemini CLI",
-                "hint": "Conecte via OAuth com gemini mcp add --transport http --scope user e /mcp auth, com persona em GEMINI.md.",
-                "where": "Terminal (gemini mcp add), ~/.gemini/settings.json (httpUrl) e GEMINI.md.",
-                "cmd": "gemini mcp add --transport http --scope user maracuja-{handle} {url}",
-                "manualCmd": "gemini mcp add --transport http --scope user maracuja-{handle} {url} -H \"Authorization: Bearer {token}\"",
-                "models": ["gemini-3.6-flash", "gemini-3.1-pro", "gemini-2.5-pro", "gemini-2.5-flash"],
-                "defaultModel": "gemini-3.6-flash",
-                "defaultContext": 6
-            },
-            {
                 "id": "OpenCode",
                 "label": "OpenCode",
                 "hint": "Conecte via OAuth com opencode mcp add --global + opencode mcp auth e agente isolado em .opencode/agents/.",
@@ -1319,6 +1308,7 @@ pub async fn configure_t3_route(
                     } else {
                         driver
                     };
+                    t3::check_new_provider(&driver)?;
                     let project_ref: String = p
                         .project
                         .as_deref()

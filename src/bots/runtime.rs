@@ -1,5 +1,5 @@
 // Managed native CLI runtime (OpenBot / T3 Code style):
-// - Runs unmodified official provider CLIs (codex, claude, agy, gemini, opencode, agent)
+// - Runs unmodified official provider CLIs (codex, claude, agy, opencode, agent)
 // - Isolates credentials & config per bot under MARACUJA_DATA/runtimes/<handle>/
 // - Provides 1-click browser sign-in flow right inside the Maracujá modal (captures official URL + device/paste code)
 // - Dispatches headless turns automatically on human @mentions with persona + persistent bot_memory.
@@ -59,15 +59,6 @@ pub(crate) const DRIVERS: &[CliDriver] = &[
         allowed_hosts: &["accounts.google.com", "google.com", "antigravity.google"],
     },
     CliDriver {
-        id: "gemini",
-        label: "Gemini CLI",
-        bin: "gemini",
-        env_bin: "MARACUJA_GEMINI_BIN",
-        needs_code_input: true,
-        install_hint: "npm install -g @google/gemini-cli",
-        allowed_hosts: &["accounts.google.com", "google.com"],
-    },
-    CliDriver {
         id: "opencode",
         label: "OpenCode CLI",
         bin: "opencode",
@@ -98,7 +89,6 @@ pub(crate) fn find_driver(raw: &str) -> Option<&'static CliDriver> {
         "codex" => "codex",
         "claude" | "claude-code" | "claude code" | "claudeagent" => "claude",
         "agy" | "antigravity" => "agy",
-        "gemini" | "gemini-cli" | "gemini cli" => "gemini",
         "opencode" => "opencode",
         "cursor" | "agent" => "cursor",
         _ => return None,
@@ -106,10 +96,24 @@ pub(crate) fn find_driver(raw: &str) -> Option<&'static CliDriver> {
     DRIVERS.iter().find(|d| d.id == canonical)
 }
 
+fn executable(path: &Path) -> bool {
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    meta.is_file()
+}
+
 pub(crate) fn resolve_binary(driver: &CliDriver) -> Option<PathBuf> {
     if let Ok(explicit) = env::var(driver.env_bin) {
         let p = PathBuf::from(explicit.trim());
-        if p.is_file() {
+        if executable(&p) {
             return Some(p);
         }
     }
@@ -126,7 +130,7 @@ pub(crate) fn resolve_binary(driver: &CliDriver) -> Option<PathBuf> {
         for dir in env::split_paths(&path_var) {
             for name in &candidates {
                 let p = dir.join(name);
-                if p.is_file() {
+                if executable(&p) {
                     return Some(p);
                 }
             }
@@ -142,7 +146,7 @@ pub(crate) fn resolve_binary(driver: &CliDriver) -> Option<PathBuf> {
             .join("Codex")
             .join("bin")
             .join("codex.exe");
-        if p.is_file() {
+        if executable(&p) {
             return Some(p);
         }
     }
@@ -150,7 +154,7 @@ pub(crate) fn resolve_binary(driver: &CliDriver) -> Option<PathBuf> {
     if let Ok(home) = env::var("HOME") {
         for sub in [".local/bin", ".npm-global/bin", ".bun/bin"] {
             let p = PathBuf::from(&home).join(sub).join(driver.bin);
-            if p.is_file() {
+            if executable(&p) {
                 return Some(p);
             }
         }
@@ -170,6 +174,9 @@ pub(crate) fn init_tables(db: &Connection) -> rusqlite::Result<()> {
             signed_in INTEGER NOT NULL DEFAULT 0,
             calls_today INTEGER NOT NULL DEFAULT 0,
             day_key INTEGER NOT NULL DEFAULT 0);
+        -- The retired CLI ran --help in place of a login. Keep the bot and its files.
+        UPDATE bot_cli_runtimes SET signed_in=0
+          WHERE signed_in=1 AND lower(trim(driver)) IN ('gemini','gemini-cli','gemini cli');
         CREATE TRIGGER IF NOT EXISTS remove_bot_cli_runtime AFTER UPDATE OF token ON bots WHEN NEW.token IS NULL
             BEGIN DELETE FROM bot_cli_runtimes WHERE handle=NEW.handle; END;",
     )
@@ -351,10 +358,9 @@ struct AuthSession {
     owner_uid: i64,
     pid: i64,
     driver: &'static CliDriver,
-    phase: String, // "starting" | "awaiting_user" | "done" | "failed"
+    phase: String, // starting, awaiting_user, verifying, done, failed
     url: Option<String>,
     device_code: Option<String>,
-    output: String,
     error: Option<String>,
     expires: u64,
     stdin: Option<ChildStdin>,
@@ -366,7 +372,12 @@ pub struct AuthFlows(Arc<Mutex<HashMap<String, Arc<Mutex<AuthSession>>>>>);
 
 impl AuthFlows {
     pub fn cancel(&self, handle: &str) {
+        self.remove(handle, None);
+    }
+
+    fn remove(&self, handle: &str, expected: Option<&Arc<Mutex<AuthSession>>>) {
         if let Ok(mut map) = self.0.lock()
+            && expected.is_none_or(|old| map.get(handle).is_some_and(|s| Arc::ptr_eq(s, old)))
             && let Some(entry) = map.remove(handle)
             && let Ok(mut s) = entry.lock()
         {
@@ -427,7 +438,7 @@ fn spawn_login_command(
             cmd.args(["auth", "login"]);
         }
         "agy" => {
-            cmd.args(["acp", "--login"]);
+            cmd.args(["login", "--no-browser"]);
         }
         "opencode" => {
             cmd.args(["auth", "login"]);
@@ -435,9 +446,7 @@ fn spawn_login_command(
         "cursor" => {
             cmd.arg("login");
         }
-        _ => {
-            cmd.arg("--help");
-        }
+        _ => return Err(std::io::ErrorKind::Unsupported.into()),
     }
     apply_isolated_env(&mut cmd, driver, base_dir, model, effort, verbosity)?;
     cmd.stdin(Stdio::piped())
@@ -651,7 +660,6 @@ pub async fn auth_api(
                 phase: "starting".into(),
                 url: None,
                 device_code: None,
-                output: String::new(),
                 error: None,
                 expires: now() + AUTH_TTL_MS,
                 stdin,
@@ -660,6 +668,15 @@ pub async fn auth_api(
             if let Ok(mut map) = app.cli_auth.0.lock() {
                 map.insert(handle.clone(), session.clone());
             }
+            // Closing the tab also stops polling. Reap only this login, never its replacement.
+            let flows = app.cli_auth.clone();
+            let weak = Arc::downgrade(&session);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(AUTH_TTL_MS)).await;
+                if let Some(entry) = weak.upgrade() {
+                    flows.remove(&handle, Some(&entry));
+                }
+            });
 
             let spawn_reader = |reader: Box<dyn Read + Send>, sess: Arc<Mutex<AuthSession>>| {
                 std::thread::spawn(move || {
@@ -669,10 +686,9 @@ pub async fn auth_api(
                         if n == 0 {
                             break;
                         }
-                        if let Ok(mut s) = sess.lock() {
-                            if s.output.len() < 4096 {
-                                s.output.push_str(&strip_ansi(&line));
-                            }
+                        if let Ok(mut s) = sess.lock()
+                            && matches!(s.phase.as_str(), "starting" | "awaiting_user")
+                        {
                             if s.url.is_none()
                                 && let Some(u) = extract_signin_url(&line, s.driver.allowed_hosts)
                             {
@@ -768,7 +784,7 @@ pub async fn auth_api(
                 if s.owner_uid != u.id || s.pid != pid {
                     return Err(Error(403, "Sessão de login pertence a outro usuário."));
                 }
-                if s.expires <= now() && matches!(s.phase.as_str(), "starting" | "awaiting_user") {
+                if s.expires <= now() && s.child.is_some() {
                     s.stdin.take();
                     if let Some(mut c) = s.child.take() {
                         let _ = c.kill();
@@ -781,7 +797,23 @@ pub async fn auth_api(
                 {
                     s.stdin.take();
                     s.child.take();
-                    if exit.success() {
+                    if exit.success() && s.driver.id == "agy" && s.phase != "verifying" {
+                        let base_dir = runtime_dir(&app.data_dir, &handle);
+                        s.url = None;
+                        s.device_code = None;
+                        match verify_agy(s.driver, &base_dir) {
+                            Ok(check) => {
+                                s.phase = "verifying".into();
+                                s.child = Some(check);
+                            }
+                            Err(_) => {
+                                s.phase = "failed".into();
+                                s.error = Some(
+                                    "Não foi possível verificar a sessão do Antigravity.".into(),
+                                );
+                            }
+                        }
+                    } else if exit.success() {
                         s.phase = "done".into();
                         finished_ok = true;
                     } else {
@@ -792,38 +824,30 @@ pub async fn auth_api(
                         ));
                     }
                 }
-                let tail: String = s
-                    .output
-                    .lines()
-                    .rev()
-                    .take(6)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect::<Vec<_>>()
-                    .join("\n");
                 json!({
                     "phase": s.phase,
                     "driver": s.driver.id,
                     "url": s.url,
                     "deviceCode": s.device_code,
                     "needsCodeInput": s.driver.needs_code_input,
-                    "outputTail": tail,
                     "error": s.error,
                     "signedIn": s.phase == "done"
                 })
             };
 
             if finished_ok {
-                app.cli_auth.cancel(&handle);
+                app.cli_auth.remove(&handle, Some(&entry));
                 let h_db = handle.clone();
+                let driver = snapshot["driver"].as_str().unwrap_or_default().to_owned();
                 let u_name = u.name.clone();
                 app.sql(move |db| {
                     let tx = db.transaction()?;
-                    tx.execute(
-                        "UPDATE bot_cli_runtimes SET signed_in=1,enabled=1 WHERE handle=?",
-                        [&h_db],
-                    )?;
+                    if tx.execute(
+                        "UPDATE bot_cli_runtimes SET signed_in=1 WHERE handle=? AND driver=? AND enabled=1",
+                        params![h_db, driver],
+                    )? == 0 {
+                        return Err(Error(409, "A configuração da CLI mudou. Reabra a conexão."));
+                    }
                     tx.execute(
                         "UPDATE bots SET seen=coalesce(seen,?),wake_status=NULL,last_wake=NULL WHERE handle=?",
                         params![now(), h_db],
@@ -840,6 +864,17 @@ pub async fn auth_api(
         }
         _ => Err(Error(400, "Ação inválida.")),
     }
+}
+
+fn verify_agy(driver: &CliDriver, base_dir: &Path) -> std::io::Result<Child> {
+    let bin = resolve_binary(driver).ok_or(std::io::ErrorKind::NotFound)?;
+    let mut cmd = build_command(&bin);
+    apply_isolated_env(&mut cmd, driver, base_dir, "", "", "")?;
+    cmd.args(["login", "--status"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
 }
 
 pub(super) struct CliJob {
@@ -893,12 +928,6 @@ fn run_headless_cli_blocking(
             }
             cmd.args(["-p", &prompt]);
         }
-        "gemini" => {
-            if !model.trim().is_empty() {
-                cmd.args(["--model", model.trim()]);
-            }
-            cmd.args(["-p", &prompt]);
-        }
         "opencode" => {
             cmd.arg("run");
             if !model.trim().is_empty() {
@@ -919,25 +948,37 @@ fn run_headless_cli_blocking(
         .map_err(|_| "Falha ao preparar pasta isolada do bot.")?;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::null());
 
     let mut child = cmd
         .spawn()
         .map_err(|_| "Não foi possível iniciar a CLI do provedor.")?;
-    let mut stdout = child.stdout.take();
-    let out_handle = std::thread::spawn(move || {
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let (writer, reader) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(ref mut r) = stdout {
-            let _ = r.take(MAX_OUTPUT_BYTES as u64).read_to_end(&mut buf);
-        }
-        buf
+        let _ = stdout
+            .by_ref()
+            .take(MAX_OUTPUT_BYTES as u64)
+            .read_to_end(&mut buf);
+        // Keep draining verbose CLIs without retaining unbounded output.
+        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+        let _ = writer.send(buf);
     });
 
-    let start = Instant::now();
+    let timeout = Duration::from_secs(TURN_TIMEOUT_SECS);
+    let deadline = Instant::now() + timeout;
+    let timed_out = "A CLI excedeu o tempo limite de 120 segundos.";
+    let Ok(raw) = reader.recv_timeout(timeout) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(timed_out);
+    };
+    // EOF normally coincides with exit. A process can also close stdout early.
+    let mut delay = Duration::from_millis(1);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let raw = out_handle.join().unwrap_or_default();
                 let clean = strip_ansi(&String::from_utf8_lossy(&raw))
                     .trim()
                     .to_string();
@@ -950,12 +991,13 @@ fn run_headless_cli_blocking(
                 return Ok(clean.chars().take(800).collect());
             }
             Ok(None) => {
-                if start.elapsed().as_secs() >= TURN_TIMEOUT_SECS {
+                if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("A CLI excedeu o tempo limite de 120 segundos.");
+                    return Err(timed_out);
                 }
-                std::thread::sleep(Duration::from_millis(120));
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(Duration::from_millis(120));
             }
             Err(_) => return Err("Falha ao acompanhar o processo da CLI."),
         }
