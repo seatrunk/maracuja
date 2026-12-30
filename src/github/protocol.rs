@@ -14,7 +14,7 @@ pub fn repo_name(name: &str) -> bool {
             && agents::valid_id(repo)
     })
 }
-fn sha(s: &str) -> bool {
+pub(crate) fn sha(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 fn path(s: &str) -> bool {

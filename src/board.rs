@@ -285,8 +285,9 @@ fn snapshot(db: &Connection, cache: &Cache, pid: i64, channel: i64) -> Result<Ar
     let messages =
         serde_json::to_string(&messages).map_err(|_| Error(500, "Mensagem inválida."))?;
     let rules = json!(decisions::history(db, pid)?);
+    let evidence = github::evidence::for_project(db, pid)?;
     let shared: Arc<str> =
-        format!(r#""revision":{rev},"messages":{messages},"tasks":{tasks},"decisions":{rules}"#)
+        format!(r#""revision":{rev},"messages":{messages},"tasks":{tasks},"decisions":{rules},"evidence":{evidence}"#)
             .into();
     *slot = (shared.len() <= MAX_CACHE).then(|| ((pid, channel, rev), shared.clone()));
     Ok(shared)
@@ -569,9 +570,25 @@ fn run(
                 }
                 _ => return Err(Error(409, "Ação indisponível nesta etapa.")),
             };
+            let mut entry = json!({"actor":u.name,"action":c.action,"note":note,"attempt":attempt,"created":now()});
+            if c.action == "approve"
+                && let Some(submit) = history(&mut t)?
+                    .iter()
+                    .rev()
+                    .find(|e| e["action"] == "submit")
+                && let Some(sha) = submit["sha"].as_str()
+            {
+                let proof = github::evidence::for_project(tx, pid)?;
+                if let Some(current) = proof.get(&id) {
+                    if current["head"] != sha {
+                        return Err(Error(409, "O PR mudou. Peça a prova da versão atual."));
+                    }
+                    entry["evidence"] = current.clone();
+                }
+            }
             t["attempt"] = json!(attempt);
             t["status"] = json!(status);
-            history(&mut t)?.push(json!({"actor":u.name,"action":c.action,"note":note,"attempt":attempt,"created":now()}));
+            history(&mut t)?.push(entry);
             save(tx, &t)?;
             Ok((Some(id), status == "running"))
         }

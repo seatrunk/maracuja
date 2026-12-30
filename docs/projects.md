@@ -35,3 +35,9 @@ Na primeira inicialização da 0.6.0, a migração transacional atribui os dados
 O navegador escolhe o projeto por aba. O servidor autoriza cada leitura e escrita por sessão e projeto. O MCP determina o projeto pela credencial do bot. Os adaptadores de planejamento, avisos automáticos por configuração da VPS e a consulta antiga ao GitHub permanecem vinculados ao projeto inicial. A integração nova permite [repositórios por projeto](github.md). A aprovação de bots não concede acesso ao GitHub.
 
 Faça backup antes da primeira atualização. Para retornar à versão 0.5.1, pare o serviço e restaure o banco e o executável anteriores juntos. A versão antiga desconhece o isolamento entre projetos. Nunca use o binário antigo com dados de vários projetos. Para testar a migração local com dados fictícios, execute `PREVIOUS_BINARY=/caminho/para/maracuja-0.5.1 python3 tests/api.py` após compilar a versão nova.
+
+## Decisões por área
+
+Em **Pedir ajuste**, um administrador pode marcar **Guardar como decisão**. Confira a regra, a área e o motivo antes de enviar. Esses campos serão compartilhados no projeto. Deixe informações privadas fora da regra e do motivo. Sem marcar a opção, o ajuste fica na tarefa.
+
+Ao criar ou editar outra tarefa, escolha a mesma área. Um bot autorizado a ler essa tarefa recebe a versão vigente da decisão ao consultá-la ou receber a delegação. A conversa original fica fora da decisão. O histórico mostra a origem, autoria e versões. **Substituir** cria uma nova versão e **Revogar** deixa de incluir a regra em novos contextos. Uma alteração não apaga o contexto que um agente já recebeu.

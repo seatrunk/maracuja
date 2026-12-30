@@ -1706,6 +1706,61 @@ print('ok')
         call("disconnect",id=repo)
         call("query",403,id=repo,kind="issues")
 
+    def test_signed_review_evidence_tracks_exact_head(self):
+        def repos(action,**fields):
+            return self.req("repos",dict(action=action,**fields))
+        name="seatrunk/piloto"
+        repo=repos("connect",repo=name,token="test-provider")["id"]
+        task=repos("import",id=repo,kind="pulls",number=12)["task"]
+        key=repos("hook",id=repo,enabled=True)["secret"]
+        token=self.register("reviewer",platform="Codex")
+        self.command("delegate",id=task,version=0,agent="@reviewer")
+        test="Preserva foco após três atualizações"
+        old,now,new="a"*40,"b"*64,"c"*64
+        def event(body,expected=204,secret=key):
+            raw=json.dumps(dict(body,repository=dict(full_name=name))).encode()
+            with closing(http.client.HTTPConnection("127.0.0.1",self.port,timeout=5)) as c:
+                c.request("POST",f"/hooks/github/{repo}",raw,{"Content-Type":"application/json",
+                          "X-Hub-Signature-256":"sha256="+hmac.digest(secret.encode(),raw,"sha256").hex()})
+                res=c.getresponse()
+                self.assertEqual(res.status,expected,res.read())
+        def delivery(sha,run,result,with_steps=True,attempt=1):
+            steps=[dict(name=test,number=3,status="completed",conclusion=result)] if with_steps else []
+            return dict(action="completed",workflow_job=dict(id=run*10+attempt,run_id=run,run_attempt=attempt,
+                head_sha=sha,name="browser",workflow_name="ci",status="completed",steps=steps))
+        def sync(before,after,second):
+            return dict(action="synchronize",before=before,after=after,pull_request=dict(number=12,
+                updated_at=f"2026-01-01T00:00:0{second}Z",head=dict(sha=after)))
+        event(delivery(old,41,"failure"))
+        event(sync(old,now,1))
+        self.tool(token,"submit",error=True,id=task,version=1,text="Tudo certo",sha=now[:10],test=test,requestId="wrong")
+        self.tool(token,"submit",id=task,version=1,text="Tudo certo",sha=now,test=test,requestId="done")
+        proof=lambda:self.req()["evidence"][task]
+        event(delivery(now,42,"success"),403,"wrong")
+        event(delivery(now[:40],42,"success"))
+        event(delivery(now,42,"success",False))
+        self.assertEqual(proof()["runs"],[])
+        event(delivery(now,43,"success"))
+        event(delivery(now,43,"success"))
+        run,=proof()["runs"]
+        self.assertEqual((run["previous"]["result"],run["previous"]["sha"]),("failure",old))
+        self.assertEqual((run["current"]["result"],run["current"]["sha"]),("success",now))
+        self.assertIn("https://github.com/seatrunk/piloto/actions/runs/43/job/",run["current"]["url"])
+        event(delivery(now,43,"failure",attempt=2))
+        event(delivery(now,43,"success"))
+        self.assertEqual(proof()["runs"][0]["current"]["result"],"failure")
+        event(sync(now,new,2))
+        event(sync(old,now,1))
+        self.assertEqual(proof()["head"],new)
+        self.assertEqual(proof()["runs"],[])
+        self.command("approve",409,id=task,version=2)
+        self.command("edit",id=task,version=2,text="Novo título")
+        self.command("approve",409,id=task,version=3)
+        self.assertEqual(self.req()["tasks"][0]["status"],"review")
+        self.assertFalse(self.mock.calls)
+        repos("hook",id=repo,enabled=False)
+        self.assertNotIn(task,self.req()["evidence"])
+
     def test_linked_issue_webhook(self):
         import hmac
         def call(action,**fields):

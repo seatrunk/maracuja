@@ -600,3 +600,9 @@ pre{font:14px/22px ui-monospace,monospace;color:var(--meio);white-space:pre-wrap
   .decide .adjustForm{grid-template-columns:1fr}
   .adjustForm>.actions{grid-column:1;justify-self:start}
 }
+
+.runProof{margin-top:16px;padding:14px 16px;border-radius:10px;background:#fff2b7;overflow-wrap:anywhere}
+.runProof .note{color:var(--casca);margin-top:4px}
+.stepProof{display:flex;align-items:baseline;gap:4px 16px;flex-wrap:wrap;margin-top:12px}
+.runProof code{display:block;flex-basis:100%;margin-top:4px;font:12px/17px monospace;user-select:all;overflow-wrap:anywhere}
+.stepProof a{text-decoration:underline;text-underline-offset:3px}

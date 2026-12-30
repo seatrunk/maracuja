@@ -42,15 +42,21 @@ pub async fn hook(
             if !text(&data["repository"], "full_name").eq_ignore_ascii_case(&name) {
                 return Err(fail());
             }
+            let changed = evidence::observe(&tx, id, &data)?;
+            if changed {
+                board::bump(&tx, pid)?;
+            }
             if data["action"] != "closed" {
-                return Ok(None);
+                tx.commit()?;
+                return Ok(changed.then_some(pid));
             }
             let (kind, row) = if data["pull_request"]["merged"] == true {
                 ("pulls", &data["pull_request"])
             } else if data["issue"]["state_reason"] == "completed" {
                 ("issues", &data["issue"])
             } else {
-                return Ok(None);
+                tx.commit()?;
+                return Ok(changed.then_some(pid));
             };
             let n = row["number"].as_i64().ok_or(BAD)?;
             let Some(task) = tx

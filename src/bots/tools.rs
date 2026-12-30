@@ -130,18 +130,17 @@ fn schemas(board: bool) -> Vec<Value> {
             ),
             (
                 "maracuja_submit",
-                "Entregue o resultado da sua tarefa para revisão humana.",
+                "Entregue o resultado para revisão humana. Para comparar provas, informe sha completo e test com o nome exato da etapa do GitHub Actions.",
                 "text",
                 text,
             ),
         ] {
-            add(
-                name,
-                desc,
-                json!({"id":id,"version":{"type":"integer","minimum":0},(field):json}),
-                &["id", "version", field],
-                true,
-            );
+            let mut props = json!({"id":id,"version":{"type":"integer","minimum":0},(field):json});
+            if name == "maracuja_submit" {
+                props["sha"] = json!({"type":"string","maxLength":64});
+                props["test"] = json!({"type":"string","maxLength":240});
+            }
+            add(name, desc, props, &["id", "version", field], true);
         }
     }
     tools
@@ -612,7 +611,18 @@ fn write(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<Value> {
     } else {
         ("create", "")
     };
-    history(&mut t)?.push(json!({"actor":actor,"action":action,"note":note,"created":now()}));
+    let mut entry = json!({"actor":actor,"action":action,"note":note,"created":now()});
+    if action == "submit" && (a.get("sha").is_some() || a.get("test").is_some()) {
+        if !github::sha(field("sha")) || field("test").is_empty() {
+            return Err(Error(
+                400,
+                "Informe o SHA completo e o nome da etapa de teste.",
+            ));
+        }
+        entry["sha"] = json!(field("sha").to_ascii_lowercase());
+        entry["test"] = json!(field("test"));
+    }
+    history(&mut t)?.push(entry);
     save(db, &t)?;
     Ok(json!({"id":t["id"],"status":t["status"],"version":history(&mut t)?.len()}))
 }

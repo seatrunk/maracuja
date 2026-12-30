@@ -1428,7 +1428,7 @@ const stage=el('p')
 stage.role='status'
 const proposalsOf=t=>t.history.filter(e=>e.action==='submit')
 const askedBefore=(t,proposal)=>t.history.slice(0,t.history.indexOf(proposal)).findLast(e=>e.action==='revise')
-const proposalKey=t=>t.id+'/'+proposalsOf(t).length
+const proposalKey=t=>t.id+'/'+proposalsOf(t).length+'/'+JSON.stringify(state.evidence?.[t.id]||null)
 function openTask(id,number=0){
   const task=state.tasks.find(t=>t.id===id)
   if(!task)return
@@ -1606,6 +1606,33 @@ function toggleTaskEdit(open){
   area.focus()
   area.setSelectionRange(area.value.length,area.value.length)
 }
+function reviewEvidence(proposal,evidence){
+  const box=el('div','','runProof')
+  box.append(el('b',proposal.test||'Relato do agente'))
+  if(!proposal.test){
+    box.append(el('p','Sem execução vinculada.','note'))
+    return box
+  }
+  if(!evidence||evidence.head!==proposal.sha||!evidence.runs.length){
+    const changed=evidence&&evidence.head!==proposal.sha
+    box.append(el('p',changed?'O PR mudou. Esta entrega precisa de nova prova.':'Sem etapa confirmada para esta versão.','note'),
+      el('code',proposal.sha))
+    if(changed)box.append(el('p','Versão atual do PR','note'),el('code',evidence.head))
+    return box
+  }
+  for(const run of evidence.runs){
+    box.append(el('p',evidence.repo+' · '+run.workflow+' / '+run.job,'note'))
+    const line=(r,phase)=>{
+      const row=el('div','','stepProof')
+      row.append(el('strong',phase+(r.result==='success'?' passou':' falhou')),
+        gitLink(r.url,'Abrir execução'),el('code',r.sha))
+      box.append(row)
+    }
+    if(run.previous)line(run.previous,'Anterior')
+    line(run.current,'Atual')
+  }
+  return box
+}
 function drawSheet(){
   const t=sheet.task,status=statusOf(t)
   $('#kind').textContent=[t.tag||'Produto',t.area].filter(Boolean).join(' · ')
@@ -1647,7 +1674,8 @@ function drawSheet(){
     box.append(scene(2,'loop'),el('p',holder(t)+' está escrevendo o plano.','text'))
     return section('Proposta',box)
   }])
-  if(proposal)items.push(['proposal',String(number),()=>{
+  const evidence=latest?(status==='review'?state.evidence?.[t.id]:lastEvent(t,'approve')?.evidence):null
+  if(proposal)items.push(['proposal',JSON.stringify([number,evidence]),()=>{
     const content=[]
     if(asked){
       const line=el('p','','asked')
@@ -1656,7 +1684,9 @@ function drawSheet(){
     }
     const end=el('span')
     end.id='proposalEnd'
-    content.push(el('p',proposal.note,'text'+(proposal.note.length>400?' long':'')),end)
+    content.push(el('p',proposal.note,'text'+(proposal.note.length>400?' long':'')))
+    if(proposal.test||(proposal.actor.startsWith('@')&&(t.area||t.url)))content.push(reviewEvidence(proposal,evidence))
+    content.push(end)
     return update(section(proposal.actor==='GitHub'?'Aviso do GitHub':'Proposta de '+plan(proposal.actor),...content))
   }])
   const rules=currentRules().filter(d=>d.task===t.id||(!d.revoked&&d.area.toLowerCase()===t.area?.toLowerCase()))
@@ -1701,7 +1731,7 @@ function drawBar(t,status,total,latest){
   if(form)entry.version=t.history.length
   const read=readProposals.has(proposalKey(t))
   const next=sheet.approved&&state.tasks.find(x=>x.status==='review')?.id
-  const stamp=form?'form':JSON.stringify([t.status,t.history.length,latest,read,next,sheet.approved,readOnly(),!!sheet.editForm])
+  const stamp=form?'form':JSON.stringify([t.status,t.history.length,latest,read,proposalKey(t),next,sheet.approved,readOnly(),!!sheet.editForm])
   if(stamp===sheet.bar)return
   const active=bar.contains(document.activeElement)&&document.activeElement.dataset.act
   if(sheet.bar)sheet.switched=performance.now()
@@ -1724,10 +1754,12 @@ function drawBar(t,status,total,latest){
     text=['Tentativa anterior']
     buttons=[add('latest','Ver a '+total+'ª proposta',()=>viewProposal(total))]
   }else if(waiting){
-    text=['Aguardando decisão ',age()]
+    const proof=state.evidence?.[t.id]
+    const stale=proof&&proof.head!==proposalsOf(t).at(-1)?.sha
+    text=stale?['PR alterado · nova prova necessária']:['Aguardando decisão ',age()]
     buttons=[add('edit',sheet.editForm?'Fechar edição':'Editar',()=>toggleTaskEdit()),
       add('adjust','Pedir ajuste',()=>openAdjust(sheet.task)),
-      read?add('approve','Aprovar e concluir',()=>act('approve'),'main'):add('rest','Ver restante',showRest,'main')]
+      ...(!read?[add('rest','Ver restante',showRest,'main')]:stale?[]:[add('approve','Aprovar e concluir',()=>act('approve'),'main')])]
   }else if(status==='queued'){
     text=['Na fila ',age()]
     buttons=[add('edit',sheet.editForm?'Fechar edição':'Editar',()=>toggleTaskEdit()),add('complete','Concluir',()=>act('complete')),add('take','Pegar',()=>act('take'),'main')]
@@ -3992,7 +4024,7 @@ function gitPermission(repo,bot,back){
   formBar(button('Voltar',back),button('Salvar permissões',e=>gitAction(e.currentTarget,{action:'grant',id:repo.id,handle:bot.handle,enabled:access.input.checked,code:code.input.checked,propose:propose.input.checked},back),'main'))
 }
 function hookSecret(repo,secret){
-  modal(repo.name,'Webhook do GitHub',el('p','Em Settings, Webhooks, escolha application/json e os eventos Issues e Pull requests. O segredo aparece somente agora.'),
+  modal(repo.name,'Webhook do GitHub',el('p','Em Settings, Webhooks, escolha application/json, Issues e Pull requests. Para exibir testes na revisão, inclua Workflow jobs. O segredo aparece somente agora.'),
     copyField('Payload URL',location.origin+'/hooks/github/'+repo.id),copyField('Secret',secret),
     gitLink(repo.name+'/settings/hooks/new','Abrir configuração no GitHub'))
   holding=()=>true
@@ -4661,6 +4693,12 @@ const EN_EXACT={
   'Execuções no T3 Code':'T3 Code runs','Abrir':'Open','Revisar':'Review','Verificar':'Verify','Não conectado':'Not connected',
   'Dispare e controle threads de código':'Dispatch and control coding threads','Histórico de acessos':'Access history',
   'Buscar no histórico':'Search history','Todos':'All','Projeto':'Project','Pedidos de acesso':'Access requests','Analisar pedido':'Review request',
+  'Guardar como decisão':'Save as a decision','Área da tarefa':'Task area','Regra':'Rule','Motivo':'Reason',
+  'Decisões do projeto':'Project decisions','Ver origem':'View source','Versões anteriores':'Previous versions',
+  'Salvar versão':'Save version','Substituir':'Replace','Revogar':'Revoke','Responder neste computador':'Reply on this computer',
+  'Gerar código de conexão':'Generate pairing code','Desconectar computador':'Disconnect computer',
+  'Acionador offline':'Computer offline','Teste uma menção':'Test a mention','Abrir execução':'Open run',
+  'Aguardando decisão':'Awaiting decision','Relato do agente':'Agent report','Sem execução vinculada.':'No linked run.',
   'Histórico':'History','Pegar':'Take','Devolver':'Return','Concluir':'Complete','Pedir ajuste':'Request change','Aprovar e concluir':'Approve & complete',
   'Ver restante':'Read more','Próxima em revisão':'Next in review','Sua conta':'Your account','Foto de perfil':'Profile photo',
   'Identidade':'Identity','Alterar senha':'Change password','Verificação em duas etapas (2FA)':'Two-factor authentication (2FA)',

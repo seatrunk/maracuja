@@ -3580,6 +3580,56 @@ def fruits(browser,url,width):
     print('OK maracujás',width)
 
 
+def evidence(browser,url,width):
+    import hmac
+    errors=[]
+    admin=Person(url,"Lia")
+    crew=admin.post("bots",action="add",handle="reviewer",board=True,platform="Codex")["token"]
+    name="seatrunk/piloto"
+    repo=admin.post("repos",action="connect",repo=name,token="test-provider")["id"]
+    key=admin.post("repos",action="import",id=repo,kind="pulls",number=12)["task"]
+    secret=admin.post("repos",action="hook",id=repo,enabled=True)["secret"]
+    test="Mantém código e foco após três atualizações"
+    def event(**fields):
+        raw=json.dumps(dict(fields,repository=dict(full_name=name))).encode()
+        req=urllib.request.Request(url+f"/hooks/github/{repo}",raw,{"Content-Type":"application/json",
+            "X-Hub-Signature-256":"sha256="+hmac.digest(secret.encode(),raw,"sha256").hex()})
+        with urllib.request.urlopen(req,timeout=5) as r:
+            assert r.status==204
+    def job(sha,run,result):
+        event(action="completed",workflow_job=dict(id=run+100,run_id=run,head_sha=sha,name="Chromium",
+            workflow_name="Interface",status="completed",steps=[dict(name=test,number=3,status="completed",conclusion=result)]))
+    def change(before,sha,n):
+        event(action="synchronize",before=before,after=sha,pull_request=dict(number=12,
+            updated_at=f"2026-01-01T00:00:0{n}Z",head=dict(sha=sha)))
+    a,b,c="a"*40,"b"*64,"c"*64
+    job(a,10,"failure")
+    change(a,b,1)
+    admin.act("delegate",id=key,version=0,agent="@reviewer")
+    call(url,crew,"submit",id=key,version=1,requestId="s1",text="Ajustado",test=test,sha=b)
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    if width<=860:
+        p.click('[role=tab][data-tab=review]')
+    p.locator(f'#board [data-open="{key}"]').first.click()
+    panel=p.locator("dialog")
+    expect(panel.locator(".runProof")).to_contain_text("Sem etapa confirmada")
+    job(b,11,"success")
+    expect(panel.locator(".runProof")).to_contain_text("Anterior falhou")
+    expect(panel.locator(".runProof")).to_contain_text("Atual passou")
+    expect(panel.locator(".runProof code")).to_have_text([a,b])
+    expect(panel.locator(".stepProof a")).to_have_count(2)
+    assert not p.evaluate(OVERFLOW)
+    change(b,c,2)
+    expect(panel.locator(".runProof")).to_contain_text("O PR mudou")
+    expect(panel.locator(".stepProof a")).to_have_count(0)
+    expect(panel.get_by_role("button",name="Aprovar e concluir")).to_have_count(0)
+    assert not p.evaluate(OVERFLOW)
+    p.context.close()
+    assert not errors,errors
+    print("OK evidence",width)
+
+
 def collective(browser,url,width):
     errors=[]
     admin=Person(url,"Lia")
@@ -3765,7 +3815,7 @@ def server(width,empty,fake_cli=False):
             process.wait()
 
 
-scenes={scene.__name__:scene for scene in (collective,native,strips,lanes,holders,window,sheet,decision,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
+scenes={scene.__name__:scene for scene in (evidence,collective,native,strips,lanes,holders,window,sheet,decision,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
 widths=[int(arg) for arg in sys.argv[1:] if arg.isdigit()] or [1440,820,390]
 chosen=[scenes[arg] for arg in sys.argv[1:] if not arg.isdigit()] or list(scenes.values())
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:
