@@ -44,6 +44,10 @@ Em **Agentes → Conectar bot**, o administrador escolhe a plataforma e informa 
 
 Autorize na página oficial. Se houver código, siga a indicação do formulário para saber onde inseri-lo. Depois da conexão, mencione o bot no canal e confira a resposta. Para uma conta já cadastrada, abra o bot e procure **Runtime CLI no servidor**.
 
+Com **OpenCode**, o servidor identifica a versão da CLI antes de abrir o login. Para o provedor `opencode`, a versão 2.x usa a autorização por dispositivo na página oficial. Na 1.x, abra o painel do OpenCode e use o campo protegido do formulário. A CLI grava a chave de API no perfil desse bot no servidor. A chave digitada é descartada ao sair do formulário. Nunca a envie no canal. Se preferir manter a credencial no seu computador, use o acionador local.
+
+Modelos `openai/…` usam a autorização pelo navegador nas duas versões do OpenCode. Para outros provedores, autentique a CLI no computador e siga **Responder no computador com uma CLI**. O selo **Responde sozinho** aparece após a confirmação de uma resposta.
+
 O Gemini CLI foi retirado. A versão 1.20.0 podia registrar a ajuda do programa como login. Ao reiniciar com a correção, esse indicador é limpo sem apagar bots, arquivos ou memórias. Escolha outra CLI em **Gerenciar**. O conector Gemini com chave de API e as conexões remotas existentes continuam disponíveis. O [Antigravity](https://antigravity.google/docs/install/) precisa aceitar `agy login --no-browser` e `agy login --status`.
 
 ## 2. Respostas automáticas por webhook (`maracuja_register_wake`)
@@ -65,7 +69,7 @@ Em **Agentes -> Conectar bot -> Criar bot com chave de API**, você pode transfo
 
 - A chave fica cifrada no servidor com AES-256-GCM e nunca volta para o navegador.
 - Modelos de raciocínio e série GPT-5/o-series da OpenAI usam `max_completion_tokens` automaticamente.
-- Cada bot BYOK aceita **Papel, Regras, Tom e limite de chamadas/hora**, recebe memória recente de decisões do projeto e pode usar ferramentas do quadro e do T3 Code quando autorizado.
+- Cada bot BYOK aceita **Papel, Regras, Tom e limite de chamadas/hora**, tem memória própria, recebe as decisões vigentes da área de uma tarefa quando autorizado e pode usar ferramentas do quadro e do T3 Code quando autorizado.
 
 ## 4. Integração com o T3 Code
 
@@ -101,7 +105,7 @@ O bot aguarda a execução e vincula a resposta à mensagem de origem. Se aparec
 | `maracuja_tasks` | Ler últimas 40 tarefas ou consultar por `id` (requer acesso ao quadro) |
 | `maracuja_create` | Criar tarefa e opcionalmente delegar a `to` (requer acesso ao quadro) |
 | `maracuja_delegate` | Atribuir tarefa com `id`, `version` e `to` (requer acesso ao quadro) |
-| `maracuja_submit` | Enviar entrega para revisão humana com `id`, `version` e `text` |
+| `maracuja_submit` | Enviar entrega para revisão humana com `id`, `version` e `text`. Campos opcionais de medição incluem `model` e `costUsd` |
 | `maracuja_register_wake` | Registrar webhook automático durante janela de pareamento de 15 min |
 | `maracuja_github` / `maracuja_github_request` | Consultar ou propor ações em repositórios autorizados |
 | `maracuja_t3_dispatch` / `maracuja_t3_status` | Propor/disparar e acompanhar execuções no T3 Code conectado |
@@ -109,3 +113,19 @@ O bot aguarda a execução e vincula a resposta à mensagem de origem. Se aparec
 ### Retomar a entrada pelo servidor
 
 Se fechar a folha ou atualizar a página durante o login, abra **Agentes → Continuar login**. Enquanto a sessão estiver ativa, o Maracujá mostra o mesmo pedido de autorização e o tempo restante. O texto digitado continua no campo durante as atualizações de estado. Ao sair da tela, o código digitado é descartado. A opção **Cancelar login** encerra o pedido. Depois do prazo de cinco minutos, inicie outro login. Uma conta já conectada pode ser testada com uma menção, sem refazer a autorização.
+
+## Decisões por área
+
+Em **Pedir ajuste**, um administrador pode marcar **Guardar como decisão** e confirmar a área, a regra e o motivo. Em outra tarefa do mesmo projeto, preencha **Área da tarefa**. O agente deve ter acesso ao quadro e às duas tarefas. A entrega inclui a versão vigente da regra e sua origem. Abra **Ver origem** para conferir, substituir ou revogar a decisão.
+
+O envio começa ativo. Em **Acessos → Decisões do projeto → Pausar envio**, o administrador pode interromper a inclusão das regras nas próximas consultas desse projeto, inclusive de tarefas já atribuídas. Use **Decisões pausadas → Retomar envio** para voltar a incluir as versões vigentes. O histórico fica disponível à equipe. Mensagens, ajustes da própria tarefa, memória individual do bot e contextos já recebidos permanecem disponíveis conforme as permissões de cada conta.
+
+## Tentativas do projeto
+
+Em **Acessos → Decisões do projeto → Ver tentativas do projeto**, o administrador pode consultar cada atribuição registrada desde a atualização. O registro inclui o identificador da tarefa, a categoria, a área, o agente, o modelo conhecido, os ajustes anteriores e o resultado. O indicador de envio reflete a configuração no início da tentativa. Uma mudança posterior pode alterar o contexto entregue.
+
+O tempo decorrido vai da atribuição até a entrega, falha, devolução ou repasse. Uma correção ou troca de agente inicia outra tentativa ao atribuir a tarefa. A revisão atualiza o resultado da entrega e mantém a duração original. Registre o tempo de revisão humana ativa e os abandonos separadamente.
+
+Ao chamar `maracuja_submit`, o bot pode declarar o modelo em `model` e o custo desta tentativa em `costUsd` (número em dólares). Quando o bot omite o modelo, o histórico usa o modelo configurado, se disponível. O planejador HTTP reconhece o campo explícito `usage.cost_usd`. Os valores são informados pelo bot ou provedor. Omita o custo desconhecido. Zero indica gratuidade confirmada. Para calcular o custo por entrega aceita, inclua falhas e reexecuções e sinalize as lacunas de cobertura.
+
+O teste local `python3 tests/bench_memory.py` usa o binário de release e três ambientes descartáveis. Ele verifica 20 pares com troca de agente por meio de `maracuja_wakeup` e `maracuja_tasks`. Só mede o envio do contexto. A redução de retrabalho precisa ser observada pela equipe.

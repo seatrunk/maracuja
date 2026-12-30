@@ -137,6 +137,8 @@ fn schemas(board: bool) -> Vec<Value> {
         ] {
             let mut props = json!({"id":id,"version":{"type":"integer","minimum":0},(field):json});
             if name == "maracuja_submit" {
+                props["model"] = json!({"type":"string","maxLength":80,"description":"Modelo utilizado, se conhecido."});
+                props["costUsd"] = json!({"type":"number","minimum":0,"description":"Custo informado pelo provedor em USD nesta tentativa. Omita se desconhecido."});
                 props["sha"] = json!({"type":"string","maxLength":64});
                 props["test"] = json!({"type":"string","maxLength":240});
             }
@@ -416,6 +418,9 @@ fn validate(schema: &Value, args: &Value) -> Result<()> {
                     n >= spec["minimum"].as_i64().unwrap_or(0)
                         && spec["maximum"].as_i64().is_none_or(|m| n <= m)
                 }) => {}
+            Some("number")
+                if v.as_f64()
+                    .is_some_and(|n| n >= spec["minimum"].as_f64().unwrap_or(0.0)) => {}
             Some("boolean") if v.is_boolean() => {}
             _ => return Err(invalid()),
         }
@@ -595,6 +600,18 @@ fn write(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<Value> {
         t
     };
     let (action, note) = if name == "maracuja_submit" {
+        let model = a["model"].as_str();
+        if model.is_some_and(|s| s.chars().any(char::is_control)) {
+            return Err(Error(400, "Confira o modelo da entrega."));
+        }
+        attempts::finish(
+            db,
+            pid,
+            field("id"),
+            "submitted",
+            model.map(str::trim),
+            a["costUsd"].as_f64(),
+        )?;
         t["status"] = json!("review");
         post(
             db,

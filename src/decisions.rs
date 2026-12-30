@@ -9,7 +9,8 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
       origin INTEGER NOT NULL, version INTEGER NOT NULL, author TEXT NOT NULL, created INTEGER NOT NULL,
       area TEXT NOT NULL, area_key TEXT NOT NULL, rule TEXT NOT NULL, reason TEXT NOT NULL,
       revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(pid,task,origin,version));
-      CREATE INDEX IF NOT EXISTS decisions_area ON project_decisions(pid,area_key);")
+      CREATE INDEX IF NOT EXISTS decisions_area ON project_decisions(pid,area_key);
+      CREATE TABLE IF NOT EXISTS decision_pauses(pid INTEGER PRIMARY KEY REFERENCES projects(id));")
 }
 
 #[derive(serde::Deserialize)]
@@ -117,6 +118,7 @@ pub fn active(db: &Connection, pid: i64, since: i64, t: &Value) -> Result<Vec<Va
         "SELECT d.task,d.origin,d.version,d.area,d.rule,d.reason,d.author,d.created,d.revoked
          FROM project_decisions d JOIN tasks t ON t.id=d.task AND t.pid=d.pid
          WHERE d.pid=? AND d.area_key=? AND t.source>? AND d.revoked=0
+           AND NOT EXISTS(SELECT 1 FROM decision_pauses WHERE pid=d.pid)
            AND NOT EXISTS(SELECT 1 FROM project_decisions n WHERE n.pid=d.pid
               AND n.task=d.task AND n.origin=d.origin AND n.version>d.version)
          ORDER BY d.rowid DESC",

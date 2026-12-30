@@ -24,6 +24,7 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
     bots::init(&tx)?;
     projects::init(&tx)?;
     decisions::init(&tx)?;
+    attempts::init(&tx)?;
     // Both /pendencias and bot wakeup read open tasks in reverse insertion order.
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS project_open_tasks ON tasks(pid)
@@ -570,6 +571,17 @@ fn run(
                 }
                 _ => return Err(Error(409, "Ação indisponível nesta etapa.")),
             };
+            match c.action.as_str() {
+                "start" => attempts::start(
+                    tx,
+                    pid,
+                    &t,
+                    p.plan_model(t["agent"].as_str().unwrap_or_default()),
+                )?,
+                "return" => attempts::finish(tx, pid, &id, "returned", None, None)?,
+                "approve" | "revise" => attempts::review(tx, pid, &id, c.action == "approve")?,
+                _ => {}
+            }
             let mut entry = json!({"actor":u.name,"action":c.action,"note":note,"attempt":attempt,"created":now()});
             if c.action == "approve"
                 && let Some(submit) = history(&mut t)?
@@ -723,12 +735,13 @@ async fn execute(app: &App, pid: i64, id: String, recovering: bool) -> Result<()
         t["agent"].as_str().ok_or(Error(500, "Plano sem agente."))?
     }
     .to_owned();
+    let mut cost_usd = None;
     let outcome = if legacy {
         Err("O planejador local foi removido. Assuma a tarefa ou escolha outro agente.")
     } else if recovering {
         Err("Envio externo interrompido. Confira o provedor antes de tentar de novo.")
     } else {
-        app.agents.execute(&agent, &t).await
+        app.agents.execute(&agent, &t, &mut cost_usd).await
     };
     app.sql(move |db| {
         let tx = db.transaction()?;
@@ -740,6 +753,18 @@ async fn execute(app: &App, pid: i64, id: String, recovering: bool) -> Result<()
             Ok(note) => ("review", "submit", note),
             Err(reason) => ("queued", "failed", reason.to_owned()),
         };
+        attempts::finish(
+            &tx,
+            pid,
+            &id,
+            if action == "submit" {
+                "submitted"
+            } else {
+                "failed"
+            },
+            None,
+            cost_usd,
+        )?;
         task["status"] = json!(status);
         if legacy {
             task["agent"] = Value::Null;

@@ -777,7 +777,7 @@ pub fn assign(
     t["agent"] = json!(owner);
     t["owner"] = json!(owner);
     t["status"] = json!("working");
-    Ok(())
+    attempts::start(db, pid, t, None)
 }
 
 // A completion notifies the runner. Only failed turns need a cooldown.

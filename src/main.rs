@@ -1,4 +1,5 @@
 mod agents;
+mod attempts;
 mod auth;
 mod board;
 mod bots;
@@ -259,6 +260,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/hooks/openbot/pair", post(bots::pair))
         .route("/api/channels", post(channels::manage))
         .route("/api/typing", post(channels::typing))
+        .route("/api/attempts", get(attempts::list))
         .route("/api/projects", post(projects::manage))
         .route("/api/bots", post(bots::manage))
         .route("/api/bots/openbot", post(bots::configure))
