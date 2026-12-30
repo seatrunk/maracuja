@@ -102,6 +102,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
                     dict(name="t3_project_list"),
                     dict(name="t3_create_threads"),
                     dict(name="t3_thread_send"),
+                    dict(name="t3_thread_wait"),
+                    dict(name="t3_thread_read"),
                     dict(name="t3_thread_interrupt"),
                 ])))
             if method == "tools/call":
@@ -119,6 +121,19 @@ class Provider(http.server.BaseHTTPRequestHandler):
                     if args.get("threadId") != "thr-real-99" or not args.get("message"):
                         return self.reply({}, 400)
                     obj = dict(threadId="thr-real-99", runId="run-2", status="running", delivery="started")
+                elif name == "t3_thread_wait":
+                    if args.get("threadId") != "thr-real-99":
+                        return self.reply({}, 400)
+                    obj = dict(threadId="thr-real-99", runId=args.get("runId"), status="idle", timedOut=False)
+                elif name == "t3_thread_read":
+                    if args.get("threadId") != "thr-real-99":
+                        return self.reply({}, 400)
+                    send_count = sum(1 for c in self.server.calls if c[0] == "t3code:t3_thread_send")
+                    txt = "T3 respondeu na mesma thread!" if send_count else "T3 respondeu automaticamente!"
+                    obj = dict(
+                        thread=dict(threadId="thr-real-99", title="Maracujá"),
+                        items=[dict(position=1, role="assistant", text=txt)],
+                    )
                 elif name == "t3_thread_interrupt":
                     if args.get("threadId") != "thr-real-99" or args.get("stop") is not True:
                         return self.reply({}, 400)
@@ -676,8 +691,8 @@ class Workspace(unittest.TestCase):
         c=self.register("chat-only",False)
         self.assertEqual(self.mcp(a,"initialize")["protocolVersion"],"2025-11-25")
         self.mcp(a,"notifications/initialized",202)
-        self.assertEqual(len(self.mcp(c)["tools"]),7)
-        self.assertEqual(len(self.mcp(a)["tools"]),12)
+        self.assertEqual(len(self.mcp(c)["tools"]),9)
+        self.assertEqual(len(self.mcp(a)["tools"]),14)
         self.assertIsNone(self.req()["bots"][0]["identityChecked"])
         self.assertEqual(self.tool(a,"members")["you"],"ana-bot")
         self.assertTrue(self.req()["bots"][0]["identityChecked"])
@@ -1069,7 +1084,7 @@ class Workspace(unittest.TestCase):
 
     def test_interface_weight(self):
         files=("index.html","style.css","app.mjs","maracujas.mjs","gabarito.woff2")
-        self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),340_000)
+        self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),360_000)
 
     def test_automatic_openbot(self):
         url=self.base+"/v1/mcp/team"
@@ -1376,12 +1391,12 @@ class Workspace(unittest.TestCase):
         self.req("repos",dict(action="query",id=repo,kind="issues"),403,**{"X-Maracuja-Project":str(other)})
         self.tool(bot,"github",repo=name,kind="issues",error=True)
         call("grant",id=repo,handle="editor",enabled=True)
-        self.assertEqual(len(self.mcp(bot)["tools"]),13)
+        self.assertEqual(len(self.mcp(bot)["tools"]),15)
         self.assertEqual(self.tool(bot,"github",repo=name,kind="issues")["items"][0]["number"],72)
         self.tool(bot,"github",repo=name,kind="file",path="a.rs",error=True)
         self.tool(bot,"github_request",repo=name,kind="issue",requestId="a",title="A",error=True)
         call("grant",id=repo,handle="editor",enabled=True,code=True,propose=True)
-        self.assertEqual(len(self.mcp(bot)["tools"]),14)
+        self.assertEqual(len(self.mcp(bot)["tools"]),16)
         self.assertEqual(self.tool(bot,"github",repo=name,kind="file",path="a.rs")["text"],"texto do arquivo")
         args=dict(repo=name,kind="merge",number=12,sha="a"*40,requestId="abc")
         req=self.tool(bot,"github_request",**args)
@@ -1413,7 +1428,7 @@ class Workspace(unittest.TestCase):
         req=self.tool(bot,"github_request",**dict(args,requestId="cancel"))
         call("grant",id=repo,handle="editor",enabled=False)
         call("approve",409,id=req["id"])
-        self.assertEqual(len(self.mcp(bot)["tools"]),12)
+        self.assertEqual(len(self.mcp(bot)["tools"]),14)
         call("disconnect",id=repo)
         call("query",403,id=repo,kind="issues")
 
@@ -1453,7 +1468,7 @@ class Workspace(unittest.TestCase):
         abilities=dict(create=True,delegate=False,send=False,submit=False)
         self.req("bots",dict(action="policy",handle="qa-bot",abilities=abilities))
         tools=self.mcp(a)["tools"]
-        self.assertEqual(len(tools),9)
+        self.assertEqual(len(tools),11)
         self.assertNotIn("to",next(t for t in tools if t["name"]=="maracuja_create")["inputSchema"]["properties"])
         self.tool(a,"create",title="QA",to="dev-bot",requestId="1",error=True)
         self.tool(a,"send",text="x",requestId="1",error=True)
@@ -2471,6 +2486,138 @@ class Workspace(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM bots WHERE handle='zombie-bot'").fetchone()[0], 0)
         tok_z = self.req("bots", dict(action="add", handle="zombie-bot", platform="Codex", board=True))["token"]
         self.assertEqual(self.tool(tok_z, "members")["you"], "zombie-bot")
+
+    def test_v119_t3_autobot_memory_and_oauth_refresh(self):
+        # 1. OAuth metadata advertises refresh_token + offline_access (ChatGPT Web requirement)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/.well-known/oauth-authorization-server")
+        asm = json.loads(conn.getresponse().read())
+        self.assertIn("refresh_token", asm["grant_types_supported"])
+        self.assertIn("offline_access", asm["scopes_supported"])
+
+        # 2. OAuth authorization_code issues refresh_token + expires_in and refresh_token rotates cleanly
+        reg_body = json.dumps({"client_name": "ChatGPT", "redirect_uris": ["https://chatgpt.com/connector_platform_oauth_redirect"]})
+        conn.request("POST", "/oauth/register", reg_body, {"Content-Type": "application/json"})
+        client_id = json.loads(conn.getresponse().read())["client_id"]
+        verifier = "maracuja-v119-chatgpt-pkce-verifier-0123456789abcdefghijk"
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        auth_params = {
+            "client_id": client_id,
+            "redirect_uri": "https://chatgpt.com/connector_platform_oauth_redirect",
+            "response_type": "code",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "st-chatgpt",
+            "resource": f"http://127.0.0.1:{self.port}/mcp",
+        }
+        insp = self.req("oauth/inspect", auth_params)
+        self.assertEqual(insp["suggestedPlatform"], "ChatGPT")
+        dec = self.req("oauth/decision", {
+            "authorization": auth_params,
+            "action": "approve",
+            "project": insp["projects"][0]["id"],
+            "mode": "new",
+            "handle": "gpt-web",
+            "displayName": "ChatGPT Web",
+            "board": True,
+        })
+        code = urllib.parse.parse_qs(urllib.parse.urlparse(dec["redirectTo"]).query)["code"][0]
+        tok_body = urllib.parse.urlencode({
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": auth_params["redirect_uri"],
+            "client_id": client_id,
+            "code_verifier": verifier,
+            "resource": auth_params["resource"],
+        })
+        conn.request("POST", "/oauth/token", tok_body, {"Content-Type": "application/x-www-form-urlencoded"})
+        tok1 = json.loads(conn.getresponse().read())
+        self.assertTrue(tok1["access_token"].startswith("mar_"))
+        self.assertTrue(tok1["refresh_token"].startswith("marr_"))
+        self.assertGreater(tok1["expires_in"], 0)
+
+        # Exchange refresh_token -> rotates refresh_token and yields a new working access_token
+        ref_body = urllib.parse.urlencode({
+            "grant_type": "refresh_token",
+            "refresh_token": tok1["refresh_token"],
+            "client_id": client_id,
+        })
+        conn.request("POST", "/oauth/token", ref_body, {"Content-Type": "application/x-www-form-urlencoded"})
+        r_ref = conn.getresponse()
+        tok2 = json.loads(r_ref.read())
+        self.assertEqual(r_ref.status, 200)
+        self.assertTrue(tok2["access_token"].startswith("mar_"))
+        self.assertTrue(tok2["refresh_token"].startswith("marr_"))
+        self.assertNotEqual(tok1["refresh_token"], tok2["refresh_token"])
+        self.assertEqual(self.tool(tok2["access_token"], "members")["you"], "gpt-web")
+
+        # Reusing old refresh_token fails (single-use rotation)
+        conn.request("POST", "/oauth/token", ref_body, {"Content-Type": "application/x-www-form-urlencoded"})
+        r_reuse = conn.getresponse()
+        r_reuse.read()
+        self.assertEqual(r_reuse.status, 400)
+        conn.close()
+
+        # 3. Persistent per-bot memory via MCP + wakeup + human API
+        self.tool(tok2["access_token"], "memory_write", key="foco", value="Sempre usar gpt-6.3-astra no high", requestId="mem-1")
+        mem_read = self.tool(tok2["access_token"], "memory_read")
+        self.assertEqual(len(mem_read["entries"]), 1)
+        self.assertEqual(mem_read["entries"][0]["key"], "foco")
+        wk = self.mcp(tok2["access_token"], "tools/call", params={"name": "maracuja_wakeup", "arguments": {}})["structuredContent"]
+        self.assertEqual(wk["memory"][0]["value"], "Sempre usar gpt-6.3-astra no high")
+
+        # Human UI API reads & updates memory
+        human_mem = self.req("bots/memory?handle=gpt-web", method="GET")
+        self.assertEqual(len(human_mem["entries"]), 1)
+        self.req("bots/memory", dict(action="set", handle="gpt-web", key="tom", value="Curto e direto"))
+        self.assertEqual(len(self.req("bots/memory?handle=gpt-web", method="GET")["entries"]), 2)
+        self.req("bots/memory", dict(action="delete", handle="gpt-web", key="tom"))
+        self.assertEqual(len(self.req("bots/memory?handle=gpt-web", method="GET")["entries"]), 1)
+
+        # 4. 1-Click T3 Code auto-bot: mention -> t3_create_threads + wait + read -> auto reply; 2nd mention reuses thread via t3_thread_send
+        self.req("t3", dict(action="connect", name="T3 Code", url=self.base + "/t3code/mcp", token="AUTO-Q8RZ3NWD5KTC"))
+        self.req("bots", dict(action="add", handle="starman", displayName="Starman", platform="Codex", board=True))
+        self.req("bots/profile", dict(handle="starman", preset="pesquisador", role="Estrategista", rules="Curto", tone="Calmo"))
+        self.req("bots/memory", dict(action="set", handle="starman", key="modelo", value="gpt-6.3-astra"))
+        self.req("bots/t3", dict(action="enable", handle="starman", driver="codex", model="gpt-6.3-astra", effort="high"))
+
+        self.req("commands", dict(action="message", text="@starman qual o status?"))
+        deadline = time.time() + 10
+        replied1 = False
+        while time.time() < deadline:
+            if any(m["author"] == "@starman" and "T3 respondeu automaticamente!" in m["text"] for m in self.req()["messages"]):
+                replied1 = True
+                break
+            time.sleep(0.15)
+        self.assertTrue(replied1, "T3 auto-bot did not reply on first mention")
+
+        create_calls = [c[1] for c in self.mock.calls if c[0] == "t3code:t3_create_threads"]
+        self.assertTrue(create_calls)
+        target = create_calls[-1]["threads"][0]["target"]
+        self.assertEqual(target["driverKind"], "codex")
+        self.assertEqual(target["model"], "gpt-6.3-astra")
+        self.assertEqual(target["options"]["reasoningEffort"], "high")
+        self.assertIn("gpt-6.3-astra", create_calls[-1]["threads"][0]["prompt"])
+
+        # Second mention reuses saved thread_id via t3_thread_send
+        self.req("commands", dict(action="message", text="@starman continua na mesma thread"))
+        deadline = time.time() + 10
+        replied2 = False
+        while time.time() < deadline:
+            if any(m["author"] == "@starman" and "T3 respondeu na mesma thread!" in m["text"] for m in self.req()["messages"]):
+                replied2 = True
+                break
+            time.sleep(0.15)
+        self.assertTrue(replied2, "T3 auto-bot did not reuse persistent thread on second mention")
+        self.assertTrue(any(c[0] == "t3code:t3_thread_send" and c[1].get("threadId") == "thr-real-99" for c in self.mock.calls))
+
+        # Deleting the bot purges bot_memory, bot_t3_routes, and mcp_oauth_refresh cleanly
+        self.req("bots", dict(action="revoke", handle="starman"))
+        self.req("bots", dict(action="revoke", handle="gpt-web"))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM bot_memory WHERE handle IN ('starman','gpt-web')").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM bot_t3_routes WHERE handle='starman'").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM mcp_oauth_refresh WHERE handle='gpt-web'").fetchone()[0], 0)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,10 @@ mod models;
 pub mod oauth;
 mod tools;
 pub use automatic::configure;
-pub use models::{catalog, configure_grok, configure_model, save_profile};
+pub use models::{
+    catalog, configure_grok, configure_model, configure_t3_route, memory_get, memory_manage,
+    save_profile,
+};
 mod wake;
 mod webhook;
 pub use wake::start;
@@ -89,7 +92,9 @@ pub fn roster(
             o.generation LIKE 'hook-%',p.expires,p.ticket IS NULL,p.failure,
             bp.preset,bp.role_desc,bp.rules,bp.tone,bp.hourly_limit,
             bm.provider,bm.protocol,bm.url,bm.model,bm.calls_today,bm.day_key,bm.tokens_today,
-            gw.url,wp.expires,bp.harness_cfg
+            gw.url,wp.expires,bp.harness_cfg,
+            tr.project_ref,tr.driver,tr.model,tr.effort,tr.thread_id,tr.calls_today,tr.day_key,
+            (SELECT count(*) FROM bot_memory mem WHERE mem.handle=b.handle)
          FROM bots b LEFT JOIN bot_identity_checks c USING(handle)
          LEFT JOIN bot_display_names n USING(handle)
          JOIN users u ON u.id=b.owner LEFT JOIN openbot_routes o ON o.handle=b.handle
@@ -98,6 +103,7 @@ pub fn roster(
          LEFT JOIN bot_models bm ON bm.handle=b.handle AND bm.enabled=1
          LEFT JOIN grok_webhooks gw ON gw.handle=b.handle
          LEFT JOIN wake_pairing wp ON wp.handle=b.handle
+         LEFT JOIN bot_t3_routes tr ON tr.handle=b.handle AND tr.enabled=1
          WHERE b.pid=? AND b.token IS NOT NULL ORDER BY b.handle",
     )?;
     query
@@ -115,9 +121,28 @@ pub fn roster(
             let model_name: Option<String> = row.get(25)?;
             let grok_url: Option<String> = row.get(29)?;
             let wake_pair_exp: Option<u64> = row.get(30)?;
+            let t3_driver: Option<String> = row.get(33)?;
+            let t3_route = if priv_view {
+                t3_driver.as_ref().map(|drv| -> rusqlite::Result<Value> {
+                    let day_key: i64 = row.get(38)?;
+                    Ok(json!({
+                        "project": row.get::<_, String>(32)?,
+                        "driver": drv,
+                        "model": row.get::<_, String>(34)?,
+                        "effort": row.get::<_, String>(35)?,
+                        "threadId": row.get::<_, Option<String>>(36)?,
+                        "callsToday": if day_key == today { row.get::<_, i64>(37)? } else { 0 }
+                    }))
+                })
+                .transpose()?
+            } else {
+                None
+            };
+            let memory_count: i64 = row.get(39)?;
             let automatic = ob_auto
                 .clone()
                 .or_else(|| model_name.clone())
+                .or_else(|| t3_driver.as_ref().map(|d| format!("T3 Code ({d})")))
                 .or_else(|| grok_url.as_ref().map(|_| "Webhook automático".to_string()));
             let profile = row
                 .get::<_, Option<String>>(17)?
@@ -193,12 +218,14 @@ pub fn roster(
                 "wakePairing":if priv_view {wake_pair_exp.filter(|at| *at > now())} else {None},
                 "profile":profile,
                 "model":model,
+                "t3Route":t3_route,
+                "memoryCount":if priv_view {Some(memory_count)} else {None},
                 "tokens":extra_tokens,
                 "pairing":if own && row.get::<_,Option<u64>>(14)?.is_some_and(|at|at>now()) {
                     json!({"expires":row.get::<_,u64>(14)?,"sent":row.get::<_,bool>(15)?,"failure":row.get::<_,Option<String>>(16)?})
                 }else{Value::Null},
                 "automatic":if priv_view {automatic}else{None},
-                "wakeConfigured":if priv_view {Some(ob_auto.is_some() || model_name.is_some() || grok_url.is_some() || pid==1 && row.get::<_,bool>(11)? && wake::configured(&row.get::<_,String>(0)?,&row.get::<_,String>(1)?))}else{None},
+                "wakeConfigured":if priv_view {Some(ob_auto.is_some() || model_name.is_some() || t3_driver.is_some() || grok_url.is_some() || pid==1 && row.get::<_,bool>(11)? && wake::configured(&row.get::<_,String>(0)?,&row.get::<_,String>(1)?))}else{None},
                 "wake":if priv_view{row.get::<_,Option<String>>(4)?}else{None}
             }))
         })?
@@ -303,9 +330,12 @@ pub(crate) fn purge_bot(tx: &Connection, handle: &str) -> rusqlite::Result<()> {
         [handle],
     )?;
     for sql in [
+        "DELETE FROM mcp_oauth_refresh WHERE handle=?",
         "DELETE FROM mcp_oauth_codes WHERE handle=?",
         "DELETE FROM wake_pairing WHERE handle=?",
         "DELETE FROM grok_webhooks WHERE handle=?",
+        "DELETE FROM bot_t3_routes WHERE handle=?",
+        "DELETE FROM bot_memory WHERE handle=?",
         "DELETE FROM bot_models WHERE handle=?",
         "DELETE FROM bot_profiles WHERE handle=?",
         "DELETE FROM t3_grants WHERE handle=?",
@@ -422,6 +452,7 @@ fn apply_change(
                 | "LLM"
                 | "Claude Code"
                 | "Codex"
+                | "ChatGPT"
                 | "Gemini CLI"
                 | "Antigravity"
                 | "OpenCode"
@@ -640,6 +671,7 @@ pub fn address(
                  SELECT handle,?,(? OR (? AND (
                     EXISTS(SELECT 1 FROM openbot_routes WHERE handle=bots.handle)
                     OR EXISTS(SELECT 1 FROM bot_models WHERE handle=bots.handle AND enabled=1)
+                    OR EXISTS(SELECT 1 FROM bot_t3_routes WHERE handle=bots.handle AND enabled=1)
                     OR EXISTS(SELECT 1 FROM grok_webhooks WHERE handle=bots.handle)
                  ))) FROM bots WHERE handle=? AND token IS NOT NULL AND pid=(SELECT pid FROM messages WHERE id=?)",
                 params![mid, wake, sender.is_none(), handle, mid],

@@ -13,6 +13,8 @@ use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 
 const CODE_TTL_MS: u64 = 120_000;
+const REFRESH_TTL_MS: u64 = 90 * 24 * 60 * 60 * 1000;
+const ACCESS_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 const WAKE_WINDOW_MS: u64 = 15 * 60 * 1000;
 const MAX_REDIRECT_URIS: usize = 10;
 const MAX_REDIRECT_URI_LEN: usize = 512;
@@ -34,7 +36,16 @@ pub(super) fn init_tables(db: &Connection) -> rusqlite::Result<()> {
             allow_wake INTEGER NOT NULL DEFAULT 0,
             expires INTEGER NOT NULL);
         CREATE TRIGGER IF NOT EXISTS drop_oauth_codes AFTER UPDATE OF token ON bots WHEN NEW.token IS NULL
-            BEGIN DELETE FROM mcp_oauth_codes WHERE handle=NEW.handle; END;",
+            BEGIN DELETE FROM mcp_oauth_codes WHERE handle=NEW.handle; END;
+        CREATE TABLE IF NOT EXISTS mcp_oauth_refresh(
+            token_hash BLOB PRIMARY KEY,
+            client_id TEXT NOT NULL,
+            pid INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            handle TEXT NOT NULL REFERENCES bots(handle),
+            expires INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS mcp_oauth_refresh_handle ON mcp_oauth_refresh(handle);
+        CREATE TRIGGER IF NOT EXISTS drop_oauth_refresh AFTER UPDATE OF token ON bots WHEN NEW.token IS NULL
+            BEGIN DELETE FROM mcp_oauth_refresh WHERE handle=NEW.handle; END;",
     )
 }
 
@@ -192,7 +203,9 @@ fn infer_platform(client_name: &str) -> &'static str {
         "OpenBot"
     } else if lower.contains("claude") {
         "Claude Code"
-    } else if lower.contains("codex") || lower.contains("chatgpt") || lower.contains("openai") {
+    } else if lower.contains("chatgpt") {
+        "ChatGPT"
+    } else if lower.contains("codex") || lower.contains("openai") {
         "Codex"
     } else if lower.contains("gemini") {
         "Gemini CLI"
@@ -217,7 +230,7 @@ pub async fn protected_resource(State(app): State<App>, h: HeaderMap) -> Json<Va
     Json(json!({
         "resource": format!("{origin}/mcp"),
         "authorization_servers": [origin],
-        "scopes_supported": ["mcp"],
+        "scopes_supported": ["mcp", "offline_access"],
         "bearer_methods_supported": ["header"],
         "resource_name": "Maracujá"
     }))
@@ -232,10 +245,10 @@ pub async fn authorization_server(State(app): State<App>, h: HeaderMap) -> Json<
         "token_endpoint": format!("{origin}/oauth/token"),
         "registration_endpoint": format!("{origin}/oauth/register"),
         "response_types_supported": ["code"],
-        "grant_types_supported": ["authorization_code"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
-        "scopes_supported": ["mcp"],
+        "scopes_supported": ["mcp", "offline_access"],
         "authorization_response_iss_parameter_supported": true
     }))
 }
@@ -589,6 +602,7 @@ pub async fn decision(
                                 | "LLM"
                                 | "Claude Code"
                                 | "Codex"
+                                | "ChatGPT"
                                 | "Gemini CLI"
                                 | "Antigravity"
                                 | "OpenCode"
@@ -708,15 +722,114 @@ struct StoredCode {
     expires: u64,
 }
 
-/// `POST /oauth/token` exchanges an authorization code + PKCE verifier for a bot Bearer token (`mar_...`).
+/// `POST /oauth/token` exchanges an authorization code + PKCE verifier (or a refresh_token) for a bot Bearer token (`mar_...`).
 pub async fn token(State(app): State<App>, h: HeaderMap, body: Bytes) -> Response {
     let origin = request_origin(&app.site, &h);
     let params = parse_token_params(&h, &body);
-    if params.get("grant_type").map(String::as_str) != Some("authorization_code") {
+    let grant_type = params.get("grant_type").map(String::as_str).unwrap_or("");
+    if grant_type == "refresh_token" {
+        let rt = params
+            .get("refresh_token")
+            .map(String::as_str)
+            .unwrap_or("")
+            .trim();
+        let client_id = params
+            .get("client_id")
+            .map(String::as_str)
+            .unwrap_or("")
+            .trim();
+        if rt.is_empty() || client_id.is_empty() {
+            return oauth_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "Faltam refresh_token e client_id.",
+            );
+        }
+        let rt_hash = auth::digest(rt);
+        let client_id_owned = client_id.to_string();
+        let vault = app.vault.clone();
+        let res = app
+            .sql(move |db| {
+                let tx = db.transaction()?;
+                let key = signing_key(&tx, &vault)?;
+                let Some(client) = verify_client(&key, &client_id_owned) else {
+                    return Ok(Err(("invalid_client", "Cliente OAuth inválido.")));
+                };
+                let row: Option<(String, i64, String, u64)> = tx
+                    .query_row(
+                        "SELECT client_id,pid,handle,expires FROM mcp_oauth_refresh WHERE token_hash=?",
+                        [&rt_hash],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()?;
+                tx.execute("DELETE FROM mcp_oauth_refresh WHERE token_hash=?", [&rt_hash])?;
+                let Some((stored_cid, pid, handle, expires)) = row else {
+                    tx.commit()?;
+                    return Ok(Err(("invalid_grant", "Refresh token inválido ou já utilizado.")));
+                };
+                if expires <= now() || stored_cid != client_id_owned {
+                    tx.commit()?;
+                    return Ok(Err(("invalid_grant", "Refresh token expirado ou cliente divergente.")));
+                }
+                let active: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM bots WHERE handle=? AND pid=? AND phase='active' AND token IS NOT NULL)",
+                    params![handle, pid],
+                    |r| r.get(0),
+                )?;
+                if !active {
+                    tx.commit()?;
+                    return Ok(Err(("invalid_grant", "Bot revogado ou indisponível.")));
+                }
+                let raw_token = format!("mar_{}", auth::random());
+                let token_hash = auth::digest(&raw_token);
+                let label: String = client.n.trim().chars().take(48).collect();
+                let label = if label.is_empty() {
+                    "OAuth".to_string()
+                } else {
+                    label
+                };
+                tx.execute(
+                    "DELETE FROM bot_tokens WHERE handle=? AND label=?",
+                    params![handle, label],
+                )?;
+                tx.execute(
+                    "DELETE FROM bot_tokens WHERE id IN (
+                        SELECT id FROM bot_tokens WHERE handle=? ORDER BY id DESC LIMIT -1 OFFSET 9
+                    )",
+                    [&handle],
+                )?;
+                tx.execute(
+                    "INSERT INTO bot_tokens(handle,token,label,created) VALUES(?,?,?,?)",
+                    params![handle, token_hash, label, now() as i64],
+                )?;
+                let next_refresh = format!("marr_{}", auth::random());
+                let next_hash = auth::digest(&next_refresh);
+                tx.execute(
+                    "INSERT INTO mcp_oauth_refresh(token_hash,client_id,pid,handle,expires) VALUES(?,?,?,?,?)",
+                    params![next_hash, client_id_owned, pid, handle, now() + REFRESH_TTL_MS],
+                )?;
+                tx.commit()?;
+                Ok(Ok((raw_token, next_refresh)))
+            })
+            .await;
+        return match res {
+            Ok(Ok((access_token, refresh_token))) => Json(json!({
+                "access_token": access_token,
+                "refresh_token": refresh_token,
+                "token_type": "Bearer",
+                "expires_in": ACCESS_TTL_SECS,
+                "scope": "mcp offline_access"
+            }))
+            .into_response(),
+            Ok(Err((code, desc))) => oauth_err(StatusCode::BAD_REQUEST, code, desc),
+            Err(e) => e.into_response(),
+        };
+    }
+    if grant_type != "authorization_code" {
         return oauth_err(
             StatusCode::BAD_REQUEST,
             "unsupported_grant_type",
-            "Use grant_type=authorization_code.",
+            "Use grant_type=authorization_code ou refresh_token.",
         );
     }
     let code = params.get("code").map(String::as_str).unwrap_or("").trim();
@@ -859,6 +972,12 @@ pub async fn token(State(app): State<App>, h: HeaderMap, body: Bytes) -> Respons
                     params![handle, now() + WAKE_WINDOW_MS],
                 )?;
             }
+            let raw_refresh = format!("marr_{}", auth::random());
+            let refresh_hash = auth::digest(&raw_refresh);
+            tx.execute(
+                "INSERT INTO mcp_oauth_refresh(token_hash,client_id,pid,handle,expires) VALUES(?,?,?,?,?)",
+                params![refresh_hash, client_id_owned, pid, handle, now() + REFRESH_TTL_MS],
+            )?;
             projects::log(
                 &tx,
                 pid,
@@ -868,17 +987,19 @@ pub async fn token(State(app): State<App>, h: HeaderMap, body: Bytes) -> Respons
             )?;
             bump(&tx, pid)?;
             tx.commit()?;
-            Ok(Ok((raw_token, pid)))
+            Ok(Ok((raw_token, raw_refresh, pid)))
         })
         .await;
 
     match result {
-        Ok(Ok((access_token, pid))) => {
+        Ok(Ok((access_token, refresh_token, pid))) => {
             app.notify(pid);
             Json(json!({
                 "access_token": access_token,
+                "refresh_token": refresh_token,
                 "token_type": "Bearer",
-                "scope": "mcp"
+                "expires_in": ACCESS_TTL_SECS,
+                "scope": "mcp offline_access"
             }))
             .into_response()
         }
