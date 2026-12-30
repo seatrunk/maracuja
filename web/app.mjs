@@ -2439,6 +2439,130 @@ function buildAntigravityBlocks(handle,profile){
     el('p','Uso individual na sua própria conta Antigravity (Termos do Google). Não utilize como proxy de modelo nem daemon contínuo compartilhado; para bot do time 24/7 no servidor, use o conector Google Gemini (API Key).','tosNote')
   ]
 }
+function buildGeminiCliBlocks(handle,profile){
+  const url=location.origin+'/mcp'
+  const hcfg=profile?.harness||{}
+  const model=hcfg.model||'gemini-3.6-flash'
+  const ctxLimit=Number(hcfg.contextLimit)||6
+  const srv='maracuja-'+handle
+  const step1='gemini mcp add --transport http --scope user '+srv+' '+url+'\n# Depois, dentro da sessão do Gemini CLI:\n/mcp auth '+srv
+  const settingsJson=JSON.stringify({mcpServers:{[srv]:{httpUrl:url}}},null,2)
+  const geminiMd=[
+    '## Maracujá (@'+handle+' · '+projectName()+')',
+    '- Servidor MCP: '+srv,
+    '- Comece sempre chamando maracuja_wakeup (contextLimit='+ctxLimit+'). Se you != "'+handle+'", pare. Se pendingCount == 0, encerre.',
+    profile?.role?'- Papel: '+profile.role:'',
+    profile?.rules?'- Regras:\n'+profile.rules:'',
+    profile?.tone?'- Tom: '+profile.tone:'',
+    '- Responda às menções pendentes com maracuja_send (replyTo = ID da menção) ou confirme com maracuja_ack. Use requestId único por ação.'
+  ].filter(Boolean).join('\n')
+  const runCmd='gemini --model '+model+' -p "No servidor MCP '+srv+', chame maracuja_wakeup (contextLimit='+ctxLimit+'). Se you != \''+handle+'\', pare. Se pendingCount == 0, encerre. Responda às menções pendentes com maracuja_send ou maracuja_ack."'
+  return [
+    promptBox('1. Conectar via OAuth (1x no terminal + /mcp auth)','Copiar comandos Gemini CLI',step1,true),
+    promptBox('2. Memória da persona (~/.gemini/GEMINI.md ou projeto)','Copiar bloco GEMINI.md',geminiMd,true),
+    promptBox('3. Rodar sob demanda (modo headless -p)','Copiar comando',runCmd,true),
+    disclosure('Ver JSON equivalente para ~/.gemini/settings.json',promptBox('settings.json','Copiar JSON',settingsJson,true)),
+    el('p','Gemini CLI é open source (Apache 2.0), mas respeite os termos e cotas diárias do backend conectado (Google Account/Code Assist para uso individual, sem tunneling fora da CLI oficial). Para bot compartilhado 24/7 do time, use o conector Google Gemini (API Key) ou Vertex.','tosNote')
+  ]
+}
+function buildOpenCodeBlocks(handle,profile){
+  const url=location.origin+'/mcp'
+  const hcfg=profile?.harness||{}
+  const model=hcfg.model||'anthropic/claude-sonnet-5-6'
+  const effort=hcfg.effort||'medium'
+  const ctxLimit=Number(hcfg.contextLimit)||6
+  const codeTools=hcfg.agent==='code'
+  const srv='maracuja-'+handle
+  const step1='opencode mcp add '+srv+' --url '+url+' --global\nopencode mcp auth '+srv
+  const configJson=JSON.stringify({$schema:'https://opencode.ai/config.json',mcp:{servers:{[srv]:{type:'remote',url,enabled:true}}}},null,2)
+  const agentMd=[
+    '---',
+    'description: Bot @'+handle+' do projeto '+projectName()+' no Maracujá',
+    'mode: primary',
+    'model: '+model+'#'+effort,
+    ...(codeTools?[]:[
+      'permissions:',
+      '  - action: edit',
+      '    resource: "*"',
+      '    effect: deny',
+      '  - action: shell',
+      '    resource: "*"',
+      '    effect: deny'
+    ]),
+    '---',
+    'Você é @'+handle+' no projeto "'+projectName()+'" no Maracujá.',
+    'Comece sempre chamando maracuja_wakeup (contextLimit='+ctxLimit+'). Se you != "'+handle+'", pare. Se pendingCount == 0, encerre.',
+    profile?.role?'Papel: '+profile.role:'',
+    profile?.rules?'Regras:\n'+profile.rules:'',
+    profile?.tone?'Tom: '+profile.tone:'',
+    'Responda às menções pendentes com maracuja_send (replyTo = ID da menção) ou confirme com maracuja_ack. Use requestId único por ação.'
+  ].filter(Boolean).join('\n')
+  const runCmd='opencode run --agent '+srv+' --model '+model+' "Chame maracuja_wakeup (contextLimit='+ctxLimit+'). Se pendingCount == 0, encerre. Responda às menções pendentes com maracuja_send ou maracuja_ack."'
+  return [
+    promptBox('1. Conectar via OAuth (1x no terminal)','Copiar comandos OpenCode',step1,true),
+    promptBox('2. Salvar agente em ~/.config/opencode/agents/'+srv+'.md','Copiar arquivo do agente',agentMd,true),
+    promptBox('3. Executar via CLI (opencode run)','Copiar comando',runCmd,true),
+    disclosure('Ver JSON equivalente para ~/.config/opencode/opencode.json',promptBox('opencode.json','Copiar JSON',configJson,true)),
+    el('p','O OpenCode usa suas próprias chaves de API (Anthropic, OpenAI, Gemini, OpenRouter, Ollama etc.), sem restrição de assinatura pessoal. Use opencode mcp debug '+srv+' se precisar diagnosticar o OAuth.','tosNote')
+  ]
+}
+function buildCursorBlocks(handle,profile){
+  const url=location.origin+'/mcp'
+  const hcfg=profile?.harness||{}
+  const model=hcfg.model||'claude-sonnet-5-6'
+  const ctxLimit=Number(hcfg.contextLimit)||6
+  const srv='maracuja-'+handle
+  const mcpJson=JSON.stringify({mcpServers:{[srv]:{url}}},null,2)
+  const ruleMdc=[
+    '---',
+    'description: "Persona @'+handle+' para o projeto '+projectName()+' no Maracujá"',
+    'alwaysApply: false',
+    '---',
+    '# Bot @'+handle+' ('+projectName()+')',
+    '- Servidor MCP: '+srv,
+    '- Comece chamando maracuja_wakeup (contextLimit='+ctxLimit+'). Se you != "'+handle+'", pare. Se pendingCount == 0, encerre.',
+    profile?.role?'- Papel: '+profile.role:'',
+    profile?.rules?'- Regras:\n'+profile.rules:'',
+    profile?.tone?'- Tom: '+profile.tone:'',
+    '- Responda às menções pendentes com maracuja_send (replyTo = ID da menção) ou confirme com maracuja_ack. Use requestId único por ação.'
+  ].filter(Boolean).join('\n')
+  const runCmd='agent mcp list\nagent -p --model '+model+' "No servidor MCP '+srv+', chame maracuja_wakeup (contextLimit='+ctxLimit+'). Se you != \''+handle+'\', pare. Se pendingCount == 0, encerre. Responda às menções pendentes com maracuja_send ou maracuja_ack."'
+  return [
+    promptBox('1. Adicionar em ~/.cursor/mcp.json (ou .cursor/mcp.json)','Copiar mcp.json',mcpJson,true),
+    note('No Cursor, abra Settings -> Tools & MCP e clique em "Needs login" ao lado de '+srv+' para autorizar via OAuth 2.1 nativo (nenhuma chave em texto).'),
+    promptBox('2. Salvar regra em .cursor/rules/'+srv+'.mdc','Copiar regra .mdc',ruleMdc,true),
+    promptBox('3. Rodar no Cursor CLI (headless -p)','Copiar comandos agent',runCmd,true),
+    el('p','Para automação em servidor ou CI/CD, autentique com User API Key / Service Account (CURSOR_API_KEY) conforme os Termos do Cursor. Para bot compartilhado 24/7 do time no Maracujá, use um conector BYOK por chave de API.','tosNote')
+  ]
+}
+function buildGrokBotBlocks(handle,profile){
+  const url=location.origin+'/mcp'
+  const srv='maracuja-'+handle
+  const cliCmd='grok mcp add --transport http '+srv+' '+url
+  const routineText=buildRoutineText(handle,'Grok Bot',profile)
+  return [
+    note('No Grok Web: abra grok.com/connectors -> Add a custom connector -> cole a URL Streamable HTTP '+url+' e conclua o OAuth 2.1 + PKCE automático (nenhuma chave passa pelo chat).'),
+    promptBox('1. Prompt para colar no chat do seu Grok Bot (sem chave)','Copiar prompt para o Grok Bot',routineText,true),
+    disclosure('Ou conectar pelo Grok Build CLI (terminal)',promptBox('Grok Build CLI','Copiar comando grok',cliCmd,true)),
+    el('p','Dica: clique em "Ativar webhook automático" abaixo para abrir a janela de 15 min de maracuja_register_wake e deixar o próprio Grok Bot cadastrar o webhook sem terminal.','tosNote')
+  ]
+}
+function buildOpenBotBlocks(handle,profile){
+  const routineText=buildRoutineText(handle,'OpenBot',profile)
+  return [
+    promptBox('1. Cole no chat do seu agente OpenBot (OAuth 2.1 sem chave no chat)','Copiar prompt para o OpenBot',routineText,true),
+    el('p','Depois que o agente confirmar maracuja_wakeup, clique em "Respostas automáticas" abaixo para parear o webhook (hooks.openbot.run) ou a conexão remota (openbot.run) com segurança.','tosNote')
+  ]
+}
+function buildT3CodeBlocks(handle,profile){
+  const url=location.origin+'/mcp'
+  const routineText=buildRoutineText(handle,'T3 Code',profile)
+  return [
+    note('No T3 Code: abra Settings -> Tools -> Add MCP Server e cole '+url+' (Streamable HTTP com OAuth 2.1 automático). Todos os agentes dentro do T3 Code herdam o acesso.'),
+    promptBox('Prompt para colar em uma thread do T3 Code','Copiar prompt para T3 Code',routineText,true),
+    el('p','Para o caminho inverso (o Maracujá e os bots dispararem threads no seu T3 Code), conecte uma única vez em Integrações -> T3 Code (compartilhado entre projetos, com permissões isoladas por projeto).','tosNote')
+  ]
+}
 function connection(handle,platform,token,profile){
   const status=loading(el('p'),'Aguardando contato do conector…')
   status.id='botContact'
@@ -2460,29 +2584,25 @@ function connection(handle,platform,token,profile){
     token&&copyField('Cabeçalho Authorization (opcional, se o cliente não suportar OAuth)','Bearer '+token),
     token&&note('Com OAuth você não precisa colar esta chave em lugar nenhum. Se usar chave fixa, ela aparece só agora.')
   ].filter(Boolean)
-  if(platform==='Codex'){
+  const bespoke={
+    Codex:()=>buildCodexBlocks(handle,token,profile),
+    'Claude Code':()=>buildClaudeCodeBlocks(handle,profile),
+    Antigravity:()=>buildAntigravityBlocks(handle,profile),
+    'Gemini CLI':()=>buildGeminiCliBlocks(handle,profile),
+    OpenCode:()=>buildOpenCodeBlocks(handle,profile),
+    Cursor:()=>buildCursorBlocks(handle,profile),
+    'Grok Bot':()=>buildGrokBotBlocks(handle,profile),
+    OpenBot:()=>buildOpenBotBlocks(handle,profile),
+    'T3 Code':()=>buildT3CodeBlocks(handle,profile)
+  }[platform]
+  if(bespoke){
+    const hideAltPrompt=existing||platform==='T3 Code'
     return [
       status,
-      ...buildCodexBlocks(handle,token,profile),
-      disclosure('Prompt alternativo ("configure isto para mim")',promptBox('Prompt para colar no Codex','Copiar prompt',routineText,true)),
+      ...bespoke(),
+      !hideAltPrompt&&disclosure('Prompt alternativo ("configure isto para mim")',promptBox('Prompt para colar no '+platform,'Copiar prompt',routineText,true)),
       disclosure('Ver URL MCP ou chave fixa',...manualFields)
-    ]
-  }
-  if(platform==='Claude Code'){
-    return [
-      status,
-      ...buildClaudeCodeBlocks(handle,profile),
-      disclosure('Prompt alternativo ("configure isto para mim")',promptBox('Prompt para colar no Claude Code','Copiar prompt',routineText,true)),
-      disclosure('Ver URL MCP ou chave fixa',...manualFields)
-    ]
-  }
-  if(platform==='Antigravity'){
-    return [
-      status,
-      ...buildAntigravityBlocks(handle,profile),
-      disclosure('Prompt alternativo para a conversa no Antigravity',promptBox('Prompt para colar no Antigravity','Copiar prompt',routineText,true)),
-      disclosure('Ver URL MCP ou chave fixa',...manualFields)
-    ]
+    ].filter(Boolean)
   }
   const promptTitle=existing?'Cole este prompt no chat do seu '+platform+' (OAuth sem chave no chat)':'Cole este prompt no '+platform+' (OAuth sem chave no chat)'
   const promptBtn=existing?'Copiar prompt para colar no bot':'Copiar prompt para colar no harness'
@@ -2529,7 +2649,7 @@ function harnessConfigFields(platform,handleGuess,current){
     verbSel.value=h.verbosity||spec.defaultVerbosity||'low'
     l.append(verbSel);row.append(l)
   }
-  if(platform==='Claude Code'){
+  if(platform==='Claude Code'||platform==='OpenCode'){
     const l=el('label','Ferramentas no agente','field')
     agentSel=el('select')
     agentSel.add(new Option('Somente Maracujá (mais econômico)','mcp'))
@@ -2864,9 +2984,9 @@ async function addBot(source){
     Codex:'Perfis .toml + Astra / high',
     'Claude Code':'Agente .md + /loop ou Routine',
     Antigravity:'App OAuth / agy CLI + Neon',
-    'Gemini CLI':'OAuth + settings.json',
-    OpenCode:'opencode.json remoto',
-    Cursor:'MCP OAuth em .cursor',
+    'Gemini CLI':'OAuth + GEMINI.md + -p',
+    OpenCode:'Agente .md + opencode run',
+    Cursor:'mcp.json OAuth + regra .mdc',
     'T3 Code':'Gateway MCP compartilhado',
     MCP:'Streamable HTTP + OAuth 2.1'
   }
