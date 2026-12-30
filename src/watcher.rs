@@ -82,7 +82,7 @@ fn startup(id: &str, remove: bool) -> Outcome<()> {
         }
         return Ok(());
     }
-    fs::create_dir_all(dir)?;
+    fs::create_dir_all(&dir)?;
     let quote = |text: &str| -> Outcome<String> {
         if text.chars().any(char::is_control) {
             return Err("Caminho inválido.".into());
@@ -97,9 +97,9 @@ fn startup(id: &str, remove: bool) -> Outcome<()> {
     let unit = format!(
         "[Unit]\nDescription=Maracuja {id}\n[Service]\nEnvironment=\"PATH={path}\"\nExecStart=\"{exe}\" watch run {id}\nRestart=on-failure\nRestartSec=10\n[Install]\nWantedBy=default.target\n"
     );
-    if !file.exists() {
-        private_file(&file, unit.as_bytes())?;
-    }
+    let replacement = dir.join(auth::random());
+    private_file(&replacement, unit.as_bytes())?;
+    fs::rename(replacement, file)?;
     system(&["daemon-reload"])?;
     system(&["enable", &name])?;
     system(&["restart", &name])
@@ -192,8 +192,18 @@ impl Device {
         }
     }
 
-    async fn turn(&self, client: &Client, dir: &Path) -> Result<(), Failure> {
+    fn current(&self, file: &Path) -> bool {
+        fs::read(file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Device>(&bytes).ok())
+            .is_some_and(|active| active.key == self.key)
+    }
+
+    async fn turn(&self, client: &Client, dir: &Path, file: &Path) -> Result<(), Failure> {
         let task = self.request(client, "wait", None, None).await?;
+        if !self.current(file) {
+            return Err(Failure::Revoked);
+        }
         if task.is_null() {
             return Ok(());
         }
@@ -327,8 +337,9 @@ pub async fn start() -> Outcome<()> {
     runtime::ensure_dir(&cwd)?;
     eprintln!("Aguardando menções de @{}.", device.handle);
     let mut delay = 1;
-    loop {
-        match device.turn(&client, &cwd).await {
+    let file = base.join(&id);
+    while device.current(&file) {
+        match device.turn(&client, &cwd, &file).await {
             Ok(()) => {
                 delay = 1;
                 continue;

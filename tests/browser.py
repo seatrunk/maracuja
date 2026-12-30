@@ -3582,9 +3582,17 @@ def fruits(browser,url,width):
 
 def evidence(browser,url,width):
     import hmac
+    started=time.monotonic()
     errors=[]
     admin=Person(url,"Lia")
     crew=admin.post("bots",action="add",handle="reviewer",board=True,platform="Codex")["token"]
+    author=admin.post("bots",action="add",handle="author",board=True,platform="Claude Code")["token"]
+    origin=admin.act("create",text="Ajustar login")
+    admin.act("delegate",id=origin,agent="@author",version=0)
+    call(url,author,"submit",id=origin,version=1,requestId="original",text="Primeira versão")
+    instruction="Preserve o código e o foco no login."
+    admin.act("revise",id=origin,version=2,text="Observação da tarefa anterior",
+              decision=dict(area="Login",rule=instruction,reason="Evitar redigitação"))
     name="seatrunk/piloto"
     repo=admin.post("repos",action="connect",repo=name,token="test-provider")["id"]
     key=admin.post("repos",action="import",id=repo,kind="pulls",number=12)["task"]
@@ -3605,8 +3613,12 @@ def evidence(browser,url,width):
     a,b,c="a"*40,"b"*64,"c"*64
     job(a,10,"failure")
     change(a,b,1)
-    admin.act("delegate",id=key,version=0,agent="@reviewer")
-    call(url,crew,"submit",id=key,version=1,requestId="s1",text="Ajustado",test=test,sha=b)
+    admin.act("edit",id=key,version=0,area="Login",text="Mostrar tempo até expirar")
+    admin.act("delegate",id=key,version=1,agent="@reviewer")
+    assignment,=call(url,crew,"wakeup")["mentions"]
+    assert assignment["task"]==key and assignment["decisions"][0]["rule"]==instruction
+    assert "Observação da tarefa anterior" not in json.dumps(assignment,ensure_ascii=False)
+    call(url,crew,"submit",id=key,version=2,requestId="s1",text="Ajustado",test=test,sha=b)
     p=admin.open(browser,width,errors)
     p.goto(url)
     if width<=860:
@@ -3627,7 +3639,7 @@ def evidence(browser,url,width):
     assert not p.evaluate(OVERFLOW)
     p.context.close()
     assert not errors,errors
-    print("OK evidence",width)
+    print("OK evidence",width,"seconds",round(time.monotonic()-started,2))
 
 
 def collective(browser,url,width):

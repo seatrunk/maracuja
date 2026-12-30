@@ -15,6 +15,52 @@ pub(super) fn init(db: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+pub(super) const ONLINE_MS: u64 = 55_000;
+
+// A disconnected client cannot publish its own offline event. Reuse the runner
+// heartbeat and only invalidate affected projects once, without refreshing idle tabs.
+pub(super) async fn expire_idle(app: &App) -> Result<()> {
+    let projects = app
+        .sql(|db| {
+            let tx = db.transaction()?;
+            let at = now();
+            let stale = tx
+                .prepare_cached(
+                    "SELECT b.pid,w.handle,w.message,w.started IS NOT NULL
+            FROM bot_watch w JOIN bots b USING(handle)
+            WHERE w.seen<=? AND (w.started IS NULL OR w.expires<=?)",
+                )?
+                .query_map(params![at.saturating_sub(ONLINE_MS), at], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, bool>(3)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut pids = std::collections::BTreeSet::new();
+            for (pid, h, mid, started) in stale {
+                if let (Some(mid), true) = (mid, started) {
+                    finish(&tx, &h, mid, Some(INTERRUPTED))?;
+                }
+                tx.execute("UPDATE bot_watch SET seen=NULL WHERE handle=?", [h])?;
+                if pids.insert(pid) {
+                    bump(&tx, pid)?;
+                }
+            }
+            tx.commit()?;
+            Ok(pids)
+        })
+        .await?;
+    for pid in projects {
+        app.notify(pid);
+    }
+    Ok(())
+}
+
+const INTERRUPTED: &str = "Execução interrompida. Confira a menção antes de tentar novamente.";
+
 fn available(db: &Connection, handle: &str) -> Result<()> {
     if db.query_row(
         "SELECT EXISTS(SELECT 1 FROM bot_models WHERE handle=?1 AND enabled=1)
@@ -171,7 +217,7 @@ fn step(db: &Connection, r: &Request, key: &[u8]) -> Result<(i64, bool, Value)> 
         )?;
         return Ok((pid, true, json!({"device":device})));
     }
-    let stale = seen + 55_000 < at;
+    let stale = seen + ONLINE_MS <= at;
     if stale || at > seen + 10_000 {
         db.execute("UPDATE bot_watch SET seen=? WHERE handle=?", params![at, h])?;
     }
@@ -181,26 +227,21 @@ fn step(db: &Connection, r: &Request, key: &[u8]) -> Result<(i64, bool, Value)> 
         }
         let mut changed = stale;
         if let (Some(mid), Some(_)) = (mid, started) {
-            finish(
-                db,
-                h,
-                mid,
-                Some("Execução interrompida. Confira a menção antes de tentar novamente."),
-            )?;
+            finish(db, h, mid, Some(INTERRUPTED))?;
             changed = true;
         }
         let next:Option<i64>=db.query_row(
             "SELECT i.message FROM bot_inbox i JOIN messages m ON m.id=i.message
               JOIN channels c ON c.id=m.channel_id AND c.pid=m.pid AND c.archived=0
               WHERE i.handle=? AND i.pending=1 AND i.message>? AND m.pid=? AND m.bot=0
-              AND NOT EXISTS(SELECT 1 FROM bot_notices n WHERE n.handle=i.handle AND n.message=i.message)
+              AND NOT EXISTS(SELECT 1 FROM bot_notices n WHERE n.handle=i.handle AND n.message=i.message AND n.status!='deferred')
               ORDER BY i.message LIMIT 1", params![h,bot.since,pid],|row|row.get(0)).optional()?;
         let Some(next) = next else {
             return Ok((pid, changed, Value::Null));
         };
         let limited: bool = db.query_row(
             "SELECT count(*)>=coalesce((SELECT hourly_limit FROM bot_profiles WHERE handle=?1),30)
-              FROM bot_notices WHERE handle=?1 AND attempt>?2",
+              FROM bot_notices WHERE handle=?1 AND attempt>?2 AND status!='deferred'",
             params![h, at - 3_600_000],
             |row| row.get(0),
         )?;
@@ -259,7 +300,7 @@ fn step(db: &Connection, r: &Request, key: &[u8]) -> Result<(i64, bool, Value)> 
                 params![at, at + 180_000, h],
             )?;
             db.execute(
-                "INSERT INTO bot_notices(handle,message,attempt,status) VALUES(?,?,?,'sending')",
+                "INSERT OR REPLACE INTO bot_notices(handle,message,attempt,status) VALUES(?,?,?,'sending')",
                 params![h, mid, at],
             )?;
             db.execute(

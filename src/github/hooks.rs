@@ -42,8 +42,25 @@ pub async fn hook(
             if !text(&data["repository"], "full_name").eq_ignore_ascii_case(&name) {
                 return Err(fail());
             }
+            // A replay of A → B must not move the PR back to B after B → A
+            // in the same timestamp. Closed events share the existing receipt below.
+            if data["action"] == "synchronize"
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM deliveries WHERE repo=? AND digest=?)",
+                    params![id, mac.as_slice()],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                return Ok(None);
+            }
             let changed = evidence::observe(&tx, id, &data)?;
             if changed {
+                if data["action"] == "synchronize" {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO deliveries VALUES(?,?)",
+                        params![id, mac.as_slice()],
+                    )?;
+                }
                 board::bump(&tx, pid)?;
             }
             if data["action"] != "closed" {

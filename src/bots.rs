@@ -169,7 +169,7 @@ pub fn roster(
                 None
             };
             let paired=priv_view && row.get::<_,bool>(47)?;
-            let online=paired && (row.get::<_,Option<u64>>(48)?.is_some_and(|at|at+55_000>now())
+            let online=paired && (row.get::<_,Option<u64>>(48)?.is_some_and(|at|at+watch::ONLINE_MS>now())
                 || (row.get::<_,Option<u64>>(51)?.is_some() && row.get::<_,Option<u64>>(52)?.is_some_and(|end|end>now())));
             let proof=row.get::<_,Option<u64>>(49)?;
             let failure=row.get::<_,Option<String>>(50)?;

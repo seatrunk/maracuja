@@ -302,7 +302,7 @@ async fn run(
                 .and_then(|a| a.iter().find(|x| x["number"] == n))
                 .ok_or(Error(409, "Atualize a lista do GitHub."))?;
             if kind == "pulls" {
-                evidence::imported(&tx, id, n, text(row, "sha"))?;
+                evidence::imported(&tx, id, n, text(row, "sha"), text(row, "updated"))?;
             }
             let old = tx
                 .query_row(

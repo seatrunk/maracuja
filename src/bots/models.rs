@@ -1383,6 +1383,8 @@ pub(super) fn start_runners(app: &App) {
     let app = app.clone();
     let mut changes = app.changes.subscribe();
     tokio::spawn(async move {
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(4));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             if let Err(e) = dispatch_grok(&app).await {
                 eprintln!("{}", e.1);
@@ -1398,7 +1400,9 @@ pub(super) fn start_runners(app: &App) {
             }
             tokio::select! {
                 _ = changes.recv() => (),
-                _ = tokio::time::sleep(Duration::from_secs(4)) => (),
+                _ = heartbeat.tick() => {
+                    if let Err(e)=watch::expire_idle(&app).await{eprintln!("{}",e.1);}
+                },
             }
         }
     });

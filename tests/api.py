@@ -795,6 +795,33 @@ class Workspace(unittest.TestCase):
         self.watch(key,"wait",401)
         self.assertIsNone(bot()["watch"])
 
+    def test_watch_idle_and_quota_handoff(self):
+        self.register("agent",platform="Codex")
+        self.req("bots/profile",dict(handle="agent",hourlyLimit=1))
+        code=self.req("bots",dict(action="watch",handle="agent"))["code"]
+        key=self.watch(code,"pair")["device"]
+        self.command("message",text="@agent retomar")
+        mid=self.req()["messages"][-1]["id"]
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("INSERT INTO bot_notices(handle,message,attempt,status) VALUES('agent',?,?,'deferred')",
+                       (mid,int(time.time()*1000)))
+            db.commit()
+            lease=self.watch(key,"wait")["lease"]
+            self.watch(key,"maracuja_wakeup",lease=lease)
+            self.watch(key,"maracuja_send",text="resposta",lease=lease)
+            state=self.req()
+            self.assertTrue(state["bots"][0]["watch"]["ready"])
+            db.execute("UPDATE bot_watch SET seen=1")
+            db.commit()
+            deadline=time.monotonic()+7
+            while self.req()["revision"]==state["revision"]:
+                self.assertLess(time.monotonic(),deadline)
+                time.sleep(.15)
+            self.assertFalse(self.req()["bots"][0]["watch"]["online"])
+            self.assertIsNone(self.watch(key,"wait"))
+            self.assertTrue(self.req()["bots"][0]["watch"]["online"])
+            self.assertEqual(len([m for m in self.req()["messages"] if m["replyTo"]==mid]),1)
+
     def test_watch_limits_restart_and_revocation(self):
         self.register("agent",platform="Codex")
         self.req("bots/profile",dict(handle="agent",hourlyLimit=1))
@@ -1757,6 +1784,19 @@ print('ok')
         self.command("edit",id=task,version=2,text="Novo título")
         self.command("approve",409,id=task,version=3)
         self.assertEqual(self.req()["tasks"][0]["status"],"review")
+        # A previous delivery replayed after a same-second revert is still old.
+        event(sync(new,now,3))
+        event(sync(now,new,3))
+        event(sync(new,now,3))
+        self.assertEqual(proof()["head"],new)
+        self.command("revise",id=task,version=3,text="Atualize a prova.")
+        self.command("delegate",id=task,version=4,agent="@reviewer")
+        self.tool(token,"submit",id=task,version=5,text="Revalidado",sha=new,test=test,requestId="s2")
+        event(delivery(new,45,"success"))
+        self.assertEqual(proof()["runs"][0]["current"]["sha"],new)
+        self.command("approve",id=task,version=6)
+        saved=self.req()["tasks"][0]["history"][-1]
+        self.assertEqual(saved["evidence"]["runs"][0]["current"]["sha"],new)
         self.assertFalse(self.mock.calls)
         repos("hook",id=repo,enabled=False)
         self.assertNotIn(task,self.req()["evidence"])

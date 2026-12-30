@@ -18,11 +18,11 @@ pub(super) fn init(db: &Connection) -> rusqlite::Result<()> {
       CREATE INDEX IF NOT EXISTS review_commit ON review_heads(repo,sha);")
 }
 
-pub(super) fn imported(db: &Connection, repo: i64, n: i64, sha: &str) -> Result<()> {
+pub(super) fn imported(db: &Connection, repo: i64, n: i64, sha: &str, updated: &str) -> Result<()> {
     if protocol::sha(sha) {
         db.execute(
-            "INSERT OR IGNORE INTO review_heads(repo,number,sha,updated) VALUES(?,?,?,'')",
-            params![repo, n, sha.to_ascii_lowercase()],
+            "INSERT OR IGNORE INTO review_heads(repo,number,sha,updated) VALUES(?,?,?,?)",
+            params![repo, n, sha.to_ascii_lowercase(), updated],
         )?;
     }
     Ok(())
@@ -41,9 +41,9 @@ pub(super) fn observe(db: &Connection, repo: i64, data: &Value) -> Result<bool> 
             "INSERT INTO review_heads(repo,number,sha,updated)
              SELECT ?1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM linked_cards WHERE repo=?1 AND kind='pulls' AND number=?2)
              ON CONFLICT(repo,number) DO UPDATE SET
-               previous=CASE WHEN sha!=excluded.sha THEN sha ELSE previous END,sha=excluded.sha,updated=excluded.updated
-             WHERE (excluded.updated>updated OR (excluded.updated=updated AND ?5=sha AND ?5!=excluded.sha))
-               AND (updated!='' OR ?5='' OR ?5=sha OR excluded.sha=sha)",
+               previous=CASE WHEN sha=excluded.sha THEN previous WHEN ?5=sha THEN sha ELSE NULL END,
+               sha=excluded.sha,updated=excluded.updated
+             WHERE excluded.updated>updated OR (excluded.updated=updated AND ?5=sha AND ?5!=excluded.sha)",
             params![repo,number,head,updated,before])?>0;
         if changed {
             db.execute("DELETE FROM review_jobs WHERE repo=?1 AND number=?2 AND sha NOT IN
