@@ -1446,7 +1446,7 @@ function historyLines(t,shown){
     const who=plan(e.actor)
     if(e.action==='submit')count++
     const planner=e.action==='start'&&plan(events.slice(index).find(x=>x.attempt===e.attempt&&['submit','failed'].includes(x.action))?.actor||t.agent||'agente')
-    const phrase={create:'pediu'+(channel?' em ':''),delegate:'passou para '+e.note,start:'pediu um plano ao '+planner,submit:'entregou a '+count+'ª proposta',
+    const phrase={create:'pediu'+(channel?' em ':''),edit:'editou o cartão',delegate:'passou para '+e.note,start:'pediu um plano ao '+planner,submit:'entregou a '+count+'ª proposta',
       revise:'pediu ajuste',failed:'não conseguiu concluir',take:'pegou',return:'devolveu',approve:'aprovou',complete:'concluiu'}[e.action]
     const quote=['revise','failed'].includes(e.action)&&!shown.includes(e)&&e.note
     const place=e.action==='create'&&channel
@@ -1460,8 +1460,66 @@ function historyLines(t,shown){
     }]
   })
 }
+function toggleTaskEdit(open){
+  if(!sheet||readOnly()||sheet.task.status==='running')return
+  const show=open??!sheet.editForm
+  if(!show){
+    sheet.editForm=null
+    drawSheet()
+    return
+  }
+  const t=sheet.task
+  const form=el('form','','taskEdit')
+  const area=el('textarea')
+  area.rows=4
+  area.maxLength=800
+  area.required=true
+  area.value=t.title
+  area.ariaLabel='Texto do cartão'
+  const field=el('fieldset')
+  field.ariaLabel='Categoria'
+  const currentTag=t.tag||'Produto'
+  for(const tag of tags){
+    const label=el('label')
+    const radio=el('input')
+    radio.type='radio'
+    radio.name='tag'
+    radio.value=tag
+    radio.defaultChecked=tag===currentTag
+    label.append(radio,tag)
+    field.append(label)
+  }
+  const ops=el('div','','taskEditOps')
+  const saveBtn=el('button','Salvar alterações','main')
+  const cancelBtn=button('Cancelar',()=>toggleTaskEdit(false))
+  ops.append(cancelBtn,saveBtn)
+  form.append(el('h3','Editar cartão'),area,field,ops)
+  form.onsubmit=async e=>{
+    e.preventDefault()
+    const nextText=area.value.trim()
+    if(!nextText)return area.focus()
+    const nextTag=new FormData(form).get('tag')
+    saveBtn.disabled=true
+    await act('edit',{text:nextText,tag:nextTag})
+    if(sheet){
+      saveBtn.disabled=false
+      if(!$('#problem').textContent){
+        sheet.editForm=null
+        drawSheet()
+      }
+    }
+  }
+  area.onkeydown=e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();form.requestSubmit()}}
+  sheet.editForm=form
+  drawSheet()
+  area.focus()
+  area.setSelectionRange(area.value.length,area.value.length)
+}
 function drawSheet(){
   const t=sheet.task,status=statusOf(t)
+  $('#kind').textContent=t.tag||'Produto'
+  $('#detail-title').textContent=t.title
+  $('#detail-title').className=t.title.length>120?'long':''
   const focused=dialog.contains(document.activeElement)
   const proposals=proposalsOf(t),total=proposals.length
   const number=sheet.viewing||total,latest=number===total
@@ -1472,6 +1530,7 @@ function drawSheet(){
   const last=t.history.at(-1)
   const failure=status==='queued'&&last?.action==='failed'?last:null
   const items=[]
+  if(sheet.editForm)items.push(['edit-task','1',()=>sheet.editForm])
   fill($('#holder'),assigned(t)?[['holder',JSON.stringify(holderStamp(t)),()=>pill(t)]]:[])
   const update=root=>{
     const head=root.firstChild
@@ -1549,7 +1608,7 @@ function drawBar(t,status,total,latest){
   if(form)entry.version=t.history.length
   const read=readProposals.has(proposalKey(t))
   const next=sheet.approved&&state.tasks.find(x=>x.status==='review')?.id
-  const stamp=form?'form':JSON.stringify([t.status,t.history.length,latest,read,next,sheet.approved,readOnly()])
+  const stamp=form?'form':JSON.stringify([t.status,t.history.length,latest,read,next,sheet.approved,readOnly(),!!sheet.editForm])
   if(stamp===sheet.bar)return
   const active=bar.contains(document.activeElement)&&document.activeElement.dataset.act
   if(sheet.bar)sheet.switched=performance.now()
@@ -1573,20 +1632,24 @@ function drawBar(t,status,total,latest){
     buttons=[add('latest','Ver a '+total+'ª proposta',()=>viewProposal(total))]
   }else if(waiting){
     text=['Aguardando decisão ',age()]
-    buttons=[add('adjust','Pedir ajuste',()=>openAdjust(sheet.task)),
+    buttons=[add('edit',sheet.editForm?'Fechar edição':'Editar',()=>toggleTaskEdit()),
+      add('adjust','Pedir ajuste',()=>openAdjust(sheet.task)),
       read?add('approve','Aprovar e concluir',()=>act('approve'),'main'):add('rest','Ver restante',showRest,'main')]
   }else if(status==='queued'){
     text=['Na fila ',age()]
-    buttons=[add('complete','Concluir',()=>act('complete')),add('take','Pegar',()=>act('take'),'main')]
+    buttons=[add('edit',sheet.editForm?'Fechar edição':'Editar',()=>toggleTaskEdit()),add('complete','Concluir',()=>act('complete')),add('take','Pegar',()=>act('take'),'main')]
   }else if(t.status==='running')text=['Em andamento ',age()]
   else if(status==='working'){
     text=['Com '+holder(t)+' ',age()]
-    buttons=[add('return','Devolver',()=>act('return')),add('complete','Concluir',()=>act('complete'),'main')]
+    buttons=[add('edit',sheet.editForm?'Fechar edição':'Editar',()=>toggleTaskEdit()),add('return','Devolver',()=>act('return')),add('complete','Concluir',()=>act('complete'),'main')]
   }else if(sheet.approved){
     text=['Aprovada e concluída agora']
     art=sheet.served??=scene(3,'once')
     if(next)buttons=[add('next','Próxima em revisão',()=>openTask(next))]
-  }else text=['Concluída ',age('day')]
+  }else{
+    text=['Concluída ',age('day')]
+    buttons=[add('edit',sheet.editForm?'Fechar edição':'Editar',()=>toggleTaskEdit())]
+  }
   stage.replaceChildren(...text)
   bar.replaceChildren(...(art?[art]:[]),stage,...(readOnly()&&latest?[]:buttons))
   if(active)buttons.find(b=>b.isConnected&&b.dataset.act===(active==='rest'&&read?'approve':active))?.focus({preventScroll:true})
@@ -3668,7 +3731,8 @@ const EN_EXACT={
   'Ninguém pegou nada ainda.':'Nothing in progress yet.','Nada para revisar.':'Nothing to review.','Nada concluído ainda.':'Nothing completed yet.',
   'Seu acesso a este projeto é só de leitura.':'Your access to this project is read-only.','Sem conexão. Tentando de novo.':'Offline. Reconnecting.',
   'Entrar':'Sign in','Usuário':'Username','Senha':'Password','Tenho um convite':'I have an invite','Esqueci a senha':'Forgot password',
-  'Mostrar concluídas':'Show completed','Recolher concluídas':'Collapse completed','Mais abaixo':'More below'
+  'Mostrar concluídas':'Show completed','Recolher concluídas':'Collapse completed','Mais abaixo':'More below',
+  'Editar':'Edit','Fechar edição':'Close edit','Editar cartão':'Edit card','Texto do cartão':'Card text','Salvar alterações':'Save changes'
 }
 function translateStr(s){
   if(!s||lang!=='en')return s
@@ -3692,7 +3756,8 @@ function translateStr(s){
     [/^há (\d+) dias?$/,(_,n)=>n==='1'?'1d ago':n+'d ago'],[/^há instantes$/,'just now'],
     [/^Consultou (.+)$/,'Checked $1'],[/^Contato (.+)$/,'Contact $1'],[/^ontem$/,'yesterday'],[/^hoje$/,'today'],
     [/^Mensagem em #(.+)$/,'Message in #$1'],[/^Também sai em #(.+)$/,'Also posts in #$1'],
-    [/^Mais (\d+) abaixo$/,(_,n)=>n+' more below']
+    [/^Mais (\d+) abaixo$/,(_,n)=>n+' more below'],
+    [/^(.+) editou o cartão$/,'$1 edited the card']
   ]
   for(const [re,rep] of rules)if(re.test(trimmed))return lead+trimmed.replace(re,rep)+trail
   return s

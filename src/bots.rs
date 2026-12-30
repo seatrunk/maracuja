@@ -205,7 +205,7 @@ impl Abilities {
     fn allows(&self, tool: &str) -> bool {
         match tool {
             "maracuja_send" => self.send,
-            "maracuja_create" => self.create,
+            "maracuja_create" | "maracuja_edit" => self.create,
             "maracuja_delegate" => self.delegate,
             "maracuja_submit" => self.submit,
             _ => true,

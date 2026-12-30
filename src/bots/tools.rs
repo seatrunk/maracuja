@@ -79,6 +79,18 @@ fn schemas(board: bool) -> Vec<Value> {
             &["title"],
             true,
         );
+        add(
+            "maracuja_edit",
+            "Edite o texto e/ou a categoria de uma tarefa existente do projeto.",
+            json!({
+                "id": id,
+                "version": {"type":"integer","minimum":0},
+                "title": text,
+                "tag": {"type":"string","maxLength":24,"enum":["Engenharia","Produto","Design","Pesquisa"]}
+            }),
+            &["id", "version"],
+            true,
+        );
         for (name, desc, field, json) in [
             (
                 "maracuja_delegate",
@@ -176,7 +188,7 @@ fn tasks(db: &Connection, bot: &Bot, id: Option<&str>) -> Result<Value> {
         let history = t["history"]
             .as_array()
             .ok_or(Error(500, "Histórico inválido."))?;
-        rows.push(json!({"id":t["id"],"title":t["title"],"status":t["status"],"owner":t["owner"],
+        rows.push(json!({"id":t["id"],"title":t["title"],"tag":t["tag"],"status":t["status"],"owner":t["owner"],
            "version":history.len(),"revision":history.iter().rev().find(|h|h["action"]=="revise").map(|h|&h["note"])}));
     }
     Ok(json!({"tasks":rows}))
@@ -318,6 +330,49 @@ fn write(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<Value> {
         }
         if Some(history(&mut t)?.len() as u64) != a["version"].as_u64() {
             return Err(Error(409, "Consulte a versão atual da tarefa."));
+        }
+        if name == "maracuja_edit" {
+            if t["status"] == "running" {
+                return Err(Error(409, "Aguarde a execução em andamento terminar."));
+            }
+            let next_title = a["title"].as_str().map(|s| s.trim().to_owned());
+            let next_tag = match a["tag"].as_str().map(str::trim) {
+                Some(tag) => {
+                    if !["Engenharia", "Produto", "Design", "Pesquisa"].contains(&tag) {
+                        return Err(Error(400, "Categoria inválida."));
+                    }
+                    Some(tag.to_owned())
+                }
+                None => None,
+            };
+            if next_title.is_none() && next_tag.is_none() {
+                return Err(Error(400, "Informe title ou tag para editar a tarefa."));
+            }
+            let mut changed = false;
+            if let Some(title) = next_title
+                && t["title"].as_str() != Some(title.as_str())
+            {
+                t["title"] = json!(title);
+                changed = true;
+            }
+            if let Some(tag) = next_tag
+                && t["tag"].as_str() != Some(tag.as_str())
+            {
+                t["tag"] = json!(tag);
+                changed = true;
+            }
+            if changed {
+                history(&mut t)?
+                    .push(json!({"actor":actor,"action":"edit","note":"","created":now()}));
+                save(db, &t)?;
+            }
+            return Ok(json!({
+                "id": t["id"],
+                "title": t["title"],
+                "tag": t["tag"],
+                "status": t["status"],
+                "version": history(&mut t)?.len()
+            }));
         }
         let mine = t["status"] == "working" && t["agent"] == actor;
         if !(mine || (name == "maracuja_delegate" && t["status"] == "queued")) {
