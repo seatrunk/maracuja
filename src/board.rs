@@ -238,6 +238,7 @@ fn snapshot(db: &Connection, cache: &Cache, pid: i64, channel: i64) -> Result<Ar
                 i.wake AND (EXISTS(SELECT 1 FROM openbot_routes WHERE handle=i.handle)
                     OR EXISTS(SELECT 1 FROM bot_models WHERE handle=i.handle AND enabled=1)
                     OR EXISTS(SELECT 1 FROM bot_t3_routes WHERE handle=i.handle AND enabled=1)
+                    OR EXISTS(SELECT 1 FROM bot_cli_runtimes WHERE handle=i.handle AND enabled=1 AND signed_in=1)
                     OR EXISTS(SELECT 1 FROM grok_webhooks WHERE handle=i.handle))
              FROM bot_inbox i JOIN bots b USING(handle) JOIN messages src ON src.id=i.message
              LEFT JOIN bot_notices n ON n.handle=i.handle AND n.message=i.message

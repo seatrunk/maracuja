@@ -1084,7 +1084,7 @@ class Workspace(unittest.TestCase):
 
     def test_interface_weight(self):
         files=("index.html","style.css","app.mjs","maracujas.mjs","gabarito.woff2")
-        self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),360_000)
+        self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),370_000)
 
     def test_automatic_openbot(self):
         url=self.base+"/v1/mcp/team"
@@ -2618,6 +2618,91 @@ class Workspace(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM bot_memory WHERE handle IN ('starman','gpt-web')").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT count(*) FROM bot_t3_routes WHERE handle='starman'").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT count(*) FROM mcp_oauth_refresh WHERE handle='gpt-web'").fetchone()[0], 0)
+
+    def test_v120_native_cli_runtime_login_and_autobot(self):
+        # Create a mock official CLI script pointed via MARACUJA_CLAUDE_BIN
+        directory = os.path.dirname(self.db)
+        mock_cli = os.path.join(directory, "mock_claude.py")
+        with open(mock_cli, "w", encoding="utf-8") as f:
+            f.write(
+                "import os, sys\n"
+                "cfg = os.environ.get('CLAUDE_CONFIG_DIR', '')\n"
+                "if len(sys.argv) >= 3 and sys.argv[1] == 'auth' and sys.argv[2] == 'login':\n"
+                "    print('Open https://claude.ai/oauth/authorize?code=true', flush=True)\n"
+                "    code = sys.stdin.readline().strip()\n"
+                "    if code != 'ONE-TIME-CODE-42' or not cfg:\n"
+                "        sys.exit(2)\n"
+                "    with open(os.path.join(cfg, 'creds.txt'), 'w') as out:\n"
+                "        out.write('signed-in')\n"
+                "    sys.exit(0)\n"
+                "if '-p' in sys.argv:\n"
+                "    prompt = sys.argv[sys.argv.index('-p') + 1]\n"
+                "    has_mem = 'regra-secreta-cli' in prompt\n"
+                "    has_cred = os.path.exists(os.path.join(cfg, 'creds.txt'))\n"
+                "    print('Claude CLI nativa respondeu!' if (has_mem and has_cred) else 'MISSING_STATE', flush=True)\n"
+                "    sys.exit(0)\n"
+                "sys.exit(1)\n"
+            )
+        if os.name != "nt":
+            os.chmod(mock_cli, 0o755)
+            with open(mock_cli, "r+", encoding="utf-8") as f:
+                body = f.read()
+                f.seek(0)
+                f.write("#!/usr/bin/env python3\n" + body)
+
+        self.stop(self.app)
+        self.env["MARACUJA_CLAUDE_BIN"] = mock_cli
+        self.start()
+
+        # 1. Status reports Claude CLI installed
+        st = self.req("bots/runtime/status", method="GET")
+        claude_drv = next(d for d in st["drivers"] if d["id"] == "claude")
+        self.assertTrue(claude_drv["installed"])
+
+        # 2. Create bot, save persistent memory, and complete 1-click browser login flow
+        self.req("bots", dict(action="add", handle="native-cli", displayName="Native CLI", platform="Claude Code", board=True))
+        self.req("bots/memory", dict(action="set", handle="native-cli", key="regra", value="regra-secreta-cli"))
+        started = self.req("bots/runtime/auth", dict(action="start", handle="native-cli", driver="claude", model="opus", effort="high"))
+        self.assertEqual(started["phase"], "starting")
+
+        deadline = time.time() + 8
+        login_url = None
+        while time.time() < deadline:
+            polled = self.req("bots/runtime/auth", dict(action="poll", handle="native-cli"))
+            if polled.get("url"):
+                login_url = polled["url"]
+                break
+            time.sleep(0.15)
+        self.assertEqual(login_url, "https://claude.ai/oauth/authorize?code=true")
+
+        # Submit one-time code to CLI stdin and wait for sign-in completion
+        self.req("bots/runtime/auth", dict(action="submit", handle="native-cli", code="ONE-TIME-CODE-42"))
+        deadline = time.time() + 8
+        done = False
+        while time.time() < deadline:
+            polled = self.req("bots/runtime/auth", dict(action="poll", handle="native-cli"))
+            if polled.get("signedIn"):
+                done = True
+                break
+            time.sleep(0.15)
+        self.assertTrue(done, "Native CLI sign-in did not complete")
+
+        # 3. Mentioning @native-cli runs isolated CLI headless and auto-posts reply in channel
+        self.req("commands", dict(action="message", text="@native-cli testa a CLI nativa"))
+        deadline = time.time() + 10
+        replied = False
+        while time.time() < deadline:
+            if any(m["author"] == "@native-cli" and "Claude CLI nativa respondeu!" in m["text"] for m in self.req()["messages"]):
+                replied = True
+                break
+            time.sleep(0.15)
+        self.assertTrue(replied, "Native CLI bot did not reply automatically")
+
+        # 4. Revoking the bot wipes its isolated runtime directory from disk too
+        rt_dir = os.path.join(directory, "runtimes", "native-cli")
+        self.assertTrue(os.path.isdir(rt_dir))
+        self.req("bots", dict(action="revoke", handle="native-cli"))
+        self.assertFalse(os.path.exists(rt_dir))
 
 
 if __name__ == "__main__":

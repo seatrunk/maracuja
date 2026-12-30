@@ -5,6 +5,7 @@ use rusqlite::{OptionalExtension, params};
 mod automatic;
 mod models;
 pub mod oauth;
+pub mod runtime;
 mod tools;
 pub use automatic::configure;
 pub use models::{
@@ -76,6 +77,7 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
         created INTEGER NOT NULL,PRIMARY KEY(handle,rid));
     CREATE INDEX IF NOT EXISTS bot_rate ON bot_requests(handle,created);")?;
     models::init_tables(db)?;
+    runtime::init_tables(db)?;
     oauth::init_tables(db)
 }
 
@@ -94,7 +96,8 @@ pub fn roster(
             bm.provider,bm.protocol,bm.url,bm.model,bm.calls_today,bm.day_key,bm.tokens_today,
             gw.url,wp.expires,bp.harness_cfg,
             tr.project_ref,tr.driver,tr.model,tr.effort,tr.thread_id,tr.calls_today,tr.day_key,
-            (SELECT count(*) FROM bot_memory mem WHERE mem.handle=b.handle)
+            (SELECT count(*) FROM bot_memory mem WHERE mem.handle=b.handle),
+            cr.driver,cr.model,cr.effort,cr.verbosity,cr.signed_in,cr.calls_today,cr.day_key
          FROM bots b LEFT JOIN bot_identity_checks c USING(handle)
          LEFT JOIN bot_display_names n USING(handle)
          JOIN users u ON u.id=b.owner LEFT JOIN openbot_routes o ON o.handle=b.handle
@@ -104,6 +107,7 @@ pub fn roster(
          LEFT JOIN grok_webhooks gw ON gw.handle=b.handle
          LEFT JOIN wake_pairing wp ON wp.handle=b.handle
          LEFT JOIN bot_t3_routes tr ON tr.handle=b.handle AND tr.enabled=1
+         LEFT JOIN bot_cli_runtimes cr ON cr.handle=b.handle AND cr.enabled=1
          WHERE b.pid=? AND b.token IS NOT NULL ORDER BY b.handle",
     )?;
     query
@@ -139,10 +143,34 @@ pub fn roster(
                 None
             };
             let memory_count: i64 = row.get(39)?;
+            let cli_driver: Option<String> = row.get(40)?;
+            let cli_signed: bool = row.get::<_, Option<bool>>(44)?.unwrap_or(false);
+            let cli_runtime = if priv_view {
+                cli_driver.as_ref().map(|drv| -> rusqlite::Result<Value> {
+                    let day_key: i64 = row.get(46)?;
+                    Ok(json!({
+                        "driver": drv,
+                        "model": row.get::<_, String>(41)?,
+                        "effort": row.get::<_, String>(42)?,
+                        "verbosity": row.get::<_, String>(43)?,
+                        "signedIn": cli_signed,
+                        "callsToday": if day_key == today { row.get::<_, i64>(45)? } else { 0 }
+                    }))
+                })
+                .transpose()?
+            } else {
+                None
+            };
             let automatic = ob_auto
                 .clone()
                 .or_else(|| model_name.clone())
                 .or_else(|| t3_driver.as_ref().map(|d| format!("T3 Code ({d})")))
+                .or_else(|| {
+                    cli_driver
+                        .as_ref()
+                        .filter(|_| cli_signed)
+                        .map(|d| format!("CLI nativa ({d})"))
+                })
                 .or_else(|| grok_url.as_ref().map(|_| "Webhook automático".to_string()));
             let profile = row
                 .get::<_, Option<String>>(17)?
@@ -219,13 +247,14 @@ pub fn roster(
                 "profile":profile,
                 "model":model,
                 "t3Route":t3_route,
+                "cliRuntime":cli_runtime,
                 "memoryCount":if priv_view {Some(memory_count)} else {None},
                 "tokens":extra_tokens,
                 "pairing":if own && row.get::<_,Option<u64>>(14)?.is_some_and(|at|at>now()) {
                     json!({"expires":row.get::<_,u64>(14)?,"sent":row.get::<_,bool>(15)?,"failure":row.get::<_,Option<String>>(16)?})
                 }else{Value::Null},
                 "automatic":if priv_view {automatic}else{None},
-                "wakeConfigured":if priv_view {Some(ob_auto.is_some() || model_name.is_some() || t3_driver.is_some() || grok_url.is_some() || pid==1 && row.get::<_,bool>(11)? && wake::configured(&row.get::<_,String>(0)?,&row.get::<_,String>(1)?))}else{None},
+                "wakeConfigured":if priv_view {Some(ob_auto.is_some() || model_name.is_some() || t3_driver.is_some() || (cli_driver.is_some() && cli_signed) || grok_url.is_some() || pid==1 && row.get::<_,bool>(11)? && wake::configured(&row.get::<_,String>(0)?,&row.get::<_,String>(1)?))}else{None},
                 "wake":if priv_view{row.get::<_,Option<String>>(4)?}else{None}
             }))
         })?
@@ -334,6 +363,7 @@ pub(crate) fn purge_bot(tx: &Connection, handle: &str) -> rusqlite::Result<()> {
         "DELETE FROM mcp_oauth_codes WHERE handle=?",
         "DELETE FROM wake_pairing WHERE handle=?",
         "DELETE FROM grok_webhooks WHERE handle=?",
+        "DELETE FROM bot_cli_runtimes WHERE handle=?",
         "DELETE FROM bot_t3_routes WHERE handle=?",
         "DELETE FROM bot_memory WHERE handle=?",
         "DELETE FROM bot_models WHERE handle=?",
@@ -390,9 +420,20 @@ pub async fn manage(
     Json(change): Json<Change>,
 ) -> Result<Json<Value>> {
     let limits = app.limits.clone();
+    let revoked_handle = (change.action == "revoke").then(|| {
+        change
+            .handle
+            .trim()
+            .trim_start_matches('@')
+            .to_ascii_lowercase()
+    });
     let (result, pid) = app
         .sql(move |db| apply_change(db, &h, change, &limits))
         .await?;
+    if let Some(handle) = revoked_handle {
+        app.cli_auth.cancel(&handle);
+        runtime::remove_runtime_dir(&app.data_dir, &handle);
+    }
     app.notify(pid);
     Ok(Json(result))
 }
@@ -672,6 +713,7 @@ pub fn address(
                     EXISTS(SELECT 1 FROM openbot_routes WHERE handle=bots.handle)
                     OR EXISTS(SELECT 1 FROM bot_models WHERE handle=bots.handle AND enabled=1)
                     OR EXISTS(SELECT 1 FROM bot_t3_routes WHERE handle=bots.handle AND enabled=1)
+                    OR EXISTS(SELECT 1 FROM bot_cli_runtimes WHERE handle=bots.handle AND enabled=1 AND signed_in=1)
                     OR EXISTS(SELECT 1 FROM grok_webhooks WHERE handle=bots.handle)
                  ))) FROM bots WHERE handle=? AND token IS NOT NULL AND pid=(SELECT pid FROM messages WHERE id=?)",
                 params![mid, wake, sender.is_none(), handle, mid],

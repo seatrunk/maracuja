@@ -490,6 +490,15 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
     })))
 }
 
+pub(super) fn check_owner_pub(
+    db: &Connection,
+    h: &HeaderMap,
+    handle: &str,
+    allow_admin_only_disable: bool,
+) -> Result<auth::User> {
+    check_owner(db, h, handle, allow_admin_only_disable)
+}
+
 fn check_owner(
     db: &Connection,
     h: &HeaderMap,
@@ -1389,6 +1398,9 @@ pub(super) fn start_runners(app: &App) {
             if let Err(e) = dispatch_t3_bots(&app).await {
                 eprintln!("{}", e.1);
             }
+            if let Err(e) = runtime::dispatch_cli_bots(&app).await {
+                eprintln!("{}", e.1);
+            }
             tokio::select! {
                 _ = changes.recv() => (),
                 _ = tokio::time::sleep(Duration::from_secs(4)) => (),
@@ -1647,6 +1659,30 @@ async fn dispatch_models(app: &App) -> Result<()> {
         });
     }
     Ok(())
+}
+
+pub(super) async fn build_prompt_for_cli(app: &App, job: &runtime::CliJob) -> Result<String> {
+    let prep_job = ModelJob {
+        pid: job.pid,
+        handle: job.handle.clone(),
+        display_name: job.display_name.clone(),
+        board: job.board,
+        since: job.since,
+        mid: job.mid,
+        channel_id: job.channel_id,
+        at: job.at,
+        protocol: String::new(),
+        url: String::new(),
+        model: job.model.clone(),
+        secret: vec![],
+    };
+    let built = app
+        .sql(move |db| build_context_and_tools(db, &prep_job))
+        .await?;
+    Ok(format!(
+        "{}\n\n{}\n\nResponda diretamente em português (conciso, até 750 caracteres).",
+        built.system, built.user_prompt
+    ))
 }
 
 struct BuiltContext {
