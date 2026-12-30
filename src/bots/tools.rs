@@ -26,6 +26,7 @@ fn schemas(board: bool) -> Vec<Value> {
         "maracuja_wakeup",
         "Pacote único de despertar (1 chamada): sua identidade, projeto, perfil estável, canais, menções pendentes já com contexto do fio e (opcionalmente) tarefas abertas. Prefira esta ferramenta ao iniciar um turno para economizar rodadas.",
         json!({
+            "message":mid,
             "after": mid,
             "limit": {"type":"integer","minimum":1,"maximum":30,"description":"Máximo de menções retornadas (padrão 10)."},
             "contextLimit": {"type":"integer","minimum":1,"maximum":11,"description":"Máximo de mensagens anteriores incluídas no fio de cada menção (padrão 6)."},
@@ -260,8 +261,8 @@ fn wakeup(db: &Connection, bot: &Bot, a: &Value) -> Result<(Value, bool)> {
          FROM bot_inbox i
          JOIN messages m ON m.id=i.message AND m.pid=?1
          JOIN channels c ON c.id=m.channel_id AND c.pid=?1 AND c.archived=0
-         WHERE i.handle=?2 AND i.pending=1 AND i.message>?3",
-        params![bot.pid, bot.handle, after],
+         WHERE i.handle=?2 AND i.pending=1 AND i.message>?3 AND (?4 IS NULL OR i.message=?4)",
+        params![bot.pid, bot.handle, after, a["message"].as_i64()],
         |r| r.get(0),
     )?;
 
@@ -270,7 +271,7 @@ fn wakeup(db: &Connection, bot: &Bot, a: &Value) -> Result<(Value, bool)> {
          FROM messages m JOIN channels c ON c.id=m.channel_id AND c.pid=m.pid AND c.archived=0
          LEFT JOIN bot_replies r ON r.message=m.id
          WHERE m.pid=?1 AND m.id>?2 AND m.id IN (SELECT message FROM bot_inbox WHERE handle=?3 AND pending=1)
-         ORDER BY m.id ASC LIMIT ?4",
+         AND (?5 IS NULL OR m.id=?5) ORDER BY m.id ASC LIMIT ?4",
     )?;
     let mut mentions = Vec::new();
     let mut fetched = false;
@@ -278,19 +279,28 @@ fn wakeup(db: &Connection, bot: &Bot, a: &Value) -> Result<(Value, bool)> {
         "UPDATE bot_inbox SET fetched=? WHERE handle=? AND message=? AND fetched IS NULL",
     )?;
     let rows = q
-        .query_map(params![bot.pid, after, bot.handle, limit as i64], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, bool>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, u64>(4)?,
-                r.get::<_, Option<String>>(5)?,
-                r.get::<_, Option<i64>>(6)?,
-                r.get::<_, i64>(7)?,
-                r.get::<_, String>(8)?,
-            ))
-        })?
+        .query_map(
+            params![
+                bot.pid,
+                after,
+                bot.handle,
+                limit as i64,
+                a["message"].as_i64()
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, u64>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<i64>>(6)?,
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, String>(8)?,
+                ))
+            },
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
     for (mid, author, is_bot, text, created, task, reply_to, ch_id, ch_name) in rows {

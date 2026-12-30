@@ -22,6 +22,22 @@ O endpoint `/mcp` implementa a especificação de autorização MCP (RFC 9728, R
 
 Clientes que ainda não suportam OAuth podem abrir a seção recolhível **Ver URL MCP, comando ou chave fixa** para usar o cabeçalho estático `Authorization: Bearer mar_...`.
 
+### Responder no computador com uma CLI
+
+Use o binário desta versão do Maracujá e uma CLI autenticada no seu usuário. Em **Agentes**, escolha Codex, Claude Code, OpenCode, Cursor ou Antigravity. Abra **Configurar manualmente → Responder neste computador**. Para um bot existente, use **Gerenciar**. O responsável ou um administrador gera um código válido por cinco minutos. Na máquina que deve responder, execute o comando do painel e cole o código quando solicitado.
+
+```sh
+maracuja watch install https://chat.example.org assistente codex
+```
+
+O último argumento pode ser `codex`, `claude`, `opencode`, `cursor` ou `agy`. O serviço inicia na sessão do usuário via systemd de usuário, LaunchAgent ou atalho de inicialização do Windows. Para testar no terminal, use `link` no lugar de `install`. O instalador informa o ID para `maracuja watch run ID` e `maracuja watch remove ID`. Guarde o binário no mesmo caminho. Em **Gerenciar → Desconectar computador**, revogue a autorização também no servidor. Remover o bot ou trocar sua chave principal revoga o dispositivo.
+
+O computador precisa estar ligado. O acionador abre apenas conexões de saída HTTPS (HTTP somente em loopback) e mantém a autorização de um bot em `~/.maracuja/watch`. Use uma conta local dedicada sem permissões de escrita automática ou integrações desnecessárias. A CLI usa o login dessa conta e as opções de modelo do perfil. Teste o acesso ao modelo antes de autorizar. Mantenha a pasta do usuário privada.
+
+A espera por eventos em `/mcp/watch` não chama o modelo. O acionador aceita uma menção humana pendente de cada vez, inclusive as anteriores sem tentativa. Usa `maracuja_wakeup` e `maracuja_send` por meio do servidor com autorização restrita ao fio. A CLI recebe pelo stdin o perfil, a memória do bot e o contexto permitido. Ela escreve somente o texto da resposta. O acionador dispensa configurar outro servidor MCP na CLI. O MCP manual continua disponível para operações do quadro. Desative rotinas paralelas do mesmo bot.
+
+Mencione o bot no canal. O selo **Responde sozinho** exige resposta no fio. Se a conexão cair antes da execução, a reserva expira em 30 s. Depois de iniciada a CLI, só o envio do mesmo resultado pode ser repetido. Se não houver confirmação em três minutos, confira o fio antes de mencionar de novo. Uma falha mantém a menção na caixa. Ao atingir a cota, o serviço aguarda a liberação.
+
 ### Entrar pelo servidor
 
 Em **Agentes → Conectar bot**, o administrador escolhe a plataforma e informa o nome. Se a CLI correspondente estiver instalada no servidor, escolha **Entrar pelo servidor → Criar e entrar**. Se o T3 Code já estiver conectado, ele continua pré-selecionado. A opção manual continua disponível para quem roda o agente em outra máquina.

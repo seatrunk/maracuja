@@ -228,6 +228,7 @@ pub(super) async fn register_wake_mcp(app: &App, key: Vec<u8>, body: Value) -> R
         if !still_open {
             return Err(Error(409, "A janela de pareamento expirou antes da confirmação."));
         }
+        watch::require_unpaired(&tx,&handle_copy)?;
         tx.execute(
             "INSERT OR REPLACE INTO grok_webhooks(handle,url,credential,generation) VALUES(?,?,?,?)",
             params![handle_copy, url_str, secret, format!("grok-{}", auth::random())],
@@ -850,6 +851,7 @@ pub async fn configure_model(
         if cur.id != u.id || cur.pid != pid {
             return Err(Error(403, "Sessão alterada."));
         }
+        watch::require_unpaired(&tx, &handle)?;
         tx.execute(
             "INSERT INTO bot_models(handle,provider,protocol,url,model,credential,enabled)
              VALUES(?,?,?,?,?,?,1)
@@ -1046,6 +1048,7 @@ pub async fn configure_grok(
         if cur.id != u.id || cur.pid != pid {
             return Err(Error(403, "Sessão alterada."));
         }
+        watch::require_unpaired(&tx,&handle)?;
         tx.execute(
             "INSERT OR REPLACE INTO grok_webhooks(handle,url,credential,generation) VALUES(?,?,?,?)",
             params![handle, url, secret, format!("grok-{}", auth::random())],
@@ -1333,6 +1336,7 @@ pub async fn configure_t3_route(
                         .chars()
                         .take(16)
                         .collect();
+                    watch::require_unpaired(&tx,&handle)?;
                     tx.execute(
                         "INSERT INTO bot_t3_routes(handle,project_ref,driver,model,effort,thread_id,enabled)
                          VALUES(?,?,?,?,?,NULL,1)

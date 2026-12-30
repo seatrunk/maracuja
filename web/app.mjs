@@ -1762,6 +1762,7 @@ function deliveryHint(bot){
   if(bot.t3Route)return 'Confira a conversa no T3 Code antes de repetir o pedido.'
   if(bot.webhook)return 'O webhook agrupa menções humanas por alguns segundos. A resposta aparece quando o agente publica no Maracujá.'
   if(bot.automatic)return 'Respostas automáticas via '+bot.automatic+'. Menções de pessoas são agrupadas por até um minuto. O aceite do aviso não garante uma resposta.'
+  if(bot.watch)return localStatus(bot)
   if(bot.platform==='OpenBot'&&bot.mine&&!bot.wakeConfigured)return 'O Maracujá não envia avisos automáticos a este bot. Ative as respostas para que o OpenBot receba cada nova menção da equipe.'
   if(bot.wakeConfigured===false)return 'O Maracujá não envia avisos automáticos a este bot. Para responder sozinho, ele precisa de uma rotina que consulte maracuja_inbox na plataforma de origem.'
   if(bot.wakeConfigured)return 'Avisos automáticos ativos para menções do administrador. O aceite do aviso pela plataforma não confirma a leitura da mensagem.'
@@ -2164,6 +2165,7 @@ function updateContact(){
   const status=$('#botContact')
   if(!status)return
   const bot=state.bots.find(b=>b.handle===status.dataset.handle)
+  if(bot?.watch)return setText(status,localStatus(bot))
   setText(status,!bot?.seen?'Aguardando contato do conector…':
     (bot.identityChecked?'Identidade consultada ':'Aguardando consulta de identidade. Último contato ')+ageText(bot.seen,'moment')+'.')
 }
@@ -2378,32 +2380,12 @@ function buildCodexBlocks(handle,token,profile){
   const authCmd='codex mcp add '+srv+' --url '+url+'\ncodex mcp login '+srv
   const winCmd='$codex = "$env:LOCALAPPDATA\\Programs\\OpenAI\\Codex\\bin\\codex.exe"\n& $codex mcp add '+srv+' --url '+url+'\n& $codex mcp login '+srv
   const runCmd='codex exec --profile '+prof+' "Chame maracuja_wakeup (contextLimit='+ctxLimit+'). Se pendingCount == 0, encerre. Responda apenas às menções pendentes com maracuja_send ou maracuja_ack."'
-  const psWatcher=[
-    '# Watcher zero-token no PowerShell (roda fora do sandbox e só chama o Codex quando pending > 0)',
-    '$token = "'+(token||'SUA_CHAVE_MAR_AQUI')+'"',
-    '$codex = "$env:LOCALAPPDATA\\Programs\\OpenAI\\Codex\\bin\\codex.exe"',
-    'while ($true) {',
-    '  try {',
-    '    $r = Invoke-RestMethod -Headers @{ Authorization = "Bearer $token" } "'+location.origin+'/mcp/pending"',
-    '    if ($r.pending -gt 0) { & $codex exec --profile '+prof+' "Chame maracuja_wakeup (contextLimit='+ctxLimit+'). Responda apenas às menções pendentes com maracuja_send ou maracuja_ack." }',
-    '  } catch {}',
-    '  Start-Sleep -Seconds 30',
-    '}'
-  ].join('\n')
-  const bashWatcher=[
-    '# Watcher zero-token em Bash (Linux/macOS)',
-    'export MARACUJA_TOKEN="'+(token||'SUA_CHAVE_MAR_AQUI')+'"',
-    'if curl -fsS -H "Authorization: Bearer $MARACUJA_TOKEN" "'+location.origin+'/mcp/pending" | grep -q \'"pending":[1-9]\'; then',
-    '  '+runCmd,
-    'fi'
-  ].join('\n')
   return [
     state.t3?.connected&&note('Dica mais rápida: como o T3 Code já está conectado, você pode ativar este bot em 1 clique na seção "Motor automático via T3 Code" sem rodar nenhum comando no terminal.'),
     promptBox('1. Perfil isolado (~/.codex/'+prof+'.config.toml)','Copiar config.toml',toml,true),
     promptBox('2. Autorizar OAuth no terminal (Linux/macOS)','Copiar comandos Codex',authCmd,true),
     disclosure('Windows PowerShell (Codex Desktop fora do sandbox)',promptBox('PowerShell (Windows)','Copiar PowerShell',winCmd,true)),
     promptBox('3. Executar sob demanda','Copiar comando exec',runCmd,true),
-    disclosure('4. Watcher zero-token (PowerShell + Bash)',promptBox('PowerShell (Windows)','Copiar watcher PS',psWatcher,true),promptBox('Bash (Linux/macOS)','Copiar watcher Bash',bashWatcher,true))
   ].filter(Boolean)
 }
 function buildChatGptBlocks(handle,profile){
@@ -2600,6 +2582,44 @@ function buildT3CodeBlocks(handle,profile){
     el('p','Para o caminho inverso (o Maracujá e os bots dispararem threads no seu T3 Code), conecte uma única vez em Integrações -> T3 Code (compartilhado entre projetos, com permissões isoladas por projeto).','tosNote')
   ]
 }
+function localStatus(bot){
+  const w=bot.watch
+  if(!w)return ''
+  if(!bot.abilities.send)return 'Publicação de mensagens desativada.'
+  if(!w.online)return 'Acionador offline. Retome o serviço neste computador.'
+  if(w.failure)return w.failure
+  return w.ready?'Resposta automática confirmada no fio.':'Acionador conectado. Envie uma menção a @'+bot.handle+' para testar.'
+}
+function localPanel(handle,driver){
+  const command='maracuja watch install '+location.origin+' '+handle+' '+driver
+  const result=el('div')
+  const change=async(action,b)=>{
+    const form=currentForm()
+    b.disabled=true
+    try{
+      const answer=await api('bots',{action,handle})
+      if(!form.free())return
+      if(action==='watch'){
+        result.replaceChildren(copyField('Código de uso único · 5 minutos',answer.code),note('Cole no terminal quando solicitado. O código autoriza um computador e substitui o anterior ao conectar.'))
+        holding=()=>true
+      }else{
+        form.close()
+        showToast('Acionador desconectado.')
+      }
+      await refresh()
+    }catch(error){form.fail(error.message)}
+    finally{b.disabled=false}
+  }
+  const active=state.bots.find(b=>b.handle===handle)?.watch
+  const panel=disclosure('Responder neste computador',
+    el('p','Use o binário maracuja e a CLI já autenticada. O serviço inicia ao entrar no computador e envia ao provedor as menções humanas pendentes, o contexto do fio, o perfil e a memória deste bot. Cada execução pode gerar custo.'),
+    copyField('Instalar e iniciar o acionador',command),
+    button('Gerar código de conexão',e=>change('watch',e.currentTarget),'main'),result,
+    note('Sem serviço de usuário, troque install por link para rodar no terminal. Mantenha o computador ligado.'),
+    ...(active?[button('Desconectar computador',e=>change('unwatch',e.currentTarget),'dangerBtn')]:[]))
+  panel.open=true
+  return panel
+}
 function connection(handle,platform,token,profile){
   const status=loading(el('p'),'Aguardando contato do conector…')
   status.id='botContact'
@@ -2636,6 +2656,7 @@ function connection(handle,platform,token,profile){
     const hideAltPrompt=existing||platform==='T3 Code'||platform==='ChatGPT'
     return [
       status,
+      cliDriverMap[platform]&&localPanel(handle,cliDriverMap[platform]),
       ...bespoke(),
       !hideAltPrompt&&disclosure('Prompt alternativo ("configure isto para mim")',promptBox('Prompt para colar no '+platform,'Copiar prompt',routineText,true)),
       disclosure('Ver URL MCP ou chave fixa',...manualFields)
@@ -3235,11 +3256,11 @@ async function changeBot(body,b,done,extra){
     if(token&&extra?.t3Route){
       await api('bots/t3',{action:'enable',handle,...extra.t3Route})
       form.close()
-      showToast('@'+handle+' conectado em 1 clique via T3 Code e pronto no canal.')
+      showToast('@'+handle+' configurado via T3 Code. Envie uma menção para testar.')
     }else if(token&&extra?.model){
       await api('bots/model',{action:'enable',handle,...extra.model})
       form.close()
-      showToast('@'+handle+' criado e pronto para responder no canal.')
+      showToast('@'+handle+' criado. Envie uma menção para testar.')
     }else if(!token)form.close()
     else if(!form.free())showToast('Chave de @'+handle+' criada. Troque a chave em Gerenciar para ver uma nova.')
     else{
@@ -3303,7 +3324,7 @@ async function addHarnessBotModal(source='Codex'){
   const modes=[]
   if(canT3)modes.push(['t3','Usar o T3 Code','Aproveita a conexão já configurada no projeto.'])
   if(drivers?.some(d=>d.id===driver&&d.installed))modes.push(['native','Entrar pelo servidor','Autorize a CLI instalada e receba respostas mesmo com o computador desligado.'])
-  modes.push(['manual','Configurar manualmente','Gera as instruções para seu próprio ambiente.'])
+  modes.push(['manual','Configurar manualmente',driver?'Responda automaticamente neste computador ou conecte apenas o MCP.':'Gera as instruções para seu próprio ambiente.'])
   const route=modes.length>1?choice('Como conectar','route',modes,modes[0][0]):null
   const pf=profileFields(cat.presets,null,spec.id)
   if(pf.hcfg){
@@ -3498,7 +3519,7 @@ function botCard(bot){
   const av=mark('@'+handle)
   const nm=el('div','','uCardName')
   nm.append(el('b',bot.displayName||'@'+handle),el('small',bot.displayName?'@'+handle+' · '+bot.platform:bot.platform))
-  const needsLogin=retiredCli(bot)&&!bot.wakeConfigured&&!bot.identityChecked&&!bot.tokens?.some(t=>t.lastUsed)
+  const needsLogin=!!(bot.watch&&!bot.watch.ready)||retiredCli(bot)&&!bot.wakeConfigured&&!bot.identityChecked&&!bot.tokens?.some(t=>t.lastUsed)
   const dot=el('span','','dot '+(seen&&!needsLogin?'live':'wait'))
   dot.title=needsLogin?'Escolha outra CLI':seen?'Conectado':'Aguardando primeiro contato'
   top.append(av,nm,dot)
@@ -3511,9 +3532,11 @@ function botCard(bot){
     :(bot.cliRuntime?.signedIn
       ?('CLI · '+bot.cliRuntime.driver+(bot.cliRuntime.model?' · '+bot.cliRuntime.model:''))
       :(bot.profile?.harness?.model?[bot.profile.harness.model,bot.profile.harness.effort].filter(Boolean).join(' · '):''))
-  if(needsLogin)chips.append(el('span','Escolha outra CLI','chip w'))
+  if(bot.watch)dot.title=localStatus(bot)
+  if(needsLogin&&!bot.watch)chips.append(el('span','Escolha outra CLI','chip w'))
   else if(hChip)chips.append(el('span',hChip,'chip y'))
-  if(bot.automatic)chips.append(el('span','Responde sozinho','chip g'))
+  if(bot.watch&&!bot.watch.ready)chips.append(el('span',!bot.watch.online?'Acionador offline':bot.watch.failure?'Confira a conexão':'Teste uma menção','chip w'))
+  else if(bot.automatic)chips.append(bot.replyConfirmed?el('span','Responde sozinho','chip g'):el('span','Teste uma menção','chip w'))
   if(bot.memoryCount)chips.append(el('span',bot.memoryCount+(bot.memoryCount===1?' memória':' memórias'),'chip m'))
   if(bot.tokens?.length)chips.append(el('span',(bot.tokens.length+1)+' conexões','chip m'))
   if(bot.pending)chips.append(el('span',bot.pending+' na caixa','chip w'))

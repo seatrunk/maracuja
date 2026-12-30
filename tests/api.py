@@ -739,6 +739,138 @@ class Workspace(unittest.TestCase):
         if not error:
             return res["structuredContent"]
 
+    def watch(self,key,action,status=200,handle="agent",driver="codex",**fields):
+        with closing(http.client.HTTPConnection("127.0.0.1",self.port,timeout=4)) as conn:
+            conn.request("POST","/mcp/watch",json.dumps(dict(handle=handle,driver=driver,action=action,wait=False,**fields)),
+                        {"Content-Type":"application/json","Authorization":"Bearer "+key})
+            r=conn.getresponse()
+            raw=r.read()
+            self.assertEqual(r.status,status)
+            if status==200:
+                return json.loads(raw)
+
+    def test_watch_lease_and_receipt(self):
+        token=self.register("agent",platform="Codex")
+        other=self.register("sender")
+        code=self.req("bots",dict(action="watch",handle="agent"))["code"]
+        self.watch(code,"pair",403,driver="cursor")
+        key=self.watch(code,"pair")["device"]
+        self.watch(code,"pair",401)
+        self.mcp(key,status=401)
+        self.tool(other,"send",text="@agent mensagem de bot",requestId="m1")
+        self.assertIsNone(self.watch(key,"wait"))
+        def bot():
+            return next(b for b in self.req()["bots"] if b["handle"]=="agent")
+        self.assertTrue(bot()["watch"]["online"])
+        self.assertIsNone(bot()["automatic"])
+        self.command("message",text="@agent primeira")
+        self.command("message",text="@agent segunda")
+        first=self.watch(key,"wait")
+        self.assertIsNone(self.watch(key,"wait"))
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE bot_watch SET expires=0")
+            db.commit()
+        new=self.watch(key,"wait")
+        self.assertEqual(first["message"],new["message"])
+        self.assertNotEqual(first["lease"],new["lease"])
+        self.watch(key,"maracuja_wakeup",409,lease=first["lease"])
+        claim=dict(lease=new["lease"])
+        packet=self.watch(key,"maracuja_wakeup",**claim)
+        self.assertEqual([m["text"] for m in packet["mentions"]],["@agent primeira"])
+        self.assertFalse(bot()["watch"]["ready"])
+        self.watch(key,"maracuja_wakeup",409,**claim)
+        self.assertIsNone(self.watch(key,"wait"))
+        self.watch(key,"maracuja_send",text="resposta 1",**claim)
+        self.watch(key,"maracuja_send",409,text="repetida",**claim)
+        self.assertTrue(bot()["watch"]["ready"])
+        self.assertEqual([m["text"] for m in self.req()["messages"] if m["replyTo"]==first["message"]],["resposta 1"])
+        second=self.watch(key,"wait")
+        self.assertGreater(second["message"],first["message"])
+        self.watch(key,"maracuja_wakeup",lease=second["lease"])
+        self.tool(token,"send",text="intervenção",replyTo=second["message"],requestId="manual")
+        self.assertTrue(self.watch(key,"maracuja_send",lease=second["lease"],text="tardia")["closed"])
+        self.assertIsNone(self.watch(key,"wait"))
+        self.assertFalse(any(m["text"]=="tardia" for m in self.req()["messages"]))
+        self.req("bots",dict(action="unwatch",handle="agent"))
+        self.watch(key,"wait",401)
+        self.assertIsNone(bot()["watch"])
+
+    def test_watch_limits_restart_and_revocation(self):
+        self.register("agent",platform="Codex")
+        self.req("bots/profile",dict(handle="agent",hourlyLimit=1))
+        code=self.req("bots",dict(action="watch",handle="agent"))["code"]
+        key=self.watch(code,"pair")["device"]
+        self.command("message",text="@agent mensagem")
+        lease=self.watch(key,"wait")["lease"]
+        self.watch(key,"maracuja_wakeup",lease=lease)
+        self.stop(self.app)
+        self.start()
+        self.assertIsNone(self.watch(key,"wait"))
+        self.watch(key,"failed",lease=lease)
+        self.assertIsNone(self.watch(key,"wait"))
+        bot=self.req()["bots"][0]
+        self.assertIsNone(bot["automatic"])
+        self.assertIn("CLI",bot["watch"]["failure"])
+        self.command("message",text="@agent próxima")
+        self.assertIsNone(self.watch(key,"wait"))
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE bot_notices SET attempt=0")
+            db.commit()
+        claim=self.watch(key,"wait")
+        data=self.watch(key,"maracuja_wakeup",lease=claim["lease"])
+        self.assertEqual(data["mentions"][0]["text"],"@agent próxima")
+        self.req("bots",dict(action="rotate",handle="agent"))
+        self.watch(key,"maracuja_send",401,lease=claim["lease"],text="tardia")
+        self.assertFalse(any(m["bot"] for m in self.req()["messages"]))
+
+    @unittest.skipIf(os.name=="nt","POSIX mock executable")
+    def test_watch_local_drivers(self):
+        root=os.path.dirname(self.db)
+        cli=os.path.join(root,"fake-cli")
+        with open(cli,"w",encoding="utf-8") as f:
+            f.write("""#!/usr/bin/env python3
+import sys
+if '--version' in sys.argv:
+    print('2.6.7')
+else:
+    data=sys.stdin.read()
+    assert 'pendência de teste' in data and 'maracuja_wakeup' in data
+    assert 'pendência de teste' not in str(sys.argv)
+    assert 'mar_' not in data
+    if 'run' in sys.argv:
+        assert 'example/model#high' in sys.argv
+    print('Localizei a pendência de teste. Próximo passo: revisar.')
+""")
+        os.chmod(cli,0o700)
+        for driver,platform in (("codex","Codex"),("claude","Claude Code"),("opencode","OpenCode"),("cursor","Cursor"),("agy","Antigravity")):
+            handle="local-"+driver
+            self.register(handle,platform=platform)
+            self.req("bots/profile",dict(handle=handle,harness=dict(model="example/model",effort="high")))
+            code=self.req("bots",dict(action="watch",handle=handle))["code"]
+            env=dict(os.environ,HOME=root,TMPDIR=root)
+            env["MARACUJA_"+driver.upper()+"_BIN"]=cli
+            with subprocess.Popen(["target/release/maracuja","watch","link",f"http://127.0.0.1:{self.port}",handle,driver],
+                                  env=env,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True) as proc:
+                try:
+                    proc.stdin.write(code+"\n")
+                    proc.stdin.close()
+                    self.command("message",text="@"+handle+" pendência de teste")
+                    for _ in range(100):
+                        state=self.req()
+                        bot=next(b for b in state["bots"] if b["handle"]==handle)
+                        if bot["automatic"] or proc.poll() is not None:
+                            break
+                        time.sleep(.04)
+                    self.assertTrue(bot["automatic"],driver)
+                    reply,=[m for m in state["messages"] if m["author"]=="@"+handle]
+                    self.assertEqual(reply["text"],"Localizei a pendência de teste. Próximo passo: revisar.")
+                    self.assertEqual(reply["replyTo"],state["messages"][-2]["id"])
+                    self.req("bots",dict(action="unwatch",handle=handle))
+                    self.assertEqual(proc.wait(timeout=4),0)
+                    self.assertNotIn(code,proc.stderr.read())
+                finally:
+                    if proc.poll() is None:proc.terminate()
+
     def test_bot_members(self):
         a=self.register("ana-bot")
         b=self.register("bia-bot",platform="Grok Bot")
