@@ -249,6 +249,10 @@ fn apply_change(
                 {
                     return Err(Error(404, "Pessoa sem acesso."));
                 }
+                tx.execute(
+                    "DELETE FROM unread_mentions WHERE uid=? AND pid=?",
+                    [uid, pid],
+                )?;
                 log(&tx, pid, &u.name, "Removeu o acesso de", name)?;
             } else {
                 let grant = change.grant.ok_or(Error(400, "Informe as permissões."))?;

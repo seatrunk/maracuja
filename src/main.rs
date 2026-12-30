@@ -8,6 +8,7 @@ mod decisions;
 mod github;
 mod limits;
 mod mail;
+mod mentions;
 mod net;
 mod projects;
 mod site;
@@ -43,6 +44,7 @@ struct App {
     cli_auth: bots::runtime::AuthFlows,
     snapshot: board::Cache,
     changes: broadcast::Sender<i64>,
+    reads: broadcast::Sender<(i64, i64)>,
     typing: broadcast::Sender<(i64, String)>,
     hashes: Arc<Semaphore>,
     slots: Arc<Semaphore>,
@@ -155,10 +157,11 @@ async fn events(
     axum::extract::Query(q): axum::extract::Query<Subscription>,
 ) -> Result<Response> {
     let rx = app.changes.subscribe();
+    let reads = app.reads.subscribe();
     let notices = app.typing.subscribe();
     let pid = q.project.unwrap_or(1);
     let headers = h.clone();
-    app.sql(move |db| auth::scoped(db, &headers, pid)).await?;
+    let uid = app.sql(move |db| auth::scoped(db, &headers, pid)).await?.id;
     let typing = BroadcastStream::new(notices)
         .filter_map(move |notice| notice.ok().filter(|(id, _)| *id == pid))
         .then(move |(_, data)| {
@@ -174,6 +177,11 @@ async fn events(
         .chain(
             BroadcastStream::new(rx)
                 .filter(move |p| !matches!(p,Ok(id) if *id!=pid && *id!=0))
+                .map(|_| ()),
+        )
+        .merge(
+            BroadcastStream::new(reads)
+                .filter(move |r| !matches!(r, Ok(pair) if *pair != (uid,pid)))
                 .map(|_| ()),
         )
         .map(|_| Event::default().data("refresh"))
@@ -220,6 +228,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         cli_auth: bots::runtime::AuthFlows::default(),
         snapshot: Default::default(),
         changes: broadcast::channel(32).0,
+        reads: broadcast::channel(32).0,
         typing: broadcast::channel(32).0,
         hashes: Arc::new(Semaphore::new(1)),
         slots: Arc::new(Semaphore::new(3)),
@@ -343,6 +352,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/api/invite/accept", post(auth::accept))
         .route("/api/events", get(events))
         .route("/api/state", get(board::state))
+        .route("/api/mentions/read", post(mentions::read))
         .route("/api/messages/{id}/context", get(board::context))
         .route("/api/commands", post(board::command))
         .route("/api/agents/check", post(agents::test_connection))

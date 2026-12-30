@@ -79,6 +79,7 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM invites WHERE expires<=unixepoch()", [])?;
     tx.execute("DELETE FROM password_resets WHERE expires<=unixepoch()", [])?;
     channels::init(&tx)?;
+    mentions::init(&tx)?;
     github::init(&tx)?;
     t3::init(&tx)?;
     bots::purge_revoked(&tx)?;
@@ -366,6 +367,7 @@ pub async fn state(
             .or_else(||channels.first()?.get("id")?.as_i64()).ok_or(Error(500,"Projeto sem canal."))?;
         let shared = snapshot(db, &cache,u.pid,channel)?;
         let private = json!({
+            "unread":mentions::unread(db,&u,channel)?,
             "channels":channels,"channelId":channel,"integrations":github::summary(db,&u)?,"t3":t3::summary(db,&u)?,"project":projects::details(db,&u)?,"projects":projects::list(db,&u)?,
             "bots":bots::roster(db,u.pid,u.admin,Some(u.id))?,"members":people.len(),"people":people,"avatars":avatars,"agents":providers.available(u.admin && u.pid==1),
             "transports":(u.admin && u.pid==1).then(||json!({"OpenBot":providers.transport("OpenBot"),"GrokBot":providers.transport("GrokBot")})),

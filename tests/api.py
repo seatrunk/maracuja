@@ -1360,6 +1360,84 @@ print('ok')
         orphan=self.req()["tasks"][2]
         self.assertEqual((orphan["id"],orphan["created"],orphan["channel"],orphan["by"]),(board,None,None,None))
 
+    def test_human_mentions(self):
+        admin=self.cookie
+        token=self.register("lia",platform="MCP")
+        channel=self.req("channels",dict(action="create",name="produto"))["id"]
+        here=self.req()["channelId"]
+        self.login("Lia.S",self.req("invite",{})["code"])
+        member=self.cookie
+        self.command("message",text="@lia.s eu mesma")
+        self.cookie=admin
+        self.login("2_leitores",self.req("invite",dict(role="viewer"))["code"])
+        viewer=self.cookie
+        self.cookie=admin
+        self.command("message",text="mail@lia.s @@lia.s @lia.silva @lia.s-á @lia.sé")
+        self.command("message",text="Oi @LIA.s, @lia.s e @2_leitores.")
+        mid=self.req()["messages"][-1]["id"]
+        self.assertFalse(self.tool(token,"inbox")["messages"])
+        self.tool(token,"send",text="@Lia.S.",channelId=channel,requestId="reply")
+        self.assertEqual(self.req()["unread"],dict(counts={},messages=[]))
+        self.cookie=member
+        expected=dict(counts={str(here):1,str(channel):1},messages=[mid])
+        self.assertEqual(self.req()["unread"],expected)
+        self.req("account/profile",dict(name="Lia.Exemplo"))
+        self.stop(self.app)
+        self.start()
+        self.assertEqual(self.req()["unread"],expected)
+        self.cookie=admin
+        self.command("message",text="@lia.exemplo @lia.")
+        newer=self.req()["messages"][-1]["id"]
+        self.assertEqual([m["id"] for m in self.tool(token,"inbox")["messages"]],[newer])
+        sender=self.listen()
+        self.cookie=member
+        reads=self.listen()
+        revision=self.req()["revision"]
+        self.req("mentions/read",dict(channelId=here,messages=[]),400)
+        self.req("mentions/read",dict(channelId=here,messages=[mid]*101),400)
+        for ch in [channel,here,here]:
+            self.req("mentions/read",dict(channelId=ch,messages=[mid]),204)
+        self.assertEqual(reads.get(timeout=3),("message","refresh"))
+        self.assertEqual(self.heard(sender,.15),[])
+        self.assertEqual(self.heard(reads,.15),[])
+        self.assertEqual(self.req()["revision"],revision)
+        self.assertEqual(self.req()["unread"],dict(counts=expected["counts"],messages=[newer]))
+        self.cookie=viewer
+        self.assertEqual(self.req()["unread"],dict(counts={str(here):1},messages=[mid]))
+        self.req("mentions/read",dict(channelId=here,messages=[mid]),204)
+        self.assertEqual(self.req()["unread"]["counts"],{})
+        self.cookie=admin
+        self.req("channels",dict(action="remove",id=channel))
+        self.cookie=member
+        self.assertEqual(self.req()["unread"]["counts"],{str(here):1})
+
+    def test_human_mentions_are_private_to_the_project(self):
+        admin=self.cookie
+        pid=self.req("projects",dict(action="create",name="Outro"))["id"]
+        other={"X-Maracuja-Project":str(pid)}
+        self.login("Ana",self.req("invite",{})["code"])
+        ana=self.cookie
+        self.cookie=admin
+        self.req("commands",dict(action="message",text="@ana"),**other)
+        self.command("message",text="@ana")
+        state=self.req()
+        read=dict(channelId=state["channelId"],messages=[state["messages"][-1]["id"]])
+        self.cookie=ana
+        self.req("mentions/read",read,403,**other)
+        self.cookie=admin
+        self.req("projects",dict(action="grant",name="Ana",grant=dict(role="member")),**other)
+        self.cookie=ana
+        self.assertEqual(self.req(**other)["unread"]["counts"],{})
+        self.req("mentions/read",read,404,**other)
+        self.assertEqual(self.req()["unread"]["messages"],read["messages"])
+        self.cookie=admin
+        self.req("projects",dict(action="remove",name="Ana"))
+        self.req("projects",dict(action="grant",name="Ana",grant=dict(role="member")))
+        self.cookie=ana
+        self.assertEqual(self.req()["unread"]["counts"],{})
+        self.cookie=""
+        self.req("mentions/read",read,401)
+
     def test_channel_lifecycle_and_bot_delivery(self):
         token=self.register("ultra-pm")
         default=self.req()["channelId"]
