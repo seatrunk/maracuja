@@ -896,6 +896,9 @@ pub(super) struct CliJob {
     pub verbosity: String,
 }
 
+// A supplied title avoids an extra model call to summarize the private prompt.
+const OPENCODE_RUN: [&str; 3] = ["run", "--title", "Maracujá"];
+
 // OpenCode 1.x takes --variant. The 2.x CLI parses provider/model#variant.
 // Inspect the executable before a turn, never retry a prompt to guess the dialect.
 fn opencode_v2(
@@ -974,7 +977,7 @@ fn run_headless_cli_blocking(
             cmd.args(["-p", &prompt]);
         }
         "opencode" => {
-            cmd.arg("run");
+            cmd.args(OPENCODE_RUN);
             let model = model.trim();
             let effort = effort.trim();
             if !model.is_empty() {
@@ -1064,7 +1067,7 @@ pub(crate) fn local_answer(
             cmd.arg("-p");
         }
         "opencode" => {
-            cmd.arg("run")
+            cmd.args(OPENCODE_RUN)
                 .env("OPENCODE_CONFIG_CONTENT", r#"{"permission":{"*":"deny"}}"#);
             if !model.is_empty() {
                 let (name, variant) = model.split_once('#').unwrap_or((model, effort));

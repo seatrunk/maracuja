@@ -865,6 +865,7 @@ else:
     assert 'pendência de teste' not in str(sys.argv)
     assert 'mar_' not in data
     if 'run' in sys.argv:
+        assert sys.argv[1:4] == ['run','--title','Maracujá']
         assert 'example/model#high' in sys.argv
     print('Localizei a pendência de teste. Próximo passo: revisar.')
 """)
@@ -2368,8 +2369,8 @@ else:
         model = "opencode/deepseek-v4.1-flash"
         self.env["MARACUJA_OPENCODE_BIN"] = mock
         for version, handle, expected in [
-            ("1.19.6", "cli-one", f"run --model {model} --variant high"),
-            ("opencode v2.6.7", "cli-two", f"run --model {model}#high"),
+            ("1.19.6", "cli-one", f"run --title Maracujá --model {model} --variant high"),
+            ("opencode v2.6.7", "cli-two", f"run --title Maracujá --model {model}#high"),
         ]:
             self.env["TEST_VERSION"] = version
             self.start()
