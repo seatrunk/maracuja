@@ -3159,13 +3159,14 @@ async function cliRuntimeForm(bot,ready){
       ?note(connected?'Conta conectada para @'+handle+'.':'CLI instalada. Entre na conta que vai responder por @'+handle+'.')
       :el('p','CLI indisponível neste servidor. '+d.installHint,'error'))
   }
-  async function startLogin(){
+  async function startLogin(resume=false){
     if(active||!selected()?.installed)return
     clearProblem()
     busy(true)
     const id=++attempt
     const current=()=>id===attempt&&visible()
-    const progress=loading(el('p'),'Iniciando login oficial…')
+    const progress=loading(el('p'),resume?'Retomando login…':'Iniciando login oficial…')
+    const expires=el('small','','note')
     const device=el('div')
     const challenge=el('div','','fields')
     const cancel=button('Cancelar login',async()=>{
@@ -3178,7 +3179,7 @@ async function cliRuntimeForm(bot,ready){
       }catch(err){flowBox.replaceChildren(el('p',err.message,'error'))}
       finally{stop()}
     })
-    flowBox.replaceChildren(progress,device,challenge,cancel)
+    flowBox.replaceChildren(progress,expires,device,challenge,cancel)
     let url,code,delay=150
     const failed=err=>{
       if(!current())return
@@ -3204,6 +3205,10 @@ async function cliRuntimeForm(bot,ready){
         if(r.phase==='failed'||r.phase==='idle'){
           failed(new Error(r.error||'Login encerrado. Tente novamente.'))
           return
+        }
+        if(r.remainingMs){
+          const seconds=Math.ceil(r.remainingMs/1000)
+          expires.textContent=translateStr('Tempo restante para entrar')+' · '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')
         }
         if(r.phase==='verifying'){
           progress.textContent=translateStr('Confirmando a sessão…')
@@ -3245,7 +3250,7 @@ async function cliRuntimeForm(bot,ready){
       }catch(err){failed(err)}
     }
     try{
-      await auth('start',{driver:drvSel.value,model:modelIn.input.value.trim(),
+      if(!resume)await auth('start',{driver:drvSel.value,model:modelIn.input.value.trim(),
         effort:effSel.value,verbosity:drvSel.value==='codex'?verbSel.value:''})
       await poll()
     }catch(err){failed(err)}
@@ -3260,17 +3265,14 @@ async function cliRuntimeForm(bot,ready){
       showToast('Sessão CLI de @'+handle+' encerrada e pasta isolada apagada.')
     }catch(err){form.fail(err.message);b.disabled=false}
   })
-  const loginBtn=button('Entrar',startLogin,'main')
+  const loginBtn=button('Entrar',()=>startLogin(),'main')
   loginBtn.disabled=true
   drvSel.disabled=true
   modal('Runtime CLI no servidor','@'+handle,drvLabel,statusBox,
     disclosure('Modelo e opções avançadas',modelIn.label,effLabel,verbLabel),flowBox,
     el('p','A sessão fica isolada por bot. Cada conta segue os termos do provedor.','tosNote'))
-  const leave=()=>{
-    if(!active)return
-    stop()
-    auth('cancel').catch(()=>{})
-  }
+  // Leaving the sheet detaches the UI. Explicit cancellation still terminates the bounded server flow.
+  const leave=()=>{if(active)stop()}
   dialog.addEventListener('close',leave,{once:true})
   formBar(offBtn,button('Voltar',()=>{
     dialog.removeEventListener('close',leave)
@@ -3296,7 +3298,8 @@ async function cliRuntimeForm(bot,ready){
     drvSel.disabled=false
     drvSel.onchange=resetOptions
     renderDriverHint()
-    if(ready&&preferred===drvSel.value)await startLogin()
+    if(cur&&!cur.signedIn&&preferred===drvSel.value)await startLogin(true)
+    else if(ready&&!cur&&preferred===drvSel.value)await startLogin()
   }catch(err){
     statusBox.replaceChildren(el('p',err.message,'error'))
   }
@@ -3674,6 +3677,7 @@ function botCard(bot){
   }
   const ops=el('div','','cardOps')
   if(!readOnly())ops.append(button('Mencionar',()=>mention(handle),'pillBtn sm soft'))
+  if(known&&bot.cliRuntime&&!bot.cliRuntime.signedIn&&!retiredCli(bot))ops.append(button('Continuar login',()=>cliRuntimeForm(bot),'pillBtn sm primary'))
   if(known)ops.append(button(seen||!bot.mine?'Gerenciar':'Vincular',()=>editBot(bot),'pillBtn sm'))
   if(canRemove)ops.append(button('Remover',async e=>{
     if(!confirm('Remover @'+handle+' deste projeto? A chave será revogada e o histórico preservado.'))return
@@ -4661,6 +4665,7 @@ const EN_EXACT={
   'CLI oficial no servidor':'Official CLI on the server','Runtime CLI no servidor':'Server CLI runtime','Conectar CLI':'Connect CLI',
   'Modelo e opções avançadas':'Model and advanced options','Modelo (opcional)':'Model (optional)','Padrão da CLI':'CLI default',
   'Esforço (opcional)':'Effort (optional)','Verbosidade (Codex)':'Verbosity (Codex)','Refazer login oficial':'Sign in again',
+  'Continuar login':'Continue sign-in','Tempo restante para entrar':'Time left to sign in','Retomando login…':'Resuming sign-in…',
   'Cancelar login':'Cancel sign-in','Login cancelado.':'Sign-in cancelled.','Iniciando login oficial…':'Starting sign-in…',
   'Autorize o acesso na página oficial do provedor.':'Authorize access on the provider’s official page.',
   'Abrir página oficial de login':'Open official sign-in page','Código do dispositivo':'Device code','Enviar código':'Submit code',

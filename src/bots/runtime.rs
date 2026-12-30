@@ -831,6 +831,7 @@ pub async fn auth_api(
                     "driver": s.driver.id,
                     "url": s.url,
                     "deviceCode": s.device_code,
+                    "remainingMs": s.expires.saturating_sub(now()),
                     "needsCodeInput": s.driver.needs_code_input,
                     "error": s.error,
                     "signedIn": s.phase == "done"

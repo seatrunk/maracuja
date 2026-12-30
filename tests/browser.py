@@ -3727,11 +3727,24 @@ def native(browser,url,width):
     expect(driver.locator('option[value=gemini]')).to_have_count(0)
     expect(panel.get_by_role('link',name='Abrir página oficial de login')).to_have_attribute('href','https://claude.ai/test')
     code=panel.get_by_label('Código exibido após autorizar')
+    def check_code():
+        assert code.input_value()=='teste' and code.evaluate("e=>document.activeElement===e")
     code.fill('teste')
-    with p.expect_response(lambda r:r.url.endswith('/api/bots/runtime/auth') and '"poll"' in (r.request.post_data or '')):
-        pass
-    expect(code).to_be_focused()
-    expect(code).to_have_value('teste')
+    for _ in range(3):
+        with p.expect_response(lambda r:r.url.endswith('/api/bots/runtime/auth') and '"poll"' in (r.request.post_data or '')):
+            pass
+        p.wait_for_function("() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
+        check_code()
+    expect(panel).to_contain_text("Tempo restante para entrar")
+    p.click('#close')
+    p.reload()
+    if width<=860:
+        p.click('#menu')
+    p.click('aside [data-view=agents]')
+    button("Continuar login").click()
+    expect(panel.get_by_role('link',name='Abrir página oficial de login')).to_have_attribute('href','https://claude.ai/test')
+    expect(code).to_have_value('')
+    expect(driver).to_be_disabled()
     button('Cancelar login').click()
     expect(driver).to_be_enabled()
     driver.select_option('cursor')

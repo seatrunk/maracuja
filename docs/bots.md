@@ -105,3 +105,7 @@ O bot aguarda a execução e vincula a resposta à mensagem de origem. Se aparec
 | `maracuja_register_wake` | Registrar webhook automático durante janela de pareamento de 15 min |
 | `maracuja_github` / `maracuja_github_request` | Consultar ou propor ações em repositórios autorizados |
 | `maracuja_t3_dispatch` / `maracuja_t3_status` | Propor/disparar e acompanhar execuções no T3 Code conectado |
+
+### Retomar a entrada pelo servidor
+
+Se fechar a folha ou atualizar a página durante o login, abra **Agentes → Continuar login**. Enquanto a sessão estiver ativa, o Maracujá mostra o mesmo pedido de autorização e o tempo restante. O texto digitado continua no campo durante as atualizações de estado. Ao sair da tela, o código digitado é descartado. A opção **Cancelar login** encerra o pedido. Depois do prazo de cinco minutos, inicie outro login. Uma conta já conectada pode ser testada com uma menção, sem refazer a autorização.
