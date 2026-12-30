@@ -49,14 +49,15 @@ aside{display:flex;flex-direction:column;padding:0 20px 24px;overflow:auto;scrol
 #currentProject{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .projChev{width:16px;height:16px;flex:none;fill:none;stroke:var(--meio);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;transition:transform 180ms var(--ease),stroke 160ms var(--ease)}
 .projBtn[aria-expanded=true] .projChev{transform:rotate(180deg);stroke:var(--maracuja)}
-.projMenu{position:absolute;top:calc(100% - 4px);left:0;right:0;min-width:196px;padding:6px;border-radius:12px;background:var(--r3);border:1px solid var(--linha2);box-shadow:0 18px 44px #000a;z-index:20;display:grid;gap:2px;transform-origin:top left;animation:popIn 170ms var(--ease) both}
+.projMenu{position:absolute;top:calc(100% - 4px);left:0;right:0;min-width:0;width:100%;box-sizing:border-box;padding:6px;border-radius:12px;background:var(--r3);border:1px solid var(--linha2);box-shadow:0 18px 44px #000a;z-index:20;display:grid;gap:2px;transform-origin:top left;animation:popIn 170ms var(--ease) both}
 @keyframes popIn{from{opacity:0;transform:translateY(-4px) scale(.97)}to{opacity:1;transform:none}}
-.projOpt{display:flex!important;align-items:center;gap:8px;width:100%;padding:8px 10px!important;border-radius:8px;color:var(--texto)!important;font-size:14px;line-height:18px;font-weight:500;transition:background-color 130ms var(--ease),transform 130ms var(--ease)}
+.projOpt{display:flex!important;align-items:center;gap:8px;width:100%;min-width:0;padding:8px 10px!important;border-radius:8px;color:var(--texto)!important;font-size:14px;line-height:18px;font-weight:500;transition:background-color 130ms var(--ease),transform 130ms var(--ease)}
 .projOpt:hover{background:#ffffff14}
 .projOpt:active{transform:scale(.98)}
 .projOpt[aria-selected=true]{background:#ffd12e1f;color:var(--maracuja)!important;font-weight:700}
 .projOpt .projDot{width:8px;height:8px;border-radius:999px;background:var(--pele,var(--maracuja));flex:none}
-.projOpt .projChk{margin-left:auto;width:15px;height:15px;fill:none;stroke:var(--maracuja);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.projOpt .grow{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.projOpt .projChk{margin-left:auto;width:15px;height:15px;flex:none;fill:none;stroke:var(--maracuja);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 .projSep{height:1px;background:var(--linha);margin:4px 2px}
 .projAdd{color:var(--maracuja)!important;font-weight:600}
 .top .projectPicker{padding:0;min-height:0}
