@@ -40,7 +40,25 @@ pub(super) fn init_tables(db: &Connection) -> rusqlite::Result<()> {
             expires INTEGER NOT NULL,
             pending INTEGER NOT NULL DEFAULT 0);
         CREATE TRIGGER IF NOT EXISTS drop_wake_pairing AFTER UPDATE OF token ON bots WHEN NEW.token IS NULL
-            BEGIN DELETE FROM wake_pairing WHERE handle=NEW.handle; END;",
+            BEGIN DELETE FROM wake_pairing WHERE handle=NEW.handle; END;
+        CREATE TABLE IF NOT EXISTS bot_memory(
+            handle TEXT NOT NULL REFERENCES bots(handle),
+            k TEXT NOT NULL,
+            v TEXT NOT NULL,
+            updated INTEGER NOT NULL,
+            PRIMARY KEY(handle, k));
+        CREATE TABLE IF NOT EXISTS bot_t3_routes(
+            handle TEXT PRIMARY KEY REFERENCES bots(handle),
+            project_ref TEXT NOT NULL DEFAULT '',
+            driver TEXT NOT NULL DEFAULT 'codex',
+            model TEXT NOT NULL DEFAULT '',
+            effort TEXT NOT NULL DEFAULT '',
+            thread_id TEXT,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            calls_today INTEGER NOT NULL DEFAULT 0,
+            day_key INTEGER NOT NULL DEFAULT 0);
+        CREATE TRIGGER IF NOT EXISTS remove_bot_t3_route AFTER UPDATE OF token ON bots WHEN NEW.token IS NULL
+            BEGIN DELETE FROM bot_t3_routes WHERE handle=NEW.handle; END;",
     )?;
     let has_harness: bool = db
         .prepare("PRAGMA table_info(bot_profiles)")?
@@ -331,16 +349,25 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
             {
                 "id": "Codex",
                 "label": "OpenAI Codex CLI",
-                "hint": "Use perfil isolado em ~/.codex/<perfil>.config.toml + servidor MCP exclusivo por persona.",
-                "where": "~/.codex/<perfil>.config.toml e codex mcp add maracuja_<perfil> --url URL.",
-                "cmd": "codex mcp add maracuja_{profile} --url {url}",
-                "manualCmd": "codex mcp add maracuja_{profile} --url {url} --bearer-token-env-var MARACUJA_TOKEN",
+                "hint": "Conecte em 1 clique pelo T3 Code ou use perfil isolado ~/.codex/<perfil>.config.toml + codex mcp add/login.",
+                "where": "~/.codex/<perfil>.config.toml e codex mcp add/login maracuja-<perfil>.",
+                "cmd": "codex mcp add maracuja-{profile} --url {url}\ncodex mcp login maracuja-{profile}",
+                "manualCmd": "codex mcp add maracuja-{profile} --url {url} --bearer-token-env-var MARACUJA_TOKEN",
                 "models": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.4"],
                 "efforts": ["low", "medium", "high", "xhigh"],
                 "verbosities": ["low", "medium", "high"],
                 "defaultModel": "gpt-6.3-astra",
                 "defaultEffort": "high",
                 "defaultVerbosity": "low",
+                "defaultContext": 6
+            },
+            {
+                "id": "ChatGPT",
+                "label": "ChatGPT (Web · Plus / Pro)",
+                "hint": "No chatgpt.com: Configurações -> Apps e Conectores -> Developer Mode -> Criar conector MCP com OAuth (sem terminal).",
+                "where": "chatgpt.com -> Configurações -> Apps e Conectores -> Developer Mode.",
+                "cmd": "URL MCP: {url} (Autenticação: OAuth)",
+                "manualCmd": "URL MCP: {url}\nHeader Authorization: Bearer {token}",
                 "defaultContext": 6
             },
             {
@@ -1045,7 +1072,309 @@ pub async fn configure_grok(
     Ok(Json(json!({"enabled": true})))
 }
 
-// Background loop for BYOK model bots AND Grok Bot web webhooks.
+fn valid_mem_key(raw: &str) -> Option<String> {
+    let k = raw.trim().to_ascii_lowercase();
+    if !(1..=48).contains(&k.len())
+        || !k
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+    {
+        return None;
+    }
+    Some(k)
+}
+
+pub(super) fn read_memory(db: &Connection, handle: &str, key: Option<&str>) -> Result<Vec<Value>> {
+    if let Some(raw_key) = key.map(str::trim).filter(|s| !s.is_empty()) {
+        let Some(k) = valid_mem_key(raw_key) else {
+            return Err(Error(
+                400,
+                "Chave de memória inválida (use letras, números, ., _ ou -).",
+            ));
+        };
+        let row = db
+            .query_row(
+                "SELECT k,v,updated FROM bot_memory WHERE handle=? AND k=?",
+                params![handle, k],
+                |r| {
+                    Ok(json!({
+                        "key": r.get::<_, String>(0)?,
+                        "value": r.get::<_, String>(1)?,
+                        "updated": r.get::<_, i64>(2)?
+                    }))
+                },
+            )
+            .optional()?;
+        return Ok(row.into_iter().collect());
+    }
+    let mut q = db.prepare_cached(
+        "SELECT k,v,updated FROM bot_memory WHERE handle=? ORDER BY updated DESC, k ASC LIMIT 40",
+    )?;
+    let list = q
+        .query_map([handle], |r| {
+            Ok(json!({
+                "key": r.get::<_, String>(0)?,
+                "value": r.get::<_, String>(1)?,
+                "updated": r.get::<_, i64>(2)?
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(list)
+}
+
+pub(super) fn write_memory(
+    db: &Connection,
+    handle: &str,
+    raw_key: &str,
+    raw_val: &str,
+) -> Result<Value> {
+    let Some(k) = valid_mem_key(raw_key) else {
+        return Err(Error(
+            400,
+            "Chave de memória inválida (1 a 48 caracteres: letras sem acento, números, ., _ ou -).",
+        ));
+    };
+    let val: String = raw_val.trim().chars().take(1000).collect();
+    if val.is_empty() {
+        let removed = db.execute(
+            "DELETE FROM bot_memory WHERE handle=? AND k=?",
+            params![handle, k],
+        )? > 0;
+        return Ok(json!({"key": k, "deleted": removed}));
+    }
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bot_memory WHERE handle=? AND k=?)",
+        params![handle, k],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM bot_memory WHERE handle=?",
+            [handle],
+            |r| r.get(0),
+        )?;
+        if count >= 40 {
+            return Err(Error(
+                409,
+                "Limite de 40 entradas de memória por bot. Atualize ou remova uma chave existente.",
+            ));
+        }
+    }
+    let at = now() as i64;
+    db.execute(
+        "INSERT INTO bot_memory(handle,k,v,updated) VALUES(?,?,?,?)
+         ON CONFLICT(handle,k) DO UPDATE SET v=excluded.v, updated=excluded.updated",
+        params![handle, k, val, at],
+    )?;
+    Ok(json!({"key": k, "value": val, "updated": at}))
+}
+
+#[derive(serde::Deserialize)]
+pub struct MemoryQuery {
+    handle: String,
+}
+
+pub async fn memory_get(
+    State(app): State<App>,
+    h: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<MemoryQuery>,
+) -> Result<Json<Value>> {
+    let handle = q.handle.trim().trim_start_matches('@').to_ascii_lowercase();
+    let entries = app
+        .sql(move |db| {
+            check_owner(db, &h, &handle, false)?;
+            read_memory(db, &handle, None)
+        })
+        .await?;
+    Ok(Json(json!({"entries": entries})))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryInput {
+    action: String,
+    handle: String,
+    key: Option<String>,
+    value: Option<String>,
+}
+
+pub async fn memory_manage(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(p): Json<MemoryInput>,
+) -> Result<Json<Value>> {
+    let handle = p.handle.trim().trim_start_matches('@').to_ascii_lowercase();
+    let action = p.action.as_str();
+    if !matches!(action, "set" | "delete" | "clear") {
+        return Err(Error(400, "Ação de memória inválida."));
+    }
+    let action_owned = action.to_string();
+    let key = p.key.unwrap_or_default();
+    let val = p.value.unwrap_or_default();
+    let (res, pid) = app
+        .sql(move |db| {
+            let tx = db.transaction()?;
+            let u = check_owner(&tx, &h, &handle, false)?;
+            let out = match action_owned.as_str() {
+                "clear" => {
+                    tx.execute("DELETE FROM bot_memory WHERE handle=?", [&handle])?;
+                    json!({"cleared": true})
+                }
+                "delete" => write_memory(&tx, &handle, &key, "")?,
+                _ => {
+                    if val.trim().is_empty() {
+                        return Err(Error(400, "Informe o conteúdo da memória."));
+                    }
+                    write_memory(&tx, &handle, &key, &val)?
+                }
+            };
+            bump(&tx, u.pid)?;
+            tx.commit()?;
+            Ok((out, u.pid))
+        })
+        .await?;
+    app.notify(pid);
+    Ok(Json(res))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct T3RouteInput {
+    action: String,
+    handle: String,
+    project: Option<String>,
+    driver: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    #[serde(default)]
+    pending: bool,
+}
+
+pub async fn configure_t3_route(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(p): Json<T3RouteInput>,
+) -> Result<Json<Value>> {
+    let handle = p.handle.trim().trim_start_matches('@').to_ascii_lowercase();
+    let action = p.action.as_str();
+    if !matches!(action, "enable" | "disable" | "reset_thread") {
+        return Err(Error(400, "Ação inválida."));
+    }
+    let action_owned = action.to_string();
+    let vault = app.vault.clone();
+    let (out, pid) = app
+        .sql(move |db| {
+            let tx = db.transaction()?;
+            let u = check_owner(&tx, &h, &handle, false)?;
+            let pid = u.pid;
+            match action_owned.as_str() {
+                "disable" => {
+                    tx.execute("DELETE FROM bot_t3_routes WHERE handle=?", [&handle])?;
+                    tx.execute(
+                        "UPDATE bots SET wake_status=NULL,last_wake=NULL WHERE handle=?",
+                        [&handle],
+                    )?;
+                    projects::log(
+                        &tx,
+                        pid,
+                        &u.name,
+                        "Desativou motor T3 Code de",
+                        &format!("@{handle}"),
+                    )?;
+                    bump(&tx, pid)?;
+                    tx.commit()?;
+                    Ok((json!({"enabled": false}), pid))
+                }
+                "reset_thread" => {
+                    tx.execute(
+                        "UPDATE bot_t3_routes SET thread_id=NULL WHERE handle=?",
+                        [&handle],
+                    )?;
+                    bump(&tx, pid)?;
+                    tx.commit()?;
+                    Ok((json!({"reset": true}), pid))
+                }
+                _ => {
+                    // Verify T3 Code is connected in this workspace
+                    t3::load_conn(&tx, &vault, pid)?;
+                    let driver: String = p
+                        .driver
+                        .as_deref()
+                        .unwrap_or("codex")
+                        .trim()
+                        .chars()
+                        .take(32)
+                        .collect();
+                    let driver = if driver.is_empty() {
+                        "codex".to_string()
+                    } else {
+                        driver
+                    };
+                    let project_ref: String = p
+                        .project
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .chars()
+                        .take(120)
+                        .collect();
+                    let model: String = p
+                        .model
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .chars()
+                        .take(80)
+                        .collect();
+                    let effort: String = p
+                        .effort
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .chars()
+                        .take(16)
+                        .collect();
+                    tx.execute(
+                        "INSERT INTO bot_t3_routes(handle,project_ref,driver,model,effort,thread_id,enabled)
+                         VALUES(?,?,?,?,?,NULL,1)
+                         ON CONFLICT(handle) DO UPDATE SET
+                           project_ref=excluded.project_ref,
+                           driver=excluded.driver,
+                           model=excluded.model,
+                           effort=excluded.effort,
+                           thread_id=CASE WHEN driver=excluded.driver AND model=excluded.model THEN thread_id ELSE NULL END,
+                           enabled=1",
+                        params![handle, project_ref, driver, model, effort],
+                    )?;
+                    tx.execute(
+                        "UPDATE bot_inbox SET wake=(? AND message IN
+                            (SELECT id FROM messages WHERE pid=? AND bot=0))
+                         WHERE handle=? AND pending=1",
+                        params![p.pending, pid, handle],
+                    )?;
+                    tx.execute(
+                        "UPDATE bots SET wake_status=NULL,last_wake=NULL,seen=coalesce(seen,?) WHERE handle=?",
+                        params![now(), handle],
+                    )?;
+                    projects::log(
+                        &tx,
+                        pid,
+                        &u.name,
+                        "Conectou ao T3 Code",
+                        &format!("@{handle} · {driver}"),
+                    )?;
+                    bump(&tx, pid)?;
+                    tx.commit()?;
+                    Ok((json!({"enabled": true, "driver": driver}), pid))
+                }
+            }
+        })
+        .await?;
+    app.notify(pid);
+    Ok(Json(out))
+}
+
+// Background loop for BYOK model bots, T3 Code auto-bots, AND Grok Bot web webhooks.
 pub(super) fn start_runners(app: &App) {
     let app = app.clone();
     let mut changes = app.changes.subscribe();
@@ -1055,6 +1384,9 @@ pub(super) fn start_runners(app: &App) {
                 eprintln!("{}", e.1);
             }
             if let Err(e) = dispatch_models(&app).await {
+                eprintln!("{}", e.1);
+            }
+            if let Err(e) = dispatch_t3_bots(&app).await {
                 eprintln!("{}", e.1);
             }
             tokio::select! {
@@ -1385,6 +1717,16 @@ fn build_context_and_tools(db: &Connection, job: &ModelJob) -> Result<BuiltConte
     if !profile.3.is_empty() {
         sys.push_str(&format!("\nTom de voz: {}\n", profile.3));
     }
+    if let Ok(mem) = read_memory(db, &job.handle, None)
+        && !mem.is_empty()
+    {
+        sys.push_str("\nSua memória persistente neste projeto:\n");
+        for entry in mem {
+            if let (Some(k), Some(v)) = (entry["key"].as_str(), entry["value"].as_str()) {
+                sys.push_str(&format!("- {k}: {v}\n"));
+            }
+        }
+    }
     if !decisions.is_empty() {
         sys.push_str("\nDecisões recentes aprovadas no projeto:\n");
         sys.push_str(&decisions.join("\n"));
@@ -1442,16 +1784,17 @@ fn build_context_and_tools(db: &Connection, job: &ModelJob) -> Result<BuiltConte
 
     // Tools available to this BYOK bot
     let mut avail_tools = vec![];
-    if bot.board {
-        for t in tools::list(true) {
-            let n = t["name"].as_str().unwrap_or("");
-            if matches!(
-                n,
-                "maracuja_create" | "maracuja_edit" | "maracuja_delegate" | "maracuja_submit"
-            ) && bot.abilities.allows(n)
-            {
-                avail_tools.push(t.clone());
-            }
+    for t in tools::list(bot.board) {
+        let n = t["name"].as_str().unwrap_or("");
+        if n == "maracuja_memory_write"
+            || (bot.board
+                && matches!(
+                    n,
+                    "maracuja_create" | "maracuja_edit" | "maracuja_delegate" | "maracuja_submit"
+                )
+                && bot.abilities.allows(n))
+        {
+            avail_tools.push(t.clone());
         }
     }
     let t3_direct = t3::bot_granted(db, job.pid, &job.handle)?;
@@ -1971,6 +2314,345 @@ async fn finish_model(
                             day_key=?1
                          WHERE handle=?3",
                         params![day_key, tokens.max(0), handle],
+                    )?;
+                }
+                Err(reason) => {
+                    tx.execute(
+                        "UPDATE bots SET wake_status='unknown' WHERE handle=? AND last_wake=?",
+                        params![handle, at],
+                    )?;
+                    tx.execute(
+                        "UPDATE bot_notices SET status='unknown',reason=? WHERE handle=? AND message=? AND attempt=?",
+                        params![reason, handle, mid, at],
+                    )?;
+                }
+            }
+            bump(&tx, pid)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await;
+    app.notify(pid);
+}
+
+struct T3BotJob {
+    pid: i64,
+    handle: String,
+    display_name: Option<String>,
+    board: bool,
+    since: i64,
+    mid: i64,
+    channel_id: i64,
+    at: u64,
+    project_ref: String,
+    driver: String,
+    model: String,
+    effort: String,
+    thread_id: Option<String>,
+}
+
+async fn dispatch_t3_bots(app: &App) -> Result<()> {
+    let candidates = app
+        .sql(|db| {
+            let mut q = db.prepare_cached(
+                "SELECT b.pid,b.handle,n.name,b.board,b.since_id,min(i.message),
+                        r.project_ref,r.driver,r.model,r.effort,r.thread_id
+                 FROM bot_t3_routes r
+                 JOIN bots b USING(handle)
+                 JOIN bot_inbox i USING(handle)
+                 JOIN messages m ON m.id=i.message
+                 JOIN channels c ON c.id=m.channel_id
+                 LEFT JOIN bot_display_names n USING(handle)
+                 LEFT JOIN bot_limits l ON l.handle=b.handle
+                 WHERE r.enabled=1 AND b.token IS NOT NULL AND b.phase='active'
+                   AND i.pending=1 AND i.wake=1 AND m.bot=0 AND c.archived=0 AND b.pid=m.pid
+                   AND coalesce(l.send,1)=1 AND coalesce(b.wake_status,'')!='sending'
+                   AND coalesce(b.last_wake,0)<?-5000
+                 GROUP BY b.handle",
+            )?;
+            Ok(q.query_map([now()], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, bool>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, String>(9)?,
+                    r.get::<_, Option<String>>(10)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await?;
+
+    for (
+        pid,
+        handle,
+        display_name,
+        board,
+        since,
+        mid,
+        project_ref,
+        driver,
+        model,
+        effort,
+        thread_id,
+    ) in candidates
+    {
+        let h_copy = handle.clone();
+        let at = now();
+        let claimed = app
+            .sql(move |db| {
+                let tx = db.transaction()?;
+                let hourly_limit: i64 = tx
+                    .query_row(
+                        "SELECT hourly_limit FROM bot_profiles WHERE handle=?",
+                        [&h_copy],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(30);
+                let recent_calls: i64 = tx.query_row(
+                    "SELECT count(*) FROM bot_notices WHERE handle=? AND attempt>?",
+                    params![h_copy, at.saturating_sub(3_600_000)],
+                    |r| r.get(0),
+                )?;
+                if recent_calls >= hourly_limit {
+                    tx.execute(
+                        "UPDATE bot_inbox SET wake=0 WHERE handle=? AND message=?",
+                        params![h_copy, mid],
+                    )?;
+                    tx.execute(
+                        "INSERT OR REPLACE INTO bot_notices(handle,message,attempt,status,reason)
+                         VALUES(?,?,?,'unknown','Limite horário de chamadas deste bot atingido.')",
+                        params![h_copy, mid, at],
+                    )?;
+                    bump(&tx, pid)?;
+                    tx.commit()?;
+                    return Ok(None);
+                }
+                let channel_id: Option<i64> = tx
+                    .query_row(
+                        "SELECT channel_id FROM messages WHERE id=? AND pid=?",
+                        params![mid, pid],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(channel_id) = channel_id else {
+                    return Ok(None);
+                };
+                let n = tx.execute(
+                    "UPDATE bots SET wake_status='sending',last_wake=?1
+                     WHERE handle=?2 AND pid=?3 AND token IS NOT NULL AND phase='active'
+                     AND coalesce(wake_status,'')!='sending'",
+                    params![at, h_copy, pid],
+                )?;
+                if n == 0 {
+                    return Ok(None);
+                }
+                tx.execute(
+                    "UPDATE bot_inbox SET wake=0,fetched=coalesce(fetched,?1) WHERE handle=?2 AND message=?3",
+                    params![at, h_copy, mid],
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO bot_notices(handle,message,attempt,status) VALUES(?,?,?,'sending')",
+                    params![h_copy, mid, at],
+                )?;
+                bump(&tx, pid)?;
+                tx.commit()?;
+                Ok(Some(channel_id))
+            })
+            .await?;
+
+        let Some(channel_id) = claimed else {
+            continue;
+        };
+        app.notify(pid);
+        let job = T3BotJob {
+            pid,
+            handle,
+            display_name,
+            board,
+            since,
+            mid,
+            channel_id,
+            at,
+            project_ref,
+            driver,
+            model,
+            effort,
+            thread_id,
+        };
+        let app = app.clone();
+        tokio::spawn(async move {
+            run_t3_bot_job(&app, job).await;
+        });
+    }
+    Ok(())
+}
+
+async fn run_t3_bot_job(app: &App, job: T3BotJob) {
+    let Ok(_permit) = app.slots.clone().acquire_owned().await else {
+        return;
+    };
+    let typing_payload = json!({
+        "channelId": job.channel_id,
+        "name": format!("@{}", job.handle),
+        "at": now()
+    })
+    .to_string();
+    let _ = app.typing.send((job.pid, typing_payload));
+
+    let vault = app.vault.clone();
+    let pid = job.pid;
+    let prep_job = ModelJob {
+        pid: job.pid,
+        handle: job.handle.clone(),
+        display_name: job.display_name.clone(),
+        board: job.board,
+        since: job.since,
+        mid: job.mid,
+        channel_id: job.channel_id,
+        at: job.at,
+        protocol: String::new(),
+        url: String::new(),
+        model: job.model.clone(),
+        secret: vec![],
+    };
+    let loaded = app
+        .sql(move |db| {
+            let conn = t3::load_conn(db, &vault, pid)?;
+            let built = build_context_and_tools(db, &prep_job)?;
+            Ok((conn, built))
+        })
+        .await;
+    let Ok(((url, token), built)) = loaded else {
+        finish_t3_bot(
+            app,
+            &job,
+            None,
+            Err("T3 Code não conectado ou falha ao montar contexto."),
+        )
+        .await;
+        return;
+    };
+
+    if net::validate_url(&url, app.site.public.is_some())
+        .await
+        .is_err()
+    {
+        finish_t3_bot(
+            app,
+            &job,
+            None,
+            Err("Endereço do T3 Code recusado pela política de rede."),
+        )
+        .await;
+        return;
+    }
+
+    let prompt = format!(
+        "{}\n\n{}\n\nResponda diretamente em português (conciso, até 750 caracteres). Se você também tiver acesso MCP ao Maracujá e preferir responder via maracuja_send (replyTo={}), pode fazê-lo; caso contrário, sua resposta final aqui será publicada automaticamente no canal.",
+        built.system, built.user_prompt, job.mid
+    );
+    let title = format!("Maracujá · @{}", job.handle);
+    let outcome = t3::run_bot_turn(
+        &app.agents.client,
+        &url,
+        &token,
+        t3::T3BotTurn {
+            existing_thread: job.thread_id.as_deref(),
+            project: &job.project_ref,
+            driver: &job.driver,
+            model: &job.model,
+            effort: &job.effort,
+            title: &title,
+            prompt: &prompt,
+        },
+    )
+    .await;
+
+    match outcome {
+        Ok((tid, Some(reply))) => {
+            let trimmed: String = reply.trim().chars().take(800).collect();
+            if trimmed.is_empty() {
+                finish_t3_bot(app, &job, Some(tid), Ok(None)).await;
+            } else {
+                finish_t3_bot(app, &job, Some(tid), Ok(Some(trimmed))).await;
+            }
+        }
+        Ok((tid, None)) => {
+            finish_t3_bot(app, &job, Some(tid), Ok(None)).await;
+        }
+        Err(msg) => {
+            finish_t3_bot(app, &job, None, Err(msg)).await;
+        }
+    }
+}
+
+async fn finish_t3_bot(
+    app: &App,
+    job: &T3BotJob,
+    thread_id: Option<String>,
+    outcome: std::result::Result<Option<String>, &'static str>,
+) {
+    let pid = job.pid;
+    let handle = job.handle.clone();
+    let mid = job.mid;
+    let channel_id = job.channel_id;
+    let at = job.at;
+    let day_key = (now() / 86_400_000) as i64;
+
+    let _ = app
+        .sql(move |db| {
+            let tx = db.transaction()?;
+            if let Some(tid) = thread_id.filter(|s| !s.is_empty()) {
+                tx.execute(
+                    "UPDATE bot_t3_routes SET thread_id=? WHERE handle=?",
+                    params![tid, handle],
+                )?;
+            }
+            match outcome {
+                Ok(maybe_reply) => {
+                    let still_pending: bool = tx
+                        .query_row(
+                            "SELECT pending FROM bot_inbox WHERE handle=? AND message=?",
+                            params![handle, mid],
+                            |r| r.get(0),
+                        )
+                        .optional()?
+                        .unwrap_or(false);
+                    if still_pending
+                        && let Some(reply) = maybe_reply
+                    {
+                        let actor = format!("@{handle}");
+                        let posted =
+                            board::post_in(&tx, pid, channel_id, &actor, &reply, true, None)?;
+                        board::link_reply(&tx, posted, mid)?;
+                        tx.execute(
+                            "UPDATE bot_inbox SET pending=0,wake=0 WHERE handle=? AND message=?",
+                            params![handle, mid],
+                        )?;
+                        address(&tx, posted, &reply, Some(&handle), false)?;
+                    }
+                    tx.execute(
+                        "UPDATE bots SET wake_status='accepted',seen=? WHERE handle=? AND last_wake=?",
+                        params![now(), handle, at],
+                    )?;
+                    tx.execute(
+                        "UPDATE bot_notices SET status='accepted',reason=NULL WHERE handle=? AND message=? AND attempt=?",
+                        params![handle, mid, at],
+                    )?;
+                    tx.execute(
+                        "UPDATE bot_t3_routes SET
+                            calls_today=CASE WHEN day_key=?1 THEN calls_today+1 ELSE 1 END,
+                            day_key=?1
+                         WHERE handle=?2",
+                        params![day_key, handle],
                     )?;
                 }
                 Err(reason) => {

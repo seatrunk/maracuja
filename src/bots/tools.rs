@@ -70,6 +70,23 @@ fn schemas(board: bool) -> Vec<Value> {
         true,
     );
     add(
+        "maracuja_memory_read",
+        "Lê sua memória persistente salva neste projeto (todas as entradas ou uma chave específica).",
+        json!({"key":{"type":"string","minLength":1,"maxLength":48,"description":"Opcional: chave específica para ler."}}),
+        &[],
+        false,
+    );
+    add(
+        "maracuja_memory_write",
+        "Salva ou atualiza uma anotação na sua memória persistente neste projeto (passe value vazio para apagar a chave).",
+        json!({
+            "key":{"type":"string","minLength":1,"maxLength":48,"description":"Chave curta (ex: preferencias, arquitetura, decisoes)."},
+            "value":{"type":"string","minLength":0,"maxLength":1000,"description":"Conteúdo para lembrar entre sessões. Vazio remove a chave."}
+        }),
+        &["key", "value"],
+        true,
+    );
+    add(
         "maracuja_send",
         "Publique no canal indicado ou no padrão. Use @nome para mencionar e replyTo para responder no canal original.",
         json!({"text":text,"replyTo":mid,"channelId":mid}),
@@ -314,13 +331,15 @@ fn wakeup(db: &Connection, bot: &Bot, a: &Value) -> Result<(Value, bool)> {
         params![bot.handle, now()],
     )?;
 
+    let memory = models::read_memory(db, &bot.handle, None)?;
     let mut out = json!({
         "you": bot.handle,
         "project": project,
         "channels": channels,
         "bots": bots,
         "pendingCount": pending_count,
-        "mentions": mentions
+        "mentions": mentions,
+        "memory": memory
     });
     if let Some((preset, role, rules, tone, _)) = saved_profile
         && (!role.is_empty() || !rules.is_empty() || !tone.is_empty())
@@ -368,7 +387,8 @@ fn validate(schema: &Value, args: &Value) -> Result<()> {
         match spec["type"].as_str() {
             Some("string") => {
                 let s = v.as_str().ok_or_else(invalid)?;
-                if s.trim().is_empty()
+                let min_len = spec["minLength"].as_u64().unwrap_or(1) as usize;
+                if (min_len > 0 && s.trim().is_empty())
                     || s.chars().count() > spec["maxLength"].as_u64().unwrap_or(96) as usize
                 {
                     return Err(invalid());
@@ -413,6 +433,12 @@ pub(super) fn call(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<
                 a["after"].as_i64(),
                 a["channelId"].as_i64(),
             );
+        }
+        "maracuja_memory_read" => {
+            return Ok((
+                json!({"entries": models::read_memory(db, &bot.handle, a["key"].as_str())?}),
+                false,
+            ));
         }
         "maracuja_tasks" => return Ok((tasks(db, bot, a["id"].as_str())?, false)),
         _ => (),
@@ -469,6 +495,11 @@ fn write(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<Value> {
             return Err(Error(404, "Menção indisponível."));
         }
         return Ok(json!({"confirmed":true}));
+    }
+    if name == "maracuja_memory_write" {
+        let k = a["key"].as_str().unwrap_or("");
+        let v = a["value"].as_str().unwrap_or("");
+        return models::write_memory(db, key, k, v);
     }
     if name == "maracuja_send" {
         let text = field("text");

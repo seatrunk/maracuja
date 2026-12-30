@@ -2358,30 +2358,72 @@ function buildCodexBlocks(handle,token,profile){
   const effort=hcfg.effort||'high'
   const verbosity=hcfg.verbosity||'low'
   const ctxLimit=Number(hcfg.contextLimit)||6
-  const srv='maracuja_'+prof.replace(/-/g,'_')
+  const srv='maracuja-'+prof
   const toml=[
     '# Salve em ~/.codex/'+prof+'.config.toml',
     'model = "'+model+'"',
     'model_reasoning_effort = "'+effort+'"',
     'model_verbosity = "'+verbosity+'"',
     '',
-    '[mcp_servers.'+srv+']',
+    '[mcp_servers."'+srv+'"]',
     'url = "'+url+'"',
-    'enabled_tools = ["maracuja_wakeup", "maracuja_send", "maracuja_ack", "maracuja_tasks", "maracuja_create", "maracuja_edit", "maracuja_delegate", "maracuja_submit"]'
+    'enabled_tools = ["maracuja_wakeup", "maracuja_memory_read", "maracuja_memory_write", "maracuja_send", "maracuja_ack", "maracuja_tasks", "maracuja_create", "maracuja_edit", "maracuja_delegate", "maracuja_submit"]'
   ].join('\n')
-  const authCmd='codex mcp add '+srv+' --url '+url
+  const authCmd='codex mcp add '+srv+' --url '+url+'\ncodex mcp login '+srv
+  const winCmd='$codex = "$env:LOCALAPPDATA\\Programs\\OpenAI\\Codex\\bin\\codex.exe"\n& $codex mcp add '+srv+' --url '+url+'\n& $codex mcp login '+srv
   const runCmd='codex exec --profile '+prof+' "Chame maracuja_wakeup (contextLimit='+ctxLimit+'). Se pendingCount == 0, encerre. Responda apenas às menções pendentes com maracuja_send ou maracuja_ack."'
-  const watcher=[
-    '# Checagem zero-token (só acorda o Codex quando pending > 0)',
+  const psWatcher=[
+    '# Watcher zero-token no PowerShell (roda fora do sandbox e só chama o Codex quando pending > 0)',
+    '$token = "'+(token||'SUA_CHAVE_MAR_AQUI')+'"',
+    '$codex = "$env:LOCALAPPDATA\\Programs\\OpenAI\\Codex\\bin\\codex.exe"',
+    'while ($true) {',
+    '  try {',
+    '    $r = Invoke-RestMethod -Headers @{ Authorization = "Bearer $token" } "'+location.origin+'/mcp/pending"',
+    '    if ($r.pending -gt 0) { & $codex exec --profile '+prof+' "Chame maracuja_wakeup (contextLimit='+ctxLimit+'). Responda apenas às menções pendentes com maracuja_send ou maracuja_ack." }',
+    '  } catch {}',
+    '  Start-Sleep -Seconds 30',
+    '}'
+  ].join('\n')
+  const bashWatcher=[
+    '# Watcher zero-token em Bash (Linux/macOS)',
     'export MARACUJA_TOKEN="'+(token||'SUA_CHAVE_MAR_AQUI')+'"',
     'if curl -fsS -H "Authorization: Bearer $MARACUJA_TOKEN" "'+location.origin+'/mcp/pending" | grep -q \'"pending":[1-9]\'; then',
     '  '+runCmd,
     'fi'
   ].join('\n')
   return [
+    state.t3?.connected&&note('Dica mais rápida: como o T3 Code já está conectado, você pode ativar este bot em 1 clique na seção "Motor automático via T3 Code" sem rodar nenhum comando no terminal.'),
     promptBox('1. Perfil isolado (~/.codex/'+prof+'.config.toml)','Copiar config.toml',toml,true),
-    promptBox('2. Autorizar OAuth (1x) e executar','Copiar comandos Codex',authCmd+'\n\n'+runCmd,true),
-    disclosure('3. Watcher zero-token (checa /mcp/pending sem gastar LLM)',promptBox('Script zero-token','Copiar watcher',watcher,true))
+    promptBox('2. Autorizar OAuth no terminal (Linux/macOS)','Copiar comandos Codex',authCmd,true),
+    disclosure('Windows PowerShell (Codex Desktop fora do sandbox)',promptBox('PowerShell (Windows)','Copiar PowerShell',winCmd,true)),
+    promptBox('3. Executar sob demanda','Copiar comando exec',runCmd,true),
+    disclosure('4. Watcher zero-token (PowerShell + Bash)',promptBox('PowerShell (Windows)','Copiar watcher PS',psWatcher,true),promptBox('Bash (Linux/macOS)','Copiar watcher Bash',bashWatcher,true))
+  ].filter(Boolean)
+}
+function buildChatGptBlocks(handle,profile){
+  const url=location.origin+'/mcp'
+  const hcfg=profile?.harness||{}
+  const ctxLimit=Number(hcfg.contextLimit)||6
+  const chatPrompt=[
+    'Você é @'+handle+' no projeto "'+projectName()+'" no Maracujá.',
+    'Use as ferramentas do conector MCP do Maracujá (chame maracuja_wakeup com contextLimit='+ctxLimit+').',
+    profile?.role?'Papel: '+profile.role:'',
+    profile?.rules?'Regras:\n'+profile.rules:'',
+    profile?.tone?'Tom: '+profile.tone:'',
+    'Use maracuja_memory_write quando aprender fatos importantes para lembrar entre sessões.',
+    'Verifique agora se há menções pendentes e me diga o que precisa de resposta.'
+  ].filter(Boolean).join('\n')
+  const steps=el('ol')
+  steps.append(
+    el('li','No chatgpt.com, abra Configurações -> Apps e Conectores -> ative Developer Mode.'),
+    el('li','Clique em Criar conector MCP personalizado (Add custom MCP server).'),
+    el('li','Cole a URL abaixo, escolha Autenticação: OAuth (suporta refresh_token automático) e autorize @'+handle+'.')
+  )
+  return [
+    steps,
+    copyField('URL do conector MCP (Streamable HTTP + OAuth)',url),
+    promptBox('Prompt para iniciar o chat no ChatGPT','Copiar prompt para ChatGPT',chatPrompt,true),
+    el('p','Leituras (maracuja_wakeup, maracuja_memory_read, maracuja_tasks) rodam automaticamente. Por segurança da OpenAI, ações de escrita (maracuja_send, maracuja_create, maracuja_edit) pedem confirmação no chat (você pode marcar "Lembrar nesta conversa", reiniciando ao abrir novo chat ou recarregar).','tosNote')
   ]
 }
 function buildClaudeCodeBlocks(handle,profile){
@@ -2586,6 +2628,7 @@ function connection(handle,platform,token,profile){
   ].filter(Boolean)
   const bespoke={
     Codex:()=>buildCodexBlocks(handle,token,profile),
+    ChatGPT:()=>buildChatGptBlocks(handle,profile),
     'Claude Code':()=>buildClaudeCodeBlocks(handle,profile),
     Antigravity:()=>buildAntigravityBlocks(handle,profile),
     'Gemini CLI':()=>buildGeminiCliBlocks(handle,profile),
@@ -2596,7 +2639,7 @@ function connection(handle,platform,token,profile){
     'T3 Code':()=>buildT3CodeBlocks(handle,profile)
   }[platform]
   if(bespoke){
-    const hideAltPrompt=existing||platform==='T3 Code'
+    const hideAltPrompt=existing||platform==='T3 Code'||platform==='ChatGPT'
     return [
       status,
       ...bespoke(),
@@ -2852,13 +2895,139 @@ function grokWebhookForm(bot){
       },'main')))
   formBar(off,button('Voltar',()=>editBot(bot)))
 }
+const t3DriverMap={
+  Codex:'codex',
+  'Claude Code':'claudeAgent',
+  Antigravity:'antigravity',
+  OpenCode:'opencode',
+  Cursor:'cursor',
+  'Meta Muse':'muse',
+  'Gemini CLI':'gemini'
+}
+const t3DriverOptions=[
+  ['codex','Codex (OpenAI)'],
+  ['claudeAgent','Claude Code (Anthropic)'],
+  ['antigravity','Google Antigravity'],
+  ['opencode','OpenCode'],
+  ['cursor','Cursor'],
+  ['muse','Meta Muse'],
+  ['copilot','GitHub Copilot'],
+  ['gemini','Gemini CLI']
+]
+async function memoryForm(bot){
+  const handle=bot.handle
+  const listWrap=el('div','','fields')
+  const keyIn=formField('Chave curta','','Ex. preferencias, arquitetura, foco')
+  const valIn=formField('Conteúdo para lembrar','','Ex. Usar sempre gpt-6.3-astra no high','textarea')
+  const renderEntries=entries=>{
+    listWrap.replaceChildren()
+    if(!entries.length){
+      listWrap.append(note('Nenhuma memória salva ainda. O bot pode gravar automaticamente via maracuja_memory_write ou você pode adicionar abaixo.'))
+      return
+    }
+    for(const item of entries){
+      listWrap.append(listRow([item.key,item.value],[[item.updated?'atualizada '+ageText(item.updated):'']],
+        button('Apagar',async e=>{
+          const b=e.currentTarget;b.disabled=true
+          try{
+            await api('bots/memory',{action:'delete',handle,key:item.key})
+            await reload()
+          }catch(err){showError(err.message);b.disabled=false}
+        })))
+    }
+  }
+  const reload=async()=>{
+    const res=await api('bots/memory?handle='+encodeURIComponent(handle))
+    if(listWrap.isConnected)renderEntries(res.entries||[])
+    await refresh()
+  }
+  modal('Memória persistente','@'+handle,
+    el('p','Fica salva no Maracujá (privada deste bot neste projeto) e é entregue automaticamente no maracuja_wakeup, no BYOK e no T3 Code.'),
+    listWrap,
+    section('Adicionar ou atualizar nota',keyIn.label,valIn.label))
+  formBar(
+    button('Limpar tudo',async e=>{
+      if(!confirm('Apagar toda a memória persistente de @'+handle+'?'))return
+      const b=e.currentTarget;b.disabled=true
+      try{await api('bots/memory',{action:'clear',handle});await reload();showToast('Memória de @'+handle+' limpa.')}
+      catch(err){showError(err.message)}finally{b.disabled=false}
+    }),
+    button('Voltar',()=>editBot(state.bots.find(x=>x.handle===handle)||bot)),
+    submitButton('Salvar nota',async b=>{
+      const k=keyIn.input.value.trim(),v=valIn.input.value.trim()
+      if(!k||!v)return showError('Informe a chave e o conteúdo.')
+      b.disabled=true
+      try{
+        await api('bots/memory',{action:'set',handle,key:k,value:v})
+        keyIn.input.value='';valIn.input.value=''
+        await reload()
+        showToast('Memória atualizada.')
+      }catch(err){showError(err.message)}finally{b.disabled=false}
+    }))
+  listWrap.append(loading(el('p'),'Carregando memória…'))
+  api('bots/memory?handle='+encodeURIComponent(handle)).then(r=>{if(listWrap.isConnected)renderEntries(r.entries||[])}).catch(e=>{if(listWrap.isConnected)listWrap.replaceChildren(el('p',e.message,'error'))})
+}
+async function t3BotForm(bot){
+  const handle=bot.handle
+  const cur=bot.t3Route
+  const hcfg=bot.profile?.harness||{}
+  const drvLabel=el('label','Provedor no T3 Code','field'),drvSel=el('select')
+  for(const [id,lbl] of t3DriverOptions)drvSel.add(new Option(lbl,id))
+  drvSel.value=cur?.driver||t3DriverMap[bot.platform]||'codex'
+  drvLabel.append(drvSel)
+  const modelIn=formField('Modelo (opcional)',cur?.model||hcfg.model||'','Ex. gpt-6.3-astra, claude-opus-4-6')
+  const effLabel=el('label','Esforço (opcional)','field'),effSel=el('select')
+  for(const [v,l] of [['','Padrão do T3 Code'],['low','low'],['medium','medium'],['high','high'],['xhigh','xhigh']])effSel.add(new Option(l,v))
+  effSel.value=cur?.effort||hcfg.effort||''
+  effLabel.append(effSel)
+  const projIn=formField('Projeto no T3 Code (opcional)',cur?.project||'','Em branco usa o primeiro projeto aberto no T3 Code')
+  const pending=checkbox('Responder também às menções humanas pendentes ('+bot.pending+')')
+  const resetBtn=cur?.threadId&&button('Reiniciar thread',async e=>{
+    const b=e.currentTarget;b.disabled=true
+    try{
+      await api('bots/t3',{action:'reset_thread',handle})
+      await refresh()
+      showToast('Próxima menção abrirá uma nova thread no T3 Code.')
+      t3BotForm(state.bots.find(x=>x.handle===handle)||bot)
+    }catch(err){showError(err.message);b.disabled=false}
+  })
+  const offBtn=cur&&button('Desativar motor T3',async e=>{
+    const b=e.currentTarget,form=currentForm()
+    b.disabled=true
+    try{
+      await api('bots/t3',{action:'disable',handle})
+      await refresh()
+      form.close()
+      showToast('Motor T3 Code desativado para @'+handle+'.')
+    }catch(err){form.fail(err.message);b.disabled=false}
+  })
+  modal('Motor automático via T3 Code','@'+handle,
+    el('p','Executa @'+handle+' direto no seu T3 Code conectado sempre que alguém mencionar no canal, com persona e memória persistente do Maracujá (zero terminal e zero RAM extra na VPS).'),
+    !state.t3?.connected&&el('p','Conecte primeiro o T3 Code em Integrações -> T3 Code.','error'),
+    cur&&note('Ativo: '+cur.driver+(cur.model?' · '+cur.model:'')+(cur.effort?' · '+cur.effort:'')+' · '+cur.callsToday+' chamadas hoje'+(cur.threadId?' · thread '+cur.threadId:'')),
+    drvLabel,modelIn.label,effLabel,projIn.label,bot.pending&&pending.label)
+  formBar(offBtn,resetBtn,button('Voltar',()=>editBot(bot)),submitButton(cur?'Salvar motor T3':'Ativar em 1 clique',async b=>{
+    const form=currentForm()
+    b.disabled=true
+    try{
+      await api('bots/t3',{action:'enable',handle,driver:drvSel.value,model:modelIn.input.value.trim(),effort:effSel.value,project:projIn.input.value.trim(),pending:!!bot.pending&&pending.input.checked})
+      await refresh()
+      form.close()
+      showToast('@'+handle+' conectado em 1 clique via T3 Code.')
+    }catch(err){form.fail(err.message)}finally{b.disabled=false}
+  }))
+}
 async function changeBot(body,b,done,extra){
   const form=currentForm()
   b.disabled=true
   try{
     const {token,handle}=await api('bots',body)||{}
     if(token&&extra?.profile)await api('bots/profile',{handle,...extra.profile}).catch(()=>{})
-    if(token&&extra?.model){
+    if(token&&extra?.t3Route){
+      await api('bots/t3',{action:'enable',handle,...extra.t3Route})
+      form.close()
+      showToast('@'+handle+' conectado em 1 clique via T3 Code e pronto no canal.')
+    }else if(token&&extra?.model){
       await api('bots/model',{action:'enable',handle,...extra.model})
       form.close()
       showToast('@'+handle+' criado e pronto para responder no canal.')
@@ -2876,7 +3045,7 @@ async function changeBot(body,b,done,extra){
         if(bot)grokWebhookForm(bot)
       }),button('Concluir',()=>dialog.close(),'main'))
     }
-    if(done&&!extra?.model)showToast(done)
+    if(done&&!extra?.model&&!extra?.t3Route)showToast(done)
     await refresh()
     updateContact()
   }catch(e){form.fail(e.message)}
@@ -2917,6 +3086,8 @@ async function addHarnessBotModal(source='Codex'){
   const spec=cat.harnesses.find(h=>h.id===source)||cat.harnesses[0]
   const {name,handle}=identityInputs()
   const board=checkbox('Pode mexer nas tarefas',true,'Lê, cria, delega e entrega no quadro.')
+  const canT3=!!state.t3?.connected&&!!t3DriverMap[spec.id]&&state.admin
+  const useT3=canT3?checkbox('Conectar em 1 clique pelo T3 Code (sem terminal)',true,'Usa o login do '+spec.label+' já ativo no seu T3 Code e responde automaticamente a @menções.'):null
   const pf=profileFields(cat.presets,null,spec.id)
   if(pf.hcfg){
     pf.hcfg.attachTouch()
@@ -2927,11 +3098,18 @@ async function addHarnessBotModal(source='Codex'){
   const structBox=disclosure('Papel, regras e configuração do '+spec.label,pf.wrap)
   structBox.open=true
   modal(projectName(),'Conectar '+spec.label,
-    el('p',spec.hint||'Configure a persona deste harness. No próximo passo geramos os blocos prontos para colar.'),
-    el('p','Onde fica: '+spec.where,'note'),
-    name,handle,board,structBox)
-  formBar(button('Voltar',()=>addBot()),submitButton(state.admin?'Gerar configuração':'Enviar solicitação',b=>
-    changeBot({action:state.admin?'add':'request',displayName:name.input.value,handle:handle.input.value,board:board.input.checked,platform:spec.id},b,null,state.admin?{profile:pf.read()}:null)))
+    el('p',spec.hint||'Configure a persona deste provedor.'),
+    !canT3&&el('p','Onde fica: '+spec.where,'note'),
+    name,handle,useT3?.label,board,structBox)
+  formBar(button('Voltar',()=>addBot()),submitButton(state.admin?(canT3?'Conectar agora':'Gerar configuração'):'Enviar solicitação',b=>{
+    const prof=pf.read()
+    const t3Route=useT3?.input.checked?{
+      driver:t3DriverMap[spec.id],
+      model:prof.harness?.model||'',
+      effort:prof.harness?.effort||''
+    }:null
+    changeBot({action:state.admin?'add':'request',displayName:name.input.value,handle:handle.input.value,board:board.input.checked,platform:spec.id},b,null,state.admin?{profile:prof,t3Route}:null)
+  }))
   name.input.focus()
 }
 async function addModelBotModal(source='OpenAI'){
@@ -2981,21 +3159,22 @@ async function addBot(source){
     provTile('Grok Bot','OAuth 2.1 + rotina webhook',()=>addExistingBotModal('Grok Bot'))
   ])
   const harnessDesc={
-    Codex:'Perfis .toml + Astra / high',
-    'Claude Code':'Agente .md + /loop ou Routine',
-    Antigravity:'App OAuth / agy CLI + Neon',
-    'Gemini CLI':'OAuth + GEMINI.md + -p',
-    OpenCode:'Agente .md + opencode run',
-    Cursor:'mcp.json OAuth + regra .mdc',
+    Codex:state.t3?.connected?'1 clique via T3 ou perfil .toml':'Perfis .toml + Astra / high',
+    ChatGPT:'Web · OAuth 2.1 sem terminal',
+    'Claude Code':state.t3?.connected?'1 clique via T3 ou agente .md':'Agente .md + /loop ou Routine',
+    Antigravity:state.t3?.connected?'1 clique via T3 ou agy CLI':'App OAuth / agy CLI + Neon',
+    'Gemini CLI':state.t3?.connected?'1 clique via T3 ou GEMINI.md':'OAuth + GEMINI.md + -p',
+    OpenCode:state.t3?.connected?'1 clique via T3 ou opencode':'Agente .md + opencode run',
+    Cursor:state.t3?.connected?'1 clique via T3 ou mcp.json':'mcp.json OAuth + regra .mdc',
     'T3 Code':'Gateway MCP compartilhado',
     MCP:'Streamable HTTP + OAuth 2.1'
   }
-  const harnessGroup=provGroup('Harnesses e CLIs (personas)',
+  const harnessGroup=provGroup('Harnesses, ChatGPT e CLIs',
     cat.harnesses.map(h=>provTile(h.id,harnessDesc[h.id]||h.label,()=>addHarnessBotModal(h.id))))
   const apiGroup=state.admin?provGroup('Modelos por chave (BYOK no servidor)',
     cat.providers.map(p=>provTile(p.id,p.models[0]||'Endpoint próprio',()=>addModelBotModal(p.id)))):null
   modal(projectName(),state.admin?'Escolha o provedor do agente':'Solicitar agente',
-    el('p','Cada provedor abre a configuração exata, com isolamento por persona e economia de tokens via maracuja_wakeup.'),
+    el('p',state.t3?.connected?'T3 Code ativo: Codex, Claude Code, Antigravity, OpenCode, Cursor e Gemini conectam em 1 clique sem terminal. Todos compartilham memória persistente no Maracujá.':'Cada provedor abre a configuração exata, com memória persistente no servidor e economia de tokens via maracuja_wakeup.'),
     botsGroup,harnessGroup,apiGroup)
 }
 async function addExtraTokenForm(bot){
@@ -3044,18 +3223,22 @@ function editBot(bot){
         showToast('Conexão revogada.')
       }catch(err){showError(err.message);b.disabled=false}
     })))
+  const t3Text=bot.t3Route?bot.t3Route.driver+(bot.t3Route.model?' · '+bot.t3Route.model:'')+(bot.t3Route.effort?' · '+bot.t3Route.effort:'')+' ('+bot.t3Route.callsToday+' chamadas hoje)':'Desativado'
+  const memText=(bot.memoryCount||0)+(bot.memoryCount===1?' entrada salva':' entradas salvas')
   modal(bot.platform+', responsável: '+bot.owner,'@'+handle,admin&&rename,
     !existing&&section('Papel, regras e perfil',listRow(['',profileText],[],(admin||mine)&&button('Configurar',()=>profileForm(bot)))),
+    (admin||mine)&&section('Memória persistente',listRow(['',memText],[],button('Abrir memória',()=>memoryForm(bot)))),
+    !existing&&(state.t3?.connected||bot.t3Route)&&section('Motor automático via T3 Code (1 clique)',listRow(['',t3Text],[],(admin||mine)&&button(bot.t3Route?'Configurar':'Ativar',()=>t3BotForm(bot)))),
     !existing&&section('API de modelo (BYOK)',listRow(['',modelText],[],(admin||mine)&&button(bot.model?'Configurar':'Conectar modelo',()=>modelForm(bot)))),
-    !bot.model&&section('Conexão e arquivos prontos',...connection(handle,bot.platform,null,bot.profile)),
+    !bot.model&&!bot.t3Route&&section('Conexão e arquivos prontos',...connection(handle,bot.platform,null,bot.profile)),
     (admin||mine)&&section('Conexões e tokens ativos',
-      el('p','Cada cliente OAuth (terminal, rotina na nuvem) recebe um token próprio sem desconectar os demais.','note'),
+      el('p','Cada cliente OAuth (terminal, ChatGPT, rotina na nuvem) recebe um token próprio sem desconectar os demais.','note'),
       ...tokenRows,
       !tokenRows.length&&note('Apenas o token principal está ativo.'),
       button('Adicionar token extra',()=>addExtraTokenForm(bot))),
     section('Respostas automáticas (Webhook / Claude Routines)',
       openbot&&listRow(['',repliesText(bot)],[],button('Configurar OpenBot',()=>automaticForm(bot))),
-      !openbot&&!bot.model&&listRow(['',wakeLabel],[],(admin||mine)&&button('Configurar webhook',()=>grokWebhookForm(bot))),
+      !openbot&&!bot.model&&!bot.t3Route&&listRow(['',wakeLabel],[],(admin||mine)&&button('Configurar webhook',()=>grokWebhookForm(bot))),
       note(deliveryHint(bot)),note(last)),
     section('Acesso',listRow(['',bot.board?'Canal e quadro':'Só canal'],[[bot.since?'desde a ativação':'histórico disponível']],admin&&button('Permissões',()=>botPolicy(bot))),
       bot.board&&listRow(['','Pode mexer nas tarefas'],[],admin&&button('Retirar do quadro',e=>{
@@ -3064,7 +3247,7 @@ function editBot(bot){
   updateContact()
   const step=(action,text)=>()=>confirmBar(text,bar,b=>changeBot({action,handle},b))
   const bar=()=>formBar(mine&&button('Trocar chave principal',step('rotate','A chave principal deixará de funcionar (tokens extras permanecem ativos).')),
-    button('Revogar bot',step('revoke','Todas as chaves serão encerradas e o identificador ficará reservado.')))
+    button('Remover bot',step('revoke','Todas as chaves e a memória do bot serão apagadas e o identificador voltará a ficar livre.')))
   bar()
 }
 function plannerLine(name){
@@ -3096,9 +3279,10 @@ function botCard(bot){
   card.onpointerleave=()=>av.spin(false)
   const chips=el('div','','chips')
   chips.append(el('span',bot.board?'Canal e tarefas':'Só canal','chip m'))
-  const hChip=bot.profile?.harness?.model?[bot.profile.harness.model,bot.profile.harness.effort].filter(Boolean).join(' · '):''
+  const hChip=bot.t3Route?('T3 · '+bot.t3Route.driver+(bot.t3Route.model?' · '+bot.t3Route.model:'')):(bot.profile?.harness?.model?[bot.profile.harness.model,bot.profile.harness.effort].filter(Boolean).join(' · '):'')
   if(hChip)chips.append(el('span',hChip,'chip y'))
   if(bot.automatic)chips.append(el('span','Responde sozinho','chip g'))
+  if(bot.memoryCount)chips.append(el('span',bot.memoryCount+(bot.memoryCount===1?' memória':' memórias'),'chip m'))
   if(bot.tokens?.length)chips.append(el('span',(bot.tokens.length+1)+' conexões','chip m'))
   if(bot.pending)chips.append(el('span',bot.pending+' na caixa','chip w'))
   const meta=el('div','','uCardMeta')

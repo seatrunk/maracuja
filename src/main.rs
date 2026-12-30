@@ -227,6 +227,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/api/bots/profile", post(bots::save_profile))
         .route("/api/bots/model", post(bots::configure_model))
         .route("/api/bots/grok", post(bots::configure_grok))
+        .route("/api/bots/t3", post(bots::configure_t3_route))
+        .route(
+            "/api/bots/memory",
+            get(bots::memory_get).post(bots::memory_manage),
+        )
         .route("/api/catalog", get(bots::catalog))
         .route("/api/t3", post(t3::api))
         .route(

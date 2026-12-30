@@ -712,8 +712,20 @@ fn apply_provider_target(target: &mut Value, provider: &str) {
         "codex" => {
             target["driverKind"] = json!("codex");
         }
+        "antigravity" | "agy" => {
+            target["driverKind"] = json!("antigravity");
+        }
         "opencode" => {
             target["driverKind"] = json!("opencode");
+        }
+        "cursor" => {
+            target["driverKind"] = json!("cursor");
+        }
+        "muse" | "meta muse" | "meta-muse" => {
+            target["driverKind"] = json!("muse");
+        }
+        "copilot" | "github copilot" => {
+            target["driverKind"] = json!("copilot");
         }
         "gemini" | "gemini-cli" | "gemini cli" => {
             target["driverKind"] = json!("gemini");
@@ -722,6 +734,201 @@ fn apply_provider_target(target: &mut Value, provider: &str) {
             target["model"] = json!(p);
         }
     }
+}
+
+pub(crate) struct T3BotTurn<'a> {
+    pub existing_thread: Option<&'a str>,
+    pub project: &'a str,
+    pub driver: &'a str,
+    pub model: &'a str,
+    pub effort: &'a str,
+    pub title: &'a str,
+    pub prompt: &'a str,
+}
+
+fn extract_assistant_reply(v: &Value) -> Option<String> {
+    if let Some(items) = v["items"].as_array() {
+        for item in items.iter().rev() {
+            let role = item["role"]
+                .as_str()
+                .or_else(|| item["author"].as_str())
+                .or_else(|| item["type"].as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_assistant = role.contains("assistant")
+                || role.contains("agent")
+                || role == "model"
+                || role == "bot";
+            if is_assistant
+                && let Some(text) = item["text"]
+                    .as_str()
+                    .or_else(|| item["content"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                return Some(text.to_string());
+            }
+        }
+    }
+    if let Some(msgs) = v["messages"].as_array() {
+        for m in msgs.iter().rev() {
+            let role = m["role"].as_str().unwrap_or("").to_ascii_lowercase();
+            if (role == "assistant" || role == "agent")
+                && let Some(text) = m["text"]
+                    .as_str()
+                    .or_else(|| m["content"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                return Some(text.to_string());
+            }
+        }
+    }
+    v["output"]
+        .as_str()
+        .or_else(|| v["summary"].as_str())
+        .or_else(|| v["text"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+pub(crate) async fn run_bot_turn(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    turn: T3BotTurn<'_>,
+) -> agents::Reply<(String, Option<String>)> {
+    let mut session = connect_mcp(client, url, token).await?;
+    let listed = session.call("tools/list", json!({})).await?;
+    let names: Vec<String> = listed["tools"]
+        .as_array()
+        .ok_or(agents::FORMAT)?
+        .iter()
+        .filter_map(|t| t["name"].as_str().map(str::to_owned))
+        .collect();
+
+    let mut thread_id: Option<String> = None;
+    let mut run_id: Option<String> = None;
+
+    // 1. Reuse persistent thread when available, falling back to creating a fresh one.
+    if let Some(existing) = turn.existing_thread.filter(|s| !s.trim().is_empty())
+        && names.iter().any(|n| n == "t3_thread_send")
+        && let Ok(raw) = session
+            .call(
+                "tools/call",
+                json!({
+                    "name": "t3_thread_send",
+                    "arguments": {
+                        "threadId": existing,
+                        "message": turn.prompt,
+                        "mode": "auto"
+                    }
+                }),
+            )
+            .await
+        && let Ok(v) = unwrap_mcp_result(&raw)
+    {
+        thread_id = Some(existing.to_string());
+        run_id = v["runId"].as_str().map(str::to_owned);
+    }
+
+    if thread_id.is_none() {
+        if names.iter().any(|n| n == "t3_create_threads") {
+            let projects = list_t3_projects(&mut session, &names).await;
+            let project_id = resolve_project_id(&projects, turn.project).ok_or(
+                "Nenhum projeto aberto no T3 Code. Abra um projeto lá ou informe o ID do projeto.",
+            )?;
+            let mut target = json!({"projectId": project_id});
+            apply_provider_target(&mut target, turn.driver);
+            if !turn.model.trim().is_empty() {
+                target["model"] = json!(turn.model.trim());
+            }
+            if !turn.effort.trim().is_empty() {
+                target["options"] = json!({"reasoningEffort": turn.effort.trim()});
+            }
+            let raw = session
+                .call(
+                    "tools/call",
+                    json!({
+                        "name": "t3_create_threads",
+                        "arguments": {
+                            "threads": [{
+                                "title": turn.title,
+                                "prompt": turn.prompt,
+                                "target": target
+                            }]
+                        }
+                    }),
+                )
+                .await?;
+            let v = unwrap_mcp_result(&raw)?;
+            let first = v["threads"]
+                .as_array()
+                .and_then(|arr| arr.first())
+                .unwrap_or(&v);
+            thread_id = first["threadId"]
+                .as_str()
+                .or_else(|| first["id"].as_str())
+                .map(|s| s.chars().take(128).collect());
+            run_id = first["runId"].as_str().map(str::to_owned);
+        } else {
+            let (tid, summary) =
+                exec_t3_start(client, url, token, turn.project, turn.driver, turn.prompt).await?;
+            return Ok((tid.unwrap_or_default(), Some(summary)));
+        }
+    }
+
+    let tid = thread_id.ok_or("O T3 Code não devolveu o identificador da thread.")?;
+
+    // 2. Wait for the assistant's turn to settle (up to 2 x 45s = 90s for deep reasoning).
+    if names.iter().any(|n| n == "t3_thread_wait") {
+        for _ in 0..2 {
+            let mut w_args = json!({"threadId": tid, "timeoutMs": 45000});
+            if let Some(ref rid) = run_id {
+                w_args["runId"] = json!(rid);
+            }
+            let Ok(raw) = session
+                .call(
+                    "tools/call",
+                    json!({"name": "t3_thread_wait", "arguments": w_args}),
+                )
+                .await
+            else {
+                break;
+            };
+            let Ok(w) = unwrap_mcp_result(&raw) else {
+                break;
+            };
+            if !w["timedOut"].as_bool().unwrap_or(false) {
+                break;
+            }
+        }
+    }
+
+    // 3. Read the final assistant reply from the thread.
+    let mut reply = None;
+    if names.iter().any(|n| n == "t3_thread_read")
+        && let Ok(raw) = session
+            .call(
+                "tools/call",
+                json!({
+                    "name": "t3_thread_read",
+                    "arguments": {
+                        "threadId": tid,
+                        "view": "messages",
+                        "limit": 20,
+                        "maxCharsPerItem": 12000
+                    }
+                }),
+            )
+            .await
+        && let Ok(page) = unwrap_mcp_result(&raw)
+    {
+        reply = extract_assistant_reply(&page);
+    }
+
+    Ok((tid, reply))
 }
 
 async fn probe_t3(client: &reqwest::Client, url: &str, token: &str) -> agents::Reply<Value> {
@@ -913,7 +1120,11 @@ async fn exec_t3_control(
         .collect())
 }
 
-fn load_conn(db: &Connection, vault: &github::Vault, pid: i64) -> Result<(String, String)> {
+pub(crate) fn load_conn(
+    db: &Connection,
+    vault: &github::Vault,
+    pid: i64,
+) -> Result<(String, String)> {
     if let Some((url, secret)) = db
         .query_row(
             "SELECT url,credential FROM t3_connections WHERE pid=?",
