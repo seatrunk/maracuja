@@ -3887,6 +3887,41 @@ def requests(browser,url,width):
     assert admin.task(tid)["status"]=="working"
     assert not p.evaluate(OVERFLOW)
     p.context.close()
+    # A missing receipt is recoverable from a different account. Neither a
+    # member nor an observer should get a second launch button for this work.
+    member=Person(url,"Bia",admin.post("invite",role="member",proposals=True)["code"])
+    viewer=Person(url,"Caio",admin.post("invite",role="viewer")["code"])
+    tid=admin.act("create",text="Conferir os pedidos filtrados")
+    calls=lambda:sum(k=="t3code:t3_create_threads" for k,_ in mock.calls)
+    before=calls()
+    p=admin.open(browser,width,errors)
+    panel=p.locator("dialog")
+    p.goto(url)
+    show(tid,"queued")
+    click("Rodar no T3 Code")
+    mock.lose_receipt=True
+    try:
+        click("Iniciar no T3 Code")
+        expect(panel).to_contain_text("Confirmação pendente")
+    finally:
+        mock.lose_receipt=False
+    p.click("#close")
+    expect(p.locator("#gitCount")).to_have_text("1")
+    p.context.close()
+    for person in (member,viewer):
+        p=person.open(browser,width,errors)
+        panel=p.locator("dialog")
+        p.goto(url)
+        show(tid,"queued")
+        expect(panel).to_contain_text("Confirmação pendente")
+        expect(panel.get_by_role("button",name="Rodar no T3 Code")).to_have_count(0)
+        click("Ver execução")
+        expect(panel).to_contain_text("Conferir os pedidos filtrados")
+        expect(panel).to_contain_text("A confirmação se perdeu")
+        expect(panel.get_by_role("button",name="Encerrar pendência")).to_have_count(0)
+        assert not p.evaluate(OVERFLOW)
+        p.context.close()
+    assert calls()==before+1
     assert not errors,errors
     print("requests OK",width)
 

@@ -279,11 +279,17 @@ fn snapshot(db: &Connection, cache: &Cache, pid: i64, channel: i64) -> Result<Ar
         }
     }
     // SQLite verifies and combines the JSON stored by the transaction.
-    let tasks:String=db.query_row(
+    let tasks: String = db.query_row(
         "SELECT json_group_array(json(payload)) FROM (
-            SELECT json_set(t.payload,'$.created',m.created,'$.channel',m.channel_id,'$.by',m.author,'$.replyTo',(SELECT parent FROM bot_replies WHERE message=t.source)) AS payload
-            FROM tasks t LEFT JOIN messages m ON m.id=t.source WHERE t.pid=? ORDER BY t.rowid DESC)",
-        [pid],|row|row.get(0)
+            SELECT json_set(
+                CASE WHEN r.parent IS NULL THEN t.payload ELSE json_set(t.payload,'$.replyTo',r.parent) END,
+                '$.created',m.created,'$.channel',m.channel_id,'$.by',m.author
+            ) AS payload
+            FROM tasks t LEFT JOIN messages m ON m.id=t.source
+            LEFT JOIN bot_replies r ON r.message=t.source
+            WHERE t.pid=? ORDER BY t.rowid DESC)",
+        [pid],
+        |row| row.get(0),
     )?;
     let messages =
         serde_json::to_string(&messages).map_err(|_| Error(500, "Mensagem inválida."))?;
