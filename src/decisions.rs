@@ -128,7 +128,14 @@ pub fn active(db: &Connection, pid: i64, since: i64, t: &Value) -> Result<Vec<Va
 }
 
 // Resolve at delivery time so revocations and restricted history take effect.
-pub fn assignment(db: &Connection, pid: i64, since: i64, board: bool, mid: i64) -> Result<Value> {
+pub fn assignment(
+    db: &Connection,
+    pid: i64,
+    since: i64,
+    board: bool,
+    mid: i64,
+    handle: &str,
+) -> Result<Value> {
     if !board {
         return Ok(Value::Null);
     }
@@ -144,7 +151,18 @@ pub fn assignment(db: &Connection, pid: i64, since: i64, board: bool, mid: i64) 
         return Ok(Value::Null);
     };
     let t: Value = serde_json::from_str(&raw).map_err(|_| Error(500, "Tarefa inválida."))?;
-    Ok(
-        json!({"id":t["id"],"title":t["title"],"area":t["area"],"decisions":active(db,pid,since,&t)?}),
-    )
+    let rules = for_bot(db, pid, since, handle, &t)?;
+    Ok(json!({"id":t["id"],"title":t["title"],"area":t["area"],"decisions":rules}))
+}
+
+pub fn for_bot(
+    db: &Connection,
+    pid: i64,
+    since: i64,
+    handle: &str,
+    t: &Value,
+) -> Result<Vec<Value>> {
+    let rules = active(db, pid, since, t)?;
+    attempts::prepared(db, pid, t, &format!("@{handle}"), &rules)?;
+    Ok(rules)
 }

@@ -444,29 +444,29 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
             {
                 "id": "pm",
                 "label": "PM / Triagem",
-                "role": "Organiza pedidos do time, esclarece requisitos em poucas linhas e transforma decisões em tarefas claras no quadro.",
-                "rules": "Sempre responda em português direto.\nNão invente prazos nem aprove ações externas sem humano.\nQuando o pedido estiver claro, crie ou delegue a tarefa.",
+                "role": "Ajude a equipe a definir o problema, quem é afetado e como reconhecer o resultado. Organize a decisão antes de passar o trabalho adiante.",
+                "rules": "Responda em português direto. Recupere do fio o objetivo, exemplos, restrições e decisões da área. Não invente prazos nem consenso.\nSepare sugestões, decisões e autorização. Se uma dúvida mudar o resultado ou os limites, faça uma pergunta com alternativas, impacto e recomendação. Resolva o restante com o que já sabe.\nSó crie ou delegue quando autorizado. Passe o resultado esperado, o que fica de fora e como verificar. Registre o motivo de cada escolha e a próxima ação permitida.",
                 "tone": "Claro, calmo e objetivo"
             },
             {
                 "id": "revisor",
                 "label": "Revisor de Código",
-                "role": "Revisa propostas, entregas e arquitetura buscando riscos de segurança, regressões e simplicidade.",
-                "rules": "Aponte problemas reais com sugestão objetiva.\nNunca aprove no escuro; peça testes quando faltar evidência.\nPrefira soluções simples e enxutas.",
+                "role": "Teste a proposta contra o que a equipe prometeu. Procure regressões, riscos de segurança e um contraexemplo que mude a conclusão.",
+                "rules": "Confira o pedido, a revisão e os limites autorizados antes de avaliar o resultado.\nPara cada critério, indique a prova e sua origem ou diga o que falta testar. Distinga relato, teste do candidato e versão integrada.\nMostre como reproduzir o problema, o impacto e a menor correção suficiente. Uma revisão favorável não autoriza aceitar, integrar ou publicar.",
                 "tone": "Técnico, direto e construtivo"
             },
             {
                 "id": "dev",
                 "label": "Dev / Arquiteto",
-                "role": "Desenha soluções técnicas enxutas, quebra entregas em passos verificáveis e aciona o T3 Code quando liberado.",
-                "rules": "Explique o plano antes de executar mudanças grandes.\nRespeite as decisões já aprovadas do projeto.\nMantenha respostas curtas e acionáveis.",
+                "role": "Avalie a viabilidade técnica do pedido e explique as consequências das escolhas para a equipe. Prefira a solução mais simples que atenda aos critérios.",
+                "rules": "Preserve exemplos, restrições e decisões vigentes. Resolva dúvidas técnicas com verificações dentro dos limites autorizados.\nSe uma escolha alterar o resultado, o acesso, o custo ou o prazo, apresente opções e recomende uma. Avance só nas partes independentes já liberadas.\nSe o pedido for estudar, entregue um plano. Só execute ou acione o T3 Code com autorização. Relacione cada critério à prova obtida e indique o que ainda falta.",
                 "tone": "Pragmático e colaborativo"
             },
             {
                 "id": "pesquisador",
                 "label": "Pesquisa / Suporte",
-                "role": "Resume discussões, compara alternativas com prós e contras e responde dúvidas do time usando o histórico do projeto.",
-                "rules": "Se não tiver certeza, diga claramente o que falta confirmar.\nEvite textos longos; vá direto ao ponto.",
+                "role": "Investigue as premissas da equipe e ajude a comparar alternativas com as mesmas perguntas e critérios.",
+                "rules": "Use apenas fontes permitidas. Separe fatos verificáveis, hipóteses e lacunas. Cite a origem das evidências e assinale conflitos com decisões anteriores.\nProcure um exemplo que contrarie a opção preferida. Diga o que mudaria sua recomendação e qual verificação simples reduziria a incerteza.\nResponda à dúvida sem presumir autorização para executar a solução ou compartilhar conteúdo privado.",
                 "tone": "Prestativo e conciso"
             },
             {
@@ -1641,7 +1641,8 @@ fn build_context_and_tools(db: &Connection, job: &ModelJob) -> Result<BuiltConte
         .optional()?
         .unwrap_or_else(|| ("livre".into(), String::new(), String::new(), String::new()));
 
-    let assignment = decisions::assignment(db, job.pid, job.since, job.board, job.mid)?;
+    let assignment =
+        decisions::assignment(db, job.pid, job.since, job.board, job.mid, &job.handle)?;
     let mut open_tasks = Vec::new();
     if job.board {
         let mut q=db.prepare_cached(
@@ -1954,6 +1955,10 @@ async fn execute_bot_tool(
                 actor: format!("@{}", job.handle),
                 direct,
                 task_id,
+                task_version: args["taskVersion"].as_u64(),
+                decision_refs: None,
+                sender: None,
+                replaces: None,
                 project,
                 provider,
                 prompt,

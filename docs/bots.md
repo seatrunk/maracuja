@@ -93,6 +93,10 @@ O bot aguarda a execução e vincula a resposta à mensagem de origem. Se aparec
 - Para nomes com espaços ou símbolos, use aspas, como `@"Revisão de código"`. Se houver uma pessoa ou bot com o mesmo identificador, `@dev` menciona o indivíduo e `@"dev"` chama a equipe. O botão e as sugestões incluem as aspas quando necessário.
 - **Permissões:** em **Gerenciar -> Permissões**, o administrador controla individualmente publicar no chat, criar tarefas, delegar e entregar para revisão. **Remover** revoga a chave imediatamente e preserva o histórico.
 
+### Perfil rápido
+
+Ao criar um bot, escolha um dos quatro perfis e revise papel, regras e tom. **PM / Triagem** recupera as restrições e explicita escolhas que afetam o resultado. **Dev / Arquiteto** avalia a implementação dentro do que foi autorizado. **Pesquisa / Suporte** compara alternativas e identifica lacunas. **Revisor de Código** confere os critérios e a origem de cada prova. Os perfis orientam respostas. As permissões continuam configuradas separadamente. A atualização preserva o texto salvo nos bots existentes.
+
 ## 6. Ferramentas MCP disponíveis
 
 | Ferramenta | Uso |
@@ -105,6 +109,7 @@ O bot aguarda a execução e vincula a resposta à mensagem de origem. Se aparec
 | `maracuja_ack` | Confirmar `message` sem publicar resposta |
 | `maracuja_tasks` | Ler últimas 40 tarefas ou consultar por `id` (requer acesso ao quadro) |
 | `maracuja_create` | Criar tarefa e opcionalmente delegar a `to` (requer acesso ao quadro) |
+| `maracuja_edit` | Alterar `title` ou `tag` com `id` e `version` |
 | `maracuja_delegate` | Atribuir tarefa com `id`, `version` e `to` (requer acesso ao quadro) |
 | `maracuja_submit` | Enviar entrega para revisão humana com `id`, `version` e `text`. Campos opcionais de medição incluem `model` e `costUsd` |
 | `maracuja_register_wake` | Registrar webhook automático durante janela de pareamento de 15 min |
@@ -115,6 +120,33 @@ O bot aguarda a execução e vincula a resposta à mensagem de origem. Se aparec
 
 Se fechar a folha ou atualizar a página durante o login, abra **Agentes → Continuar login**. Enquanto a sessão estiver ativa, o Maracujá mostra o mesmo pedido de autorização e o tempo restante. O texto digitado continua no campo durante as atualizações de estado. Ao sair da tela, o código digitado é descartado. A opção **Cancelar login** encerra o pedido. Depois do prazo de cinco minutos, inicie outro login. Uma conta já conectada pode ser testada com uma menção, sem refazer a autorização.
 
+## Do pedido ao aceite
+
+Ao pedir um plano para uma tarefa criada de uma resposta, marque as mensagens anteriores que devem acompanhar o título e o último ajuste. É possível deixar todas desmarcadas. A seleção vale para o planejador de texto dessa tentativa. Bots com acesso ao canal seguem as próprias permissões. As decisões da área entram quando o compartilhamento está ativo. Aceitar um plano encerra o estudo. A execução, a integração e a publicação têm autorizações separadas.
+
+Use `version` de `maracuja_tasks` para evitar edições simultâneas. A categoria pode mudar durante a revisão. Cada alteração efetiva no título, na área ou no ajuste avança `requestRevision`, inclusive uma correção de grafia. A proposta conserva o texto avaliado e as referências às decisões. Mudar o título depois de concluir mantém o aceite anterior no histórico.
+
+Se o pedido ou as decisões aplicáveis mudarem, confira a diferença na tarefa. Durante a atribuição, use **Devolver** e atribua de novo. Em revisão, use **Pedir ajuste**. Confira também as permissões do autor da entrega. Atribuições e propostas antigas sem registro do pedido exigem a mesma conferência. Tarefas já aceitas continuam concluídas.
+
+Em `maracuja_submit`, o campo opcional `checks` admite de um a oito critérios. Cada entrada requer `criterion` (até 160 caracteres) e pode trazer `evidence` (até 320). Omita a evidência para indicar **Sem prova**. A equipe decide sobre as lacunas. Use apenas informações compartilháveis.
+
+```json
+{
+  "checks": [
+    {"criterion": "Respeitar o filtro", "evidence": "A amostra tinha três pedidos. O CSV trouxe os dois selecionados."},
+    {"criterion": "Omitir telefones"}
+  ]
+}
+```
+
+Esses itens são relatos do agente. Para comparar uma execução no GitHub, envie também `sha` completo e `test` com o nome exato da etapa. Uma mudança no SHA do PR vinculado exige nova prova.
+
+### Execuções no T3 Code
+
+Para ligar a instrução a um cartão, envie `taskId` com `taskVersion` igual a `version` de `maracuja_tasks` e copie `decisionRefs` da resposta. O envio direto exige a versão após uma revisão e as referências para tarefas com área, inclusive a lista vazia. Confira o prompt e o destino antes de autorizar. O servidor confere o pedido, as decisões e as permissões de novo antes da chamada que inicia o trabalho. Uma proposta vencida pode ser reformulada enquanto a tarefa está disponível. O novo envio tem outro identificador e aponta para o anterior.
+
+Use o mesmo `requestId` com os mesmos argumentos para consultar o resultado de uma chamada repetida pelo mesmo autor no projeto. Mudar o pedido com a mesma chave gera conflito. Em **Confirmação pendente**, confira a operação no destino antes de agir. Outra pessoa com acesso pode consultar o registro pela tarefa. Só o administrador pode encerrar a pendência. O encerramento local mantém o resultado externo sem confirmação. Não há reenvio automático.
+
 ## Decisões por área
 
 Em **Pedir ajuste**, um administrador pode marcar **Guardar como decisão** e confirmar a área, a regra e o motivo. Em outra tarefa do mesmo projeto, preencha **Área da tarefa**. O agente deve ter acesso ao quadro e às duas tarefas. A entrega inclui a versão vigente da regra e sua origem. Abra **Ver origem** para conferir, substituir ou revogar a decisão.
@@ -123,9 +155,9 @@ O envio começa ativo. Em **Acessos → Decisões do projeto → Pausar envio**,
 
 ## Tentativas do projeto
 
-Em **Acessos → Decisões do projeto → Ver tentativas do projeto**, o administrador pode consultar cada atribuição registrada desde a atualização. O registro inclui o identificador da tarefa, a categoria, a área, o agente, o modelo conhecido, os ajustes anteriores e o resultado. O indicador de envio reflete a configuração no início da tentativa. Uma mudança posterior pode alterar o contexto entregue.
+Em **Acessos → Decisões do projeto → Ver tentativas do projeto**, o administrador pode consultar cada atribuição registrada desde a atualização. O registro inclui o identificador da tarefa, a categoria, a área, o agente, o modelo conhecido, os ajustes anteriores e o resultado. O indicador de envio reflete a configuração no início da tentativa. **Contexto preparado** mostra as combinações distintas de revisão e versões das regras incluídas para o responsável, já aplicadas as restrições de histórico. A ausência de referências indica um contexto sem regras. O registro mostra o que o servidor preparou. A leitura pelo agente depende de confirmação do destino.
 
-O tempo decorrido vai da atribuição até a entrega, falha, devolução ou repasse. Uma correção ou troca de agente inicia outra tentativa ao atribuir a tarefa. A revisão atualiza o resultado da entrega e mantém a duração original. Registre o tempo de revisão humana ativa e os abandonos separadamente.
+O tempo decorrido vai da atribuição até a entrega, falha, devolução, repasse ou conclusão manual. **Concluir** registra o responsável pelo encerramento da tentativa aberta. O trabalho externo conserva a última confirmação recebida. Uma correção ou troca de agente inicia outra tentativa ao atribuir a tarefa. A revisão atualiza o resultado da entrega e mantém a duração original. Registre o tempo de revisão humana ativa e os abandonos separadamente.
 
 Ao chamar `maracuja_submit`, o bot pode declarar o modelo em `model` e o custo desta tentativa em `costUsd` (número em dólares). Quando o bot omite o modelo, o histórico usa o modelo configurado, se disponível. O planejador HTTP reconhece o campo explícito `usage.cost_usd`. Os valores são informados pelo bot ou provedor. Omita o custo desconhecido. Zero indica gratuidade confirmada. Para calcular o custo por entrega aceita, inclua falhas e reexecuções e sinalize as lacunas de cobertura.
 

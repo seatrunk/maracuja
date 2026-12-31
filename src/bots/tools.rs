@@ -139,6 +139,13 @@ fn schemas(board: bool) -> Vec<Value> {
             if name == "maracuja_submit" {
                 props["model"] = json!({"type":"string","maxLength":80,"description":"Modelo utilizado, se conhecido."});
                 props["costUsd"] = json!({"type":"number","minimum":0,"description":"Custo informado pelo provedor em USD nesta tentativa. Omita se desconhecido."});
+                props["checks"] = json!({
+                    "type":"array","minItems":1,"maxItems":8,
+                    "description":"Relate a prova de cada critério. Omita evidence quando ainda faltar prova.",
+                    "items":{"type":"object","additionalProperties":false,"required":["criterion"],
+                        "properties":{"criterion":{"type":"string","minLength":1,"maxLength":160},
+                                      "evidence":{"type":"string","minLength":1,"maxLength":320}}}
+                });
                 props["sha"] = json!({"type":"string","maxLength":64});
                 props["test"] = json!({"type":"string","maxLength":240});
             }
@@ -219,9 +226,10 @@ fn tasks(db: &Connection, bot: &Bot, id: Option<&str>) -> Result<Value> {
         let history = t["history"]
             .as_array()
             .ok_or(Error(500, "Histórico inválido."))?;
+        let rules = decisions::for_bot(db, bot.pid, bot.since, &bot.handle, &t)?;
         rows.push(json!({"id":t["id"],"title":t["title"],"tag":t["tag"],"status":t["status"],"owner":t["owner"],
-           "area":t["area"],"decisions":decisions::active(db,bot.pid,bot.since,&t)?,
-           "version":history.len(),"revision":history.iter().rev().find(|h|h["action"]=="revise").map(|h|&h["note"])}));
+           "area":t["area"],"decisions":rules,"decisionRefs":requests::references(&rules),
+           "version":history.len(),"requestRevision":t["requestRevision"].as_u64().unwrap_or(1),"revision":history.iter().rev().find(|h|h["action"]=="revise").map(|h|&h["note"])}));
     }
     Ok(json!({"tasks":rows}))
 }
@@ -323,7 +331,7 @@ fn wakeup(db: &Connection, bot: &Bot, a: &Value) -> Result<(Value, bool)> {
             Vec::new()
         };
         let assignment = if task.is_some() {
-            decisions::assignment(db, bot.pid, bot.since, bot.board, mid)?
+            decisions::assignment(db, bot.pid, bot.since, bot.board, mid, &bot.handle)?
         } else {
             Value::Null
         };
@@ -411,6 +419,18 @@ fn validate(schema: &Value, args: &Value) -> Result<()> {
                     || s.chars().count() > spec["maxLength"].as_u64().unwrap_or(96) as usize
                 {
                     return Err(invalid());
+                }
+            }
+            Some("array") => {
+                let items = v.as_array().ok_or_else(invalid)?;
+                let len = items.len() as u64;
+                if len < spec["minItems"].as_u64().unwrap_or(0)
+                    || len > spec["maxItems"].as_u64().unwrap_or(0)
+                {
+                    return Err(invalid());
+                }
+                for item in items {
+                    validate(&spec["items"], item)?;
                 }
             }
             Some("integer")
@@ -567,22 +587,7 @@ fn write(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<Value> {
             if next_title.is_none() && next_tag.is_none() {
                 return Err(Error(400, "Informe title ou tag para editar a tarefa."));
             }
-            let mut changed = false;
-            if let Some(title) = next_title
-                && t["title"].as_str() != Some(title.as_str())
-            {
-                t["title"] = json!(title);
-                changed = true;
-            }
-            if let Some(tag) = next_tag
-                && t["tag"].as_str() != Some(tag.as_str())
-            {
-                t["tag"] = json!(tag);
-                changed = true;
-            }
-            if changed {
-                history(&mut t)?
-                    .push(json!({"actor":actor,"action":"edit","note":"","created":now()}));
+            if requests::edit(&mut t, &actor, next_title, next_tag, None)? {
                 save(db, &t)?;
             }
             return Ok(json!({
@@ -599,7 +604,15 @@ fn write(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<Value> {
         }
         t
     };
+    let mut request = Value::Null;
     let (action, note) = if name == "maracuja_submit" {
+        request = attempts::assigned(db, pid, field("id"))?;
+        if requests::difference(&request, &requests::capture(db, pid, &t)?).is_some() {
+            return Err(Error(
+                409,
+                "O pedido mudou. Devolva a tarefa para uma nova atribuição.",
+            ));
+        }
         let model = a["model"].as_str();
         if model.is_some_and(|s| s.chars().any(char::is_control)) {
             return Err(Error(400, "Confira o modelo da entrega."));
@@ -629,6 +642,12 @@ fn write(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<Value> {
         ("create", "")
     };
     let mut entry = json!({"actor":actor,"action":action,"note":note,"created":now()});
+    if action == "submit" {
+        entry["request"] = request;
+        if let Some(checks) = a.get("checks") {
+            entry["checks"] = checks.clone();
+        }
+    }
     if action == "submit" && (a.get("sha").is_some() || a.get("test").is_some()) {
         if !github::sha(field("sha")) || field("test").is_empty() {
             return Err(Error(

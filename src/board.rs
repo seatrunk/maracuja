@@ -107,7 +107,8 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
             t["status"] = json!(status);
             if status == "review" {
                 t["attempt"] = json!(1);
-                t["history"] = json!([{"action":"start","actor":"Exemplo","attempt":1},{"action":"submit","actor":"Exemplo","attempt":1,"note":"1. Gerar um convite temporário.\n2. Confirmar que o convite funciona uma única vez.\n3. Conferir as permissões da nova conta."}]);
+                let request = requests::with_rules(&t, &[]);
+                t["history"] = json!([{"action":"start","actor":"Exemplo","attempt":1},{"action":"submit","request":request,"kind":"plan","actor":"Exemplo","attempt":1,"note":"1. Gerar um convite temporário.\n2. Confirmar que o convite funciona uma única vez.\n3. Conferir as permissões da nova conta."}]);
             }
             save(&tx, &t)?;
         }
@@ -280,7 +281,7 @@ fn snapshot(db: &Connection, cache: &Cache, pid: i64, channel: i64) -> Result<Ar
     // SQLite verifies and combines the JSON stored by the transaction.
     let tasks:String=db.query_row(
         "SELECT json_group_array(json(payload)) FROM (
-            SELECT json_set(t.payload,'$.created',m.created,'$.channel',m.channel_id,'$.by',m.author) AS payload
+            SELECT json_set(t.payload,'$.created',m.created,'$.channel',m.channel_id,'$.by',m.author,'$.replyTo',(SELECT parent FROM bot_replies WHERE message=t.source)) AS payload
             FROM tasks t LEFT JOIN messages m ON m.id=t.source WHERE t.pid=? ORDER BY t.rowid DESC)",
         [pid],|row|row.get(0)
     )?;
@@ -288,8 +289,9 @@ fn snapshot(db: &Connection, cache: &Cache, pid: i64, channel: i64) -> Result<Ar
         serde_json::to_string(&messages).map_err(|_| Error(500, "Mensagem inválida."))?;
     let rules = json!(decisions::history(db, pid)?);
     let evidence = github::evidence::for_project(db, pid)?;
+    let stale = requests::stale(db, pid)?;
     let shared: Arc<str> =
-        format!(r#""revision":{rev},"messages":{messages},"tasks":{tasks},"decisions":{rules},"evidence":{evidence}"#)
+        format!(r#""revision":{rev},"messages":{messages},"tasks":{tasks},"decisions":{rules},"evidence":{evidence},"stale":{stale}"#)
             .into();
     *slot = (shared.len() <= MAX_CACHE).then(|| ((pid, channel, rev), shared.clone()));
     Ok(shared)
@@ -396,6 +398,9 @@ pub struct Command {
     tag: Option<String>,
     area: Option<String>,
     decision: Option<decisions::Input>,
+    context: Option<Vec<i64>>,
+    #[serde(rename = "decisionRefs")]
+    decision_refs: Option<Value>,
 }
 pub(crate) fn checked(text: &str) -> Result<&str> {
     let s = text.trim();
@@ -505,27 +510,7 @@ fn run(
                 if next_title.is_none() && next_tag.is_none() && area.is_none() {
                     return Err(Error(400, "Informe o novo texto ou categoria."));
                 }
-                let mut changed = false;
-                if let Some(area) = area
-                    && t["area"].as_str().unwrap_or_default() != area
-                {
-                    t["area"] = json!(area);
-                    changed = true;
-                }
-                if let Some(title) = next_title
-                    && t["title"].as_str() != Some(title.as_str())
-                {
-                    t["title"] = json!(title);
-                    changed = true;
-                }
-                if let Some(tag) = next_tag
-                    && t["tag"].as_str() != Some(tag.as_str())
-                {
-                    t["tag"] = json!(tag);
-                    changed = true;
-                }
-                if changed {
-                    history(&mut t)?.push(json!({"actor":u.name,"action":"edit","note":"","attempt":attempt,"created":now()}));
+                if requests::edit(&mut t, &u.name, next_title, next_tag, area)? {
                     save(tx, &t)?;
                 }
                 return Ok((Some(id), false));
@@ -544,6 +529,15 @@ fn run(
                         .ok_or(Error(400, "Escolha um planejador."))?;
                     if !p.available(u.admin && pid == 1).contains(&agent) {
                         return Err(Error(403, "Agente indisponível para esta conta."));
+                    }
+                    requests::context(tx, pid, &t, c.context.as_deref())?;
+                    if let Some(refs) = &c.decision_refs
+                        && *refs != requests::capture(tx, pid, &t)?["rules"]
+                    {
+                        return Err(Error(
+                            409,
+                            "As decisões mudaram. Confira o pedido novamente.",
+                        ));
                     }
                     t["agent"] = json!(agent);
                     attempt += 1;
@@ -564,6 +558,7 @@ fn run(
                 | (Some("review"), "approve") => "done",
                 (Some("review"), "revise") => {
                     note = checked(text)?;
+                    requests::advance(&mut t);
                     if let Some(d) = &c.decision {
                         let origin = history(&mut t)?.len() + 1;
                         let area = decisions::record(tx, &u, &id, origin, "revise", d)?;
@@ -573,7 +568,13 @@ fn run(
                 }
                 _ => return Err(Error(409, "Ação indisponível nesta etapa.")),
             };
+            if c.action == "approve"
+                && let Some(reason) = requests::review_issue(tx, pid, &t)?
+            {
+                return Err(Error(409, reason));
+            }
             match c.action.as_str() {
+                "complete" => attempts::complete(tx, pid, &id, &u.name)?,
                 "start" => attempts::start(
                     tx,
                     pid,
@@ -585,20 +586,32 @@ fn run(
                 _ => {}
             }
             let mut entry = json!({"actor":u.name,"action":c.action,"note":note,"attempt":attempt,"created":now()});
-            if c.action == "approve"
-                && let Some(submit) = history(&mut t)?
-                    .iter()
-                    .rev()
-                    .find(|e| e["action"] == "submit")
-                && let Some(sha) = submit["sha"].as_str()
-            {
-                let proof = github::evidence::for_project(tx, pid)?;
-                if let Some(current) = proof.get(&id) {
-                    if current["head"] != sha {
-                        return Err(Error(409, "O PR mudou. Peça a prova da versão atual."));
+            match c.action.as_str() {
+                "start" => entry["context"] = json!(c.context.unwrap_or_default()),
+                "complete" => entry["request"] = requests::capture(tx, pid, &t)?,
+                "approve" => {
+                    let (index, submit) = history(&mut t)?
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find(|(_, e)| e["action"] == "submit")
+                        .ok_or(Error(409, "Proposta indisponível."))?;
+                    entry["proposal"] = json!(index + 1);
+                    entry["kind"] = json!(submit["kind"].as_str().unwrap_or("delivery"));
+                    if let Some(sha) = submit["sha"].as_str() {
+                        let proof = github::evidence::for_project(tx, pid)?;
+                        if let Some(current) = proof.get(&id) {
+                            if current["head"] != sha {
+                                return Err(Error(
+                                    409,
+                                    "O PR mudou. Peça a prova da versão atual.",
+                                ));
+                            }
+                            entry["evidence"] = current.clone();
+                        }
                     }
-                    entry["evidence"] = current.clone();
                 }
+                _ => {}
             }
             t["attempt"] = json!(attempt);
             t["status"] = json!(status);
@@ -722,11 +735,29 @@ pub async fn command(
 
 async fn execute(app: &App, pid: i64, id: String, recovering: bool) -> Result<()> {
     let key = id.clone();
-    let t = app
+    let (t, request, ready) = app
         .sql(move |db| {
             let mut t = load(db, pid, &key)?;
-            t["decisions"] = json!(decisions::active(db, pid, 0, &t)?);
-            Ok(t)
+            let request = attempts::assigned(db, pid, &key)?;
+            let ids: Vec<i64> = t["history"]
+                .as_array()
+                .and_then(|h| h.last())
+                .and_then(|e| e["context"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_i64)
+                .collect();
+            let context = requests::context(db, pid, &t, Some(&ids));
+            let ready = context.is_ok() && request == requests::capture(db, pid, &t)?;
+            if ready {
+                t["context"] = json!(context?);
+                let rules = decisions::active(db, pid, 0, &t)?;
+                if !recovering && let Some(agent) = t["agent"].as_str() {
+                    attempts::prepared(db, pid, &t, agent, &rules)?;
+                }
+                t["decisions"] = json!(rules);
+            }
+            Ok((t, request, ready))
         })
         .await?;
     let attempt = t["attempt"].clone();
@@ -742,6 +773,8 @@ async fn execute(app: &App, pid: i64, id: String, recovering: bool) -> Result<()
         Err("O planejador local foi removido. Assuma a tarefa ou escolha outro agente.")
     } else if recovering {
         Err("Envio externo interrompido. Confira o provedor antes de tentar de novo.")
+    } else if !ready {
+        Err("O contexto do pedido mudou. Confira antes de pedir outro plano.")
     } else {
         app.agents.execute(&agent, &t, &mut cost_usd).await
     };
@@ -772,7 +805,7 @@ async fn execute(app: &App, pid: i64, id: String, recovering: bool) -> Result<()
             task["agent"] = Value::Null;
         }
         history(&mut task)?.push(
-            json!({"actor":agent,"action":action,"attempt":attempt,"note":note,"created":now()}),
+            json!({"actor":agent,"action":action,"kind":"plan","request":request,"attempt":attempt,"note":note,"created":now()}),
         );
         save(&tx, &task)?;
         let msg = if action == "submit" {

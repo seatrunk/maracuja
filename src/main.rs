@@ -11,6 +11,7 @@ mod mail;
 mod mentions;
 mod net;
 mod projects;
+mod requests;
 mod site;
 mod t3;
 mod watcher;
