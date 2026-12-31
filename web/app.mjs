@@ -24,7 +24,12 @@ function button(title,action,cls='act') {
   b.onclick=action
   return b
 }
-let botNames=new Map(),people=new Set(),namesVersion=0
+let botNames=new Map(),people=new Set(),squadNames=new Set(),namesVersion=0
+const individual=key=>people.has(key)||botNames.has(key)
+function squadTag(name){
+  const simple=/^[\p{L}\p{N}_.-]+$/u.test(name)&&!name.endsWith('.')
+  return simple&&!individual('@'+name.toLowerCase())?name:JSON.stringify(name)
+}
 function fold(value){
   return value.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase()
 }
@@ -510,14 +515,6 @@ function listRow(title,lines,...actions){
   return row
 }
 const line=(key,data,...content)=>[key,JSON.stringify(data),()=>listRow(...content)]
-function mentionSquad(squad){
-  const prefix=squad.handles.map(h=>'@'+h).join(' ')+' '
-  if(prefix.length+input.value.length>800)return showError('Encurte a mensagem antes de incluir a equipe.')
-  go('chat')
-  write(prefix+input.value)
-  input.focus()
-}
-
 function reviewBot(bot){
   const board=checkbox('Mexer nas tarefas',false,'Lê, cria, delega e entrega')
   const fields=abilityFields(null,board.input)
@@ -974,13 +971,15 @@ async function refresh(){
   if(state && (state.name!==data.name||state.project.role!==data.project.role||state.project.proposals!==data.project.proposals))return location.reload()
   // Reads don't bump the project revision. Ignore older responses racing a read.
   if(state?.revision===data.revision&&state.channelId===data.channelId&&mentionCount(data)>mentionCount())return
-  if(state && state.channelId===data.channelId && state.revision===data.revision && JSON.stringify(state.unread)===JSON.stringify(data.unread) && state.members===data.members && JSON.stringify(state.projects)===JSON.stringify(data.projects)&&
-      JSON.stringify(state.project.directory)===JSON.stringify(data.project.directory)&&
-      state.email===data.email && state.avatar===data.avatar && state.totp===data.totp && JSON.stringify(state.avatars)===JSON.stringify(data.avatars) &&
-      state.github===data.github && JSON.stringify(state.integrations)===JSON.stringify(data.integrations) && JSON.stringify(state.t3)===JSON.stringify(data.t3) && JSON.stringify(state.transports)===JSON.stringify(data.transports) && state.agents.join()===data.agents.join())return
-  if(data.bots.length!==botNames.size||data.bots.some(b=>botNames.get('@'+b.handle)!==b.displayName)||state?.people.join()!==data.people.join()){
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
+  if(state&&['channelId','revision','members','email','avatar','totp','github'].every(k=>state[k]===data[k])&&
+      ['unread','projects','avatars','integrations','t3','transports','agents'].every(k=>same(state[k],data[k]))&&
+      same(state.project.directory,data.project.directory))return
+  if(data.bots.length!==botNames.size||data.bots.some(b=>botNames.get('@'+b.handle)!==b.displayName)||
+      !same(state?.people,data.people)||!same(state?.project.squads,data.project.squads)){
     botNames=new Map(data.bots.map(b=>['@'+b.handle,b.displayName]))
     people=new Set(data.people.map(name=>'@'+name.toLowerCase()))
+    squadNames=new Set(data.project.squads.flatMap(({name})=>['@'+name.toLowerCase(),'@'+JSON.stringify(name.toLowerCase())]))
     namesVersion++
   }
   if(state&&state.channelId!==data.channelId){
@@ -1860,7 +1859,7 @@ function shortcutRow(action,...content){
   return row
 }
 const commandRow=(name,title,action)=>shortcutRow(action,el('strong',name),el('small',title))
-const botRow=(bot,action)=>shortcutRow(action,el('span','@'+bot.handle),el('small',botInfo(bot)))
+const mentionRow=(name,info,action)=>shortcutRow(action,el('span','@'+name),el('small',info))
 function runShortcut(name){
   hidePicker()
   command({action:'message',text:name})
@@ -1905,7 +1904,7 @@ function showShortcut({command:name,data}){
   }else if(name==='/agentes'){
     const bots=state.bots.filter(b=>data.includes(b.handle))
     if(!bots.length)panel.append(el('p','Nenhum bot fez contato pelo MCP ainda.'))
-    panel.append(...bots.map(b=>botRow(b,()=>{closeShortcut();mention(b.handle)})))
+    panel.append(...bots.map(b=>mentionRow(b.handle,botInfo(b),()=>{closeShortcut();mention(b.handle)})))
     foot.append(button('Abrir Agentes',()=>go('agents')))
   }else{
     panel.append(...data.map(([cmd,title])=>commandRow(cmd,title,()=>runShortcut(cmd))))
@@ -2008,11 +2007,11 @@ const spoken=m=>deliveryOf(m)?.note||m.text
 function chatText(text){
   const p=el('p')
   let offset=0
-  for(const match of text.matchAll(/(?<![\p{L}\p{N}_@.-])@[\p{L}\p{N}_.-]+/gu)){
+  for(const match of text.matchAll(/(?<![\p{L}\p{N}_@.-])@(?:"(?:\\.|[^"\\])*"|[\p{L}\p{N}_.-]+)/gu)){
     let token=match[0]
     if(!people.has(token.toLowerCase()))token=token.replace(/\.+$/,'')
     const key=token.toLowerCase()
-    if(!botNames.has(key)&&!people.has(key))continue
+    if(!individual(key)&&!squadNames.has(key))continue
     p.append(text.slice(offset,match.index),el('mark',token,key==='@'+state.name.toLowerCase()?'me':''))
     offset=match.index+token.length
   }
@@ -2290,24 +2289,26 @@ function suggest(){
   }
   const match=input.value.slice(0,end).match(/(?<![\p{L}\p{N}_@.-])@([\p{L}\p{M}\p{N}_.-]*)$/u)
   if(!match||end!==input.selectionEnd||/[\p{L}\p{N}_.-]/u.test(input.value[end]||''))return hidePicker()
-  const term=fold(match[1])
-  const bots=state.bots.filter(b=>
-    b.handle.startsWith(term)||fold(b.displayName||'').split(' ').some(word=>word.startsWith(term)))
-  const insert=handle=>()=>{
-    const value='@'+handle+' '
+  const typed=match[1].toLowerCase(),term=fold(typed)
+  const insert=name=>{
+    const value='@'+name+' '
     if(input.value.length+value.length-match[0].length>input.maxLength)return showError('Sem espaço para incluir a menção.')
     input.setRangeText(value,match.index,end,'end')
     hidePicker()
     resize()
     input.focus()
   }
-  const options=bots.map(b=>botRow(b,insert(b.handle)))
-  for(const name of state.people){
-    if(name===state.name||!name.toLowerCase().startsWith(term))continue
-    const row=shortcutRow(insert(name),el('span','@'+name),el('small','Pessoa'))
-    if(name.toLowerCase()===term)options.unshift(row)
+  const options=[]
+  const add=(name,info)=>{
+    const row=mentionRow(name,info,()=>insert(name))
+    if(name.toLowerCase()===typed)options.unshift(row)
     else options.push(row)
   }
+  for(const b of state.bots){
+    if(b.handle.startsWith(term)||fold(b.displayName||'').split(' ').some(w=>w.startsWith(term)))add(b.handle,botInfo(b))
+  }
+  for(const name of state.people)if(name!==state.name&&name.toLowerCase().startsWith(term))add(name,'Pessoa')
+  for(const {name} of state.project.squads)if(fold(name).startsWith(term))add(squadTag(name),'Equipe')
   showOptions(options,$('#addMention').ariaLabel)
 }
 input.onclick=suggest
@@ -2347,10 +2348,12 @@ $('#addMention').onclick=()=>{
   resize()
   suggest()
 }
-function mention(handle){
+function mention(handle,prepend=false){
+  const text=input.value,tag='@'+handle+' '
+  const next=prepend?tag+text:text+(text&&!text.endsWith(' ')?' ':'')+tag
+  if(next.length>input.maxLength)return showError('Sem espaço para incluir a menção.')
   go('chat')
-  const addition=(input.value&&!input.value.endsWith(' ')?' ':'')+'@'+handle+' '
-  if(input.value.length+addition.length<=input.maxLength)write(input.value+addition)
+  write(next)
   input.focus()
 }
 function copyButton(label,text,target,cls='act'){
@@ -3787,7 +3790,7 @@ function agentsPage(){
   const {bots,admin,project:{requests,squads,proposals}}=state
   const waiting=requests.filter(b=>admin&&b.phase==='pending')
   const otherReqs=requests.filter(b=>!waiting.includes(b))
-  const sections=[['agents-dash',JSON.stringify([bots,requests,squads,admin,proposals]),()=>{
+  const sections=[['agents-dash',JSON.stringify([bots,requests,squads,namesVersion,admin,proposals]),()=>{
     const wrap=el('div','','dashWrap')
     const head=el('div','','dashHead')
     const left=el('div','','dashTitle')
@@ -3866,7 +3869,7 @@ function agentsPage(){
       const sHead=el('div','','dashSecHead')
       const sH2=el('h2','Equipes ');sH2.append(el('span',String(squads.length)))
       const sTitle=el('div')
-      sTitle.append(sH2,el('p','Atalho para mencionar vários bots de uma vez no canal.','note'))
+      sTitle.append(sH2,el('p','Digite @ no canal e escolha a equipe para mencionar todos os seus bots.','note'))
       sHead.append(sTitle,...(admin&&bots.length?[button('+ Nova equipe',()=>squadForm(),'pillBtn sm')]:[]))
       if(!squads.length){
         const empty=el('div','','emptyCard')
@@ -3879,7 +3882,8 @@ function agentsPage(){
           const top=el('div','','uCardHead')
           const f2=fruit()
           const nm=el('div','','uCardName')
-          nm.append(el('b',squad.name),el('small',squad.handles.length+(squad.handles.length===1?' bot':' bots')))
+          const tag=squadTag(squad.name)
+          nm.append(el('b','@'+tag),el('small',squad.handles.length+(squad.handles.length===1?' bot':' bots')))
           top.append(f2,nm)
           card.onpointerenter=()=>f2.spin(true)
           card.onpointerleave=()=>f2.spin(false)
@@ -3891,7 +3895,7 @@ function agentsPage(){
           }
           const cOps=el('div','','cardOps')
           if(!readOnly()){
-            const call=button('Mencionar equipe',()=>mentionSquad(squad),'pillBtn sm soft')
+            const call=button('Mencionar equipe',()=>mention(tag,true),'pillBtn sm soft')
             call.ariaLabel='Mencionar equipe '+squad.name
             cOps.append(call)
           }
@@ -4716,7 +4720,7 @@ boot().catch(e=>{
 // BR / EN runtime interface translation (lossless PT restoration, persisted in localStorage)
 let lang=localStorage.getItem('maracuja_lang')==='en'?'en':'pt'
 const EN_EXACT={
-  'Pessoa':'Person','Ver menção':'View mention','Mencionar pessoa ou bot':'Mention a person or bot',
+  'Pessoa':'Person','Ver menção':'View mention','Mencionar pessoa, bot ou equipe':'Mention a person, bot or squad',
   'Sem resposta':'No reply','Aguardando resposta do T3 Code.':'Waiting for T3 Code to reply.',
   'Confira a conversa no T3 Code antes de repetir o pedido.':'Check the thread in T3 Code before trying again.',
   'O T3 Code não devolveu resposta para esta menção.':'T3 Code returned no reply for this mention.',
@@ -4764,7 +4768,8 @@ const EN_EXACT={
   'Você neste projeto':'You in this project','Acesso restrito a este projeto':'Access scoped to this project','Editar acesso':'Edit access','Cancelar convite':'Cancel invite',
   'Nenhum convite pendente. Clique em + Convidar para trazer alguém para este projeto.':'No pending invites. Click + Invite to bring someone into this project.',
   'Bots conectados':'Connected bots','+ Conectar bot':'+ Connect bot','+ Solicitar bot':'+ Request bot','+ Nova equipe':'+ New squad','Equipes':'Squads',
-  'Atalho para mencionar vários bots de uma vez no canal.':'Shortcut to mention multiple bots at once in chat.',
+  'Equipe':'Squad','Sem espaço para incluir a menção.':'No room for the mention.',
+  'Digite @ no canal e escolha a equipe para mencionar todos os seus bots.':'Type @ in a channel and pick a squad to mention all its bots.',
   'Mencionar':'Mention','Mencionar equipe':'Mention squad','Gerenciar':'Manage','Vincular':'Link','Remover':'Remove','Editar':'Edit',
   'Canal e tarefas':'Channel & tasks','Só canal':'Channel only','Responde sozinho':'Auto-replies','Ainda não conectou':'Not connected yet',
   'Serviços':'Services','Repositórios':'Repositories','Aprovações pendentes':'Pending approvals','Opções do servidor':'Server options',
@@ -4823,7 +4828,7 @@ function translateStr(s){
     [/^Histórico \((\d+)\)$/,'History ($1)'],[/^(\d+) pessoas?$/,(_,n)=>n==='1'?'1 person':n+' people'],
     [/^(\d+) convites? pendentes?$/,(_,n)=>n==='1'?'1 pending invite':n+' pending invites'],
     [/^(\d+) bots? ativos?$/,(_,n)=>n==='1'?'1 active bot':n+' active bots'],
-    [/^(\d+) equipes?$/,(_,n)=>n==='1'?'1 squad':n+' squads'],
+    [/^(\d+) equipes?$/,(_,n)=>n==='1'?'1 squad':n+' squads'],[/^Mencionar equipe (.+)$/,'Mention squad $1'],
     [/^(\d+) repositórios? neste projeto$/,(_,n)=>n==='1'?'1 repo in this project':n+' repos in this project'],
     [/^(\d+) repositórios?$/,(_,n)=>n==='1'?'1 repository':n+' repositories'],
     [/^(\d+) bots? liberados?$/,(_,n)=>n==='1'?'1 bot granted':n+' bots granted'],
@@ -4855,7 +4860,7 @@ function translateTree(root){
       delete node._pt
     }
   }
-  for(const elNode of root.querySelectorAll('[placeholder],[title],#addMention,.teamLine [aria-label],.avatarSm')){
+  for(const elNode of root.querySelectorAll('[placeholder],[title],#addMention,.cardOps [aria-label],.teamLine [aria-label],.avatarSm')){
     if(elNode.matches('.teamLine'))continue
     for(const attr of ['placeholder','title','aria-label','alt']){
       const val=elNode.getAttribute(attr)

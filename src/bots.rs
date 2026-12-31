@@ -724,35 +724,43 @@ pub fn address(
     sender: Option<&str>,
     wake: bool,
 ) -> Result<()> {
-    for (i, _) in text.match_indices('@') {
-        if text[..i]
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || "_@.-".contains(c))
-        {
-            continue;
-        }
-        let name = text[i + 1..]
-            .split(|c: char| !c.is_alphanumeric() && !"_-.".contains(c))
-            .next()
-            .unwrap_or("");
-        if mentions::record(db, mid, name)? {
-            continue;
-        }
-        let handle = name.trim_end_matches('.').to_ascii_lowercase();
-        if valid(&handle) && sender != Some(&handle) {
-            db.execute(
-                "INSERT OR IGNORE INTO bot_inbox(handle,message,wake)
-                 SELECT handle,?,(? OR (? AND (
+    for target in mentions::parse(text) {
+        let (name, direct) = match &target {
+            mentions::Target::Squad(name) => (name.as_str(), None),
+            mentions::Target::Name(name) => {
+                if mentions::record(db, mid, name)? {
+                    continue;
+                }
+                let name = name.trim_end_matches('.');
+                let handle = name.to_ascii_lowercase();
+                (name, valid(&handle).then_some(handle))
+            }
+        };
+        let spelling = mentions::squad_spelling(db, mid, name)?;
+        let name = spelling.as_deref().unwrap_or(name);
+        // Resolve an individual first, even for self-mentions or duplicates.
+        // Only the inbox expands, leaving the original message and reply link intact.
+        db.prepare_cached(
+            "WITH project AS (SELECT pid FROM messages WHERE id=?1),
+             individual AS (
+                SELECT handle FROM bots WHERE handle=?2 AND token IS NOT NULL AND pid=(SELECT pid FROM project)
+             ), recipients AS (
+                SELECT handle FROM individual
+                UNION ALL
+                SELECT handle FROM squads WHERE pid=(SELECT pid FROM project) AND name=?3
+                    AND NOT EXISTS(SELECT 1 FROM individual)
+             )
+             INSERT OR IGNORE INTO bot_inbox(handle,message,wake)
+                 SELECT handle,?1,(?4 OR (?5 AND (
                     EXISTS(SELECT 1 FROM openbot_routes WHERE handle=bots.handle)
                     OR EXISTS(SELECT 1 FROM bot_models WHERE handle=bots.handle AND enabled=1)
                     OR EXISTS(SELECT 1 FROM bot_t3_routes WHERE handle=bots.handle AND enabled=1)
                     OR EXISTS(SELECT 1 FROM bot_cli_runtimes WHERE handle=bots.handle AND enabled=1 AND signed_in=1)
                     OR EXISTS(SELECT 1 FROM grok_webhooks WHERE handle=bots.handle)
-                 ))) FROM bots WHERE handle=? AND token IS NOT NULL AND pid=(SELECT pid FROM messages WHERE id=?)",
-                params![mid, wake, sender.is_none(), handle, mid],
-            )?;
-        }
+                 ))) FROM bots JOIN recipients USING(handle)
+                 WHERE bots.pid=(SELECT pid FROM project) AND token IS NOT NULL AND handle IS NOT ?6",
+        )?
+        .execute(params![mid, direct, name, wake, sender.is_none(), sender])?;
     }
     Ok(())
 }

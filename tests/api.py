@@ -2068,6 +2068,114 @@ print('ok')
         call("hook",id=repo,enabled=False)
         hook(name,secret,403)
 
+    def test_squad_mentions(self):
+        red=self.register("red",platform="MCP")
+        blue=self.register("blue",platform="MCP")
+        extra=self.register("extra",platform="MCP")
+        team=dict(action="squad",name="Bots",handles=["red","blue"])
+        self.req("projects",team)
+        self.req("projects",dict(team,name="QA",handles=["blue"]))
+        self.command("message",text="mail@bots @@bots @bots-extra @bots.dev @bots2 @botsé")
+        self.assertNotIn("receipts",self.req()["messages"][-1])
+        text="Olá @bots, revisem."
+        self.command("message",text=text)
+        msg=self.req()["messages"][-1]
+        self.assertEqual(msg["text"],text)
+        self.assertEqual(msg.get("receipts"),dict(red="pending",blue="pending"))
+        for token in [red,blue]:
+            item,=self.tool(token,"inbox")["messages"]
+            self.assertEqual((item["id"],item["text"]),(msg["id"],text))
+        self.assertFalse(self.tool(extra,"inbox")["messages"])
+        self.command("message",text="@BLUE @qa @BOTS @bots.")
+        mid=self.req()["messages"][-1]["id"]
+        for token in [red,blue]:
+            self.assertEqual([m["id"] for m in self.tool(token,"inbox")["messages"]],[msg["id"],mid])
+        reply=self.tool(red,"send",text="@bots ok",replyTo=msg["id"],requestId="reply")["message"]
+        messages=self.req()["messages"]
+        self.assertEqual(messages[-3]["receipts"],dict(red="replied",blue="pending"))
+        self.assertEqual(messages[-1]["receipts"],dict(blue="pending"))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT handle,wake FROM bot_inbox WHERE message=?",(reply,)).fetchall(),
+                             [("blue",0)])
+        self.req("projects",dict(team,handles=["extra"]))
+        self.command("message",text="@bots.")
+        self.assertEqual(self.req()["messages"][-1]["receipts"],dict(extra="pending"))
+        self.req("projects",dict(team,handles=[]))
+        self.command("message",text="@bots")
+        self.assertNotIn("receipts",self.req()["messages"][-1])
+        self.assertEqual(len(self.tool(extra,"inbox")["messages"]),1)
+
+    def test_squad_mentions_wake_allowed_bots_once(self):
+        handles=["red","blue","reader"]
+        for handle in handles:
+            self.register(handle,platform="Anthropic")
+            self.req("bots/model",dict(action="enable",handle=handle,provider="Anthropic",
+                     url=self.base+"/anthropic/messages",model="claude-sonnet-4-6",key="test-provider"))
+        self.req("bots",dict(action="policy",handle="reader",
+                 abilities=dict(create=False,delegate=False,send=False,submit=False)))
+        self.req("projects",dict(action="squad",name="bots",handles=handles))
+        self.login("Lia",self.req("invite",{})["code"])
+        self.mock.calls.clear()
+        self.command("message",text="@bots @red @bots confiram")
+        for _ in range(100):
+            root,*replies=self.req()["messages"]
+            if len(replies)>=2:break
+            time.sleep(.05)
+        self.assertEqual(root.get("receipts"),dict(red="replied",blue="replied",reader="pending"))
+        self.assertCountEqual([(m["author"],m["replyTo"]) for m in replies],
+                              [("@red",root["id"]),("@blue",root["id"])])
+        self.assertEqual([kind for kind,_ in self.mock.calls],["anthropic"]*2)
+
+    def test_squad_mentions_scoped_to_message_project(self):
+        self.register("first",platform="MCP")
+        pid=self.req("projects",dict(action="create",name="Outro"))["id"]
+        other={"X-Maracuja-Project":str(pid)}
+        self.req("bots",dict(action="add",handle="second",board=False,platform="MCP"),**other)
+        team=dict(action="squad",name="bots",handles=["first"])
+        self.req("projects",team)
+        self.req("commands",dict(action="message",text="@bots"),**other)
+        self.assertNotIn("receipts",self.req(**other)["messages"][-1])
+        self.req("projects",dict(team,handles=["second"]),**other)
+        self.command("message",text="@bots")
+        self.req("commands",dict(action="message",text="@bots"),**other)
+        self.assertEqual(self.req()["messages"][-1].get("receipts"),dict(first="pending"))
+        self.assertEqual(self.req(**other)["messages"][-1].get("receipts"),dict(second="pending"))
+
+    def test_squad_mentions_preserve_individual_names(self):
+        same=self.register("dev",platform="MCP")
+        self.register("review",platform="MCP")
+        admin=self.cookie
+        self.login("Lia.S",self.req("invite",{})["code"])
+        member=self.cookie
+        self.cookie=admin
+        names=["Dev","Lia.S","Revisão de código",'QA "e" @dev']
+        for name in names:
+            self.req("projects",dict(action="squad",name=name,handles=["review"]))
+        self.command("message",text="@DEV @dev @lia.s.")
+        direct=self.req()["messages"][-1]
+        self.assertEqual(direct["receipts"],dict(dev="pending"))
+        self.tool(same,"send",text="@dev",requestId="self")
+        self.assertNotIn("receipts",self.req()["messages"][-1])
+        for name in names:
+            self.command("message",text="@"+json.dumps(name,ensure_ascii=False)+"!")
+            self.assertEqual(self.req()["messages"][-1].get("receipts"),dict(review="pending"))
+        self.cookie=member
+        self.assertEqual(self.req()["unread"]["messages"],[direct["id"]])
+
+    def test_squad_mentions_with_accents(self):
+        self.register("first",platform="MCP")
+        self.register("second",platform="MCP")
+        self.req("projects",dict(action="squad",name="Revisão",handles=["first"]))
+        for tag in ["@REVISÃO.",'@"REVISÃO"',"@revisão"]:
+            self.command("message",text=tag)
+            self.assertEqual(self.req()["messages"][-1].get("receipts"),dict(first="pending"))
+        # Older clients can save both spellings. Never combine their recipients.
+        self.req("projects",dict(action="squad",name="REVISÃO",handles=["second"]))
+        self.command("message",text="@REVISÃO")
+        self.assertEqual(self.req()["messages"][-1]["receipts"],dict(second="pending"))
+        self.command("message",text="@Revisão")
+        self.assertEqual(self.req()["messages"][-1]["receipts"],dict(first="pending"))
+
     def test_policy_squads(self):
         a=self.register("qa-bot")
         self.register("dev-bot")
