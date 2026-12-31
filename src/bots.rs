@@ -764,6 +764,18 @@ pub fn address(
     }
     Ok(())
 }
+pub(crate) fn can_submit(db: &Connection, pid: i64, name: &str, t: &Value) -> Result<bool> {
+    if !abilities(db, name, true)?.submit {
+        return Ok(false);
+    }
+    let allowed = db.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM bots b JOIN users u ON u.id=b.owner
+          WHERE b.handle=? AND b.token IS NOT NULL AND b.phase='active' AND b.board=1 AND b.pid=? AND b.since_id<?
+          AND (u.admin=1 OR EXISTS(SELECT 1 FROM access a WHERE a.uid=u.id AND a.pid=b.pid AND a.role='member' AND a.proposals=1)))",
+    )?.query_row(params![name, pid, t["source"].as_i64()], |r| r.get(0))?;
+    Ok(allowed)
+}
+
 pub fn assign(
     db: &Connection,
     pid: i64,
@@ -773,11 +785,7 @@ pub fn assign(
     wake: bool,
 ) -> Result<()> {
     let name = target.trim_start_matches('@');
-    if !abilities(db,name,true)?.submit || !db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM bots WHERE handle=? AND token IS NOT NULL AND board=1 AND pid=? AND since_id<?)",
-        params![name,pid,t["source"].as_i64()],
-        |r| r.get::<_, bool>(0),
-    )? {
+    if !can_submit(db, pid, name, t)? {
         return Err(Error(403, "Bot indisponível ou sem acesso ao quadro."));
     }
     let owner = format!("@{name}");

@@ -50,6 +50,13 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
             updated INTEGER NOT NULL,
             UNIQUE(pid, actor, rid));
         CREATE INDEX IF NOT EXISTS t3_runs_pid ON t3_runs(pid, id);
+        CREATE INDEX IF NOT EXISTS t3_open ON t3_runs(pid,id) WHERE status IN ('pending','unknown','sending');
+        CREATE INDEX IF NOT EXISTS t3_linked ON t3_runs(pid,id) WHERE status='running' AND task_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS t3_recent ON t3_runs(pid,updated,id);
+        CREATE TABLE IF NOT EXISTS t3_intents(
+            run INTEGER PRIMARY KEY REFERENCES t3_runs(id) ON DELETE CASCADE,
+            request TEXT, sender INTEGER, direct INTEGER NOT NULL, replaces INTEGER,
+            expected TEXT, approved_by TEXT);
         CREATE TRIGGER IF NOT EXISTS revoke_t3 AFTER UPDATE OF token ON bots WHEN NEW.token IS NULL BEGIN
             DELETE FROM t3_grants WHERE handle=NEW.handle;
             UPDATE t3_runs SET status='cancelled' WHERE actor='@'||NEW.handle AND status='pending';
@@ -117,13 +124,22 @@ pub fn summary(db: &Connection, u: &auth::User) -> Result<Value> {
     } else {
         shared_row.map(|(name, raw, updated)| parse_row(name, raw, updated, true))
     };
-    let runs = db
+    let rows = db
         .prepare_cached(
-            "SELECT id,task_id,actor,project_ref,provider,prompt,status,thread_id,summary,created,updated
-             FROM t3_runs WHERE pid=? ORDER BY id DESC LIMIT 30",
+            "SELECT id,task_id,actor,project_ref,provider,prompt,status,thread_id,summary,created,updated,
+                    i.request,i.replaces,i.approved_by,i.sender,i.direct
+             FROM t3_runs r LEFT JOIN t3_intents i ON i.run=r.id
+             WHERE r.pid=?1 AND r.id IN (
+                SELECT id FROM t3_runs WHERE pid=?1 AND status IN ('pending','unknown','sending')
+                UNION ALL
+                SELECT id FROM t3_runs WHERE pid=?1 AND status='running' AND task_id IS NOT NULL
+                UNION ALL
+                SELECT id FROM (SELECT id FROM t3_runs WHERE pid=?1 AND status NOT IN ('pending','unknown','sending')
+                                ORDER BY updated DESC,id DESC LIMIT 30)
+             ) ORDER BY r.updated DESC,id DESC",
         )?
         .query_map([u.pid], |r| {
-            Ok(json!({
+            Ok((json!({
                 "id": r.get::<_, i64>(0)?,
                 "taskId": r.get::<_, Option<String>>(1)?,
                 "actor": r.get::<_, String>(2)?,
@@ -134,10 +150,43 @@ pub fn summary(db: &Connection, u: &auth::User) -> Result<Value> {
                 "threadId": r.get::<_, Option<String>>(7)?,
                 "summary": r.get::<_, Option<String>>(8)?,
                 "created": r.get::<_, i64>(9)?,
-                "updated": r.get::<_, i64>(10)?
-            }))
+                "updated": r.get::<_, i64>(10)?,
+                "request": r.get::<_, Option<String>>(11)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),
+                "replaces": r.get::<_, Option<i64>>(12)?,
+                "approvedBy": r.get::<_, Option<String>>(13)?
+            }), r.get::<_,Option<i64>>(14)?,r.get::<_,Option<bool>>(15)?.unwrap_or(false)))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut runs = Vec::with_capacity(rows.len());
+    let mut tasks = std::collections::HashMap::new();
+    for (mut run, sender, direct) in rows {
+        if run["status"] == "pending" {
+            let tid = run["taskId"].as_str();
+            let issue = match authorize(db, u.pid, text(&run, "actor"), sender, direct, tid) {
+                Err(Error(403, _)) => Some("A permissão de envio mudou."),
+                Err(e) => return Err(e),
+                Ok(()) => {
+                    if let Some(id) = tid {
+                        if !tasks.contains_key(id) {
+                            let t = load(db, u.pid, id)?;
+                            tasks.insert(
+                                id.to_owned(),
+                                (available(&t), requests::capture(db, u.pid, &t)?),
+                            );
+                        }
+                        let (open, current) = &tasks[id];
+                        changed(*open, &run["request"], current)
+                    } else if !run["request"].is_null() {
+                        Some("Tarefa indisponível.")
+                    } else {
+                        None
+                    }
+                }
+            };
+            run["stale"] = json!(issue);
+        }
+        runs.push(run);
+    }
     let grants = if u.admin {
         db.prepare_cached("SELECT handle,direct FROM t3_grants WHERE pid=? ORDER BY handle")?
             .query_map([u.pid], |r| {
@@ -161,8 +210,9 @@ pub fn bot_granted(db: &Connection, pid: i64, handle: &str) -> rusqlite::Result<
     }
     db.query_row(
         "SELECT g.direct FROM t3_grants g
-         JOIN bots b ON b.handle=g.handle
-         WHERE g.pid=? AND g.handle=? AND b.pid=? AND b.token IS NOT NULL AND b.phase='active'",
+         JOIN bots b ON b.handle=g.handle JOIN users u ON u.id=b.owner
+         WHERE g.pid=? AND g.handle=? AND b.pid=? AND b.token IS NOT NULL AND b.phase='active'
+         AND (u.admin=1 OR EXISTS(SELECT 1 FROM access a WHERE a.uid=u.id AND a.pid=b.pid AND a.role='member' AND a.proposals=1))",
         params![pid, handle, pid],
         |r| r.get::<_, bool>(0),
     )
@@ -186,6 +236,8 @@ pub fn tools(db: &Connection, pid: i64, handle: &str) -> rusqlite::Result<Vec<Va
                 "type": "object",
                 "properties": {
                     "prompt": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "Instrução clara para o agente de código no T3 Code."},
+                    "taskVersion": {"type":"integer","minimum":0,"description":"Versão retornada por maracuja_tasks ao preparar a instrução."},
+                    "decisionRefs": {"type":"array","description":"Copie decisionRefs de maracuja_tasks para a tarefa, inclusive quando vazio.","items":{"type":"array","minItems":3,"maxItems":3}},
                     "taskId": {"type": "string", "pattern": "^MAR-[0-9]+$", "description": "ID da tarefa do quadro ligada a esta execução (opcional)."},
                     "project": {"type": "string", "maxLength": 120, "description": "Nome ou ID do projeto no T3 Code (opcional)."},
                     "provider": {"type": "string", "maxLength": 64, "description": "Agente/modelo no T3 Code, ex.: claude, codex, opencode (opcional)."},
@@ -892,6 +944,7 @@ async fn model_selection(
 }
 
 async fn launch_external(
+    guard: Option<&mut DispatchGuard<'_>>,
     session: &mut Session,
     names: &[String],
     turn: &T3Turn<'_>,
@@ -926,6 +979,9 @@ async fn launch_external(
 
     if let Some(selection) = model_selection(session, names, turn).await? {
         args["modelSelection"] = selection;
+    }
+    if let Some(guard) = guard {
+        guard.check().await?;
     }
     session.tool("t3_thread_launch", args).await
 }
@@ -1037,8 +1093,15 @@ pub(crate) async fn run_bot_turn(
     let existing = turn.existing_thread.filter(|s| !s.trim().is_empty());
     if !external && !has("t3_create_threads") && existing.is_none() {
         // Custom gateways that implement a synchronous start tool.
-        let (thread_id, summary) =
-            start_custom(&mut session, &names, turn.project, turn.driver, turn.prompt).await?;
+        let (thread_id, summary) = start_custom(
+            None,
+            &mut session,
+            &names,
+            turn.project,
+            turn.driver,
+            turn.prompt,
+        )
+        .await?;
         return Ok(BotRun {
             thread_id: thread_id.unwrap_or_default(),
             reply: Ok(summary),
@@ -1056,7 +1119,7 @@ pub(crate) async fn run_bot_turn(
             "threadId":thread, "message":turn.prompt, "mode":"auto", "clientRequestId":turn.request_id
         })).await?
     } else if external {
-        launch_external(&mut session, &names, &turn).await?
+        launch_external(None, &mut session, &names, &turn).await?
     } else {
         let projects = list_t3_projects(&mut session, &names).await;
         let project_id = resolve_project_id(&projects, turn.project).ok_or(
@@ -1123,7 +1186,7 @@ async fn probe_t3(client: &reqwest::Client, url: &str, token: &str) -> agents::R
 }
 
 async fn exec_t3_start(
-    client: &reqwest::Client,
+    guard: &mut DispatchGuard<'_>,
     url: &str,
     token: &str,
     project: &str,
@@ -1131,7 +1194,7 @@ async fn exec_t3_start(
     prompt: &str,
     request_id: &str,
 ) -> agents::Reply<(Option<String>, String)> {
-    let mut session = connect_mcp(client, url, token).await?;
+    let mut session = connect_mcp(&guard.app.agents.client, url, token).await?;
     let names = session.tool_names().await?;
 
     if names.iter().any(|n| n == "t3_thread_launch") {
@@ -1147,7 +1210,7 @@ async fn exec_t3_start(
             title: "Maracujá",
             prompt,
         };
-        let started = launch_external(&mut session, &names, &turn).await?;
+        let started = launch_external(Some(guard), &mut session, &names, &turn).await?;
         let tid = text(&started, "threadId");
         if tid.is_empty() || text(&started, "runId").is_empty() {
             return Err("O T3 Code não confirmou o início da execução.");
@@ -1164,6 +1227,7 @@ async fn exec_t3_start(
         )?;
         let mut target = json!({"projectId": project_id});
         apply_provider_target(&mut target, provider);
+        guard.check().await?;
         let raw = session
             .call(
                 "tools/call",
@@ -1187,6 +1251,9 @@ async fn exec_t3_start(
             .as_str()
             .or_else(|| first["id"].as_str())
             .map(|s| s.chars().take(128).collect::<String>());
+        if thread_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+            return Err(UNCONFIRMED);
+        }
         let title = first["title"].as_str().unwrap_or("").trim();
         let status = first["status"].as_str().unwrap_or("iniciada").trim();
         let summary = if !title.is_empty() {
@@ -1200,10 +1267,11 @@ async fn exec_t3_start(
         return Ok((thread_id, summary));
     }
 
-    start_custom(&mut session, &names, project, provider, prompt).await
+    start_custom(Some(guard), &mut session, &names, project, provider, prompt).await
 }
 
 async fn start_custom(
+    guard: Option<&mut DispatchGuard<'_>>,
     session: &mut Session,
     names: &[String],
     project: &str,
@@ -1230,6 +1298,10 @@ async fn start_custom(
     if !provider.is_empty() {
         args["provider"] = json!(provider);
     }
+    let dispatch = guard.is_some();
+    if let Some(guard) = guard {
+        guard.check().await?;
+    }
     let raw = session
         .call("tools/call", json!({"name": tool, "arguments": args}))
         .await?;
@@ -1240,6 +1312,9 @@ async fn start_custom(
         .or_else(|| v["id"].as_str())
         .or_else(|| v["receipt"].as_str())
         .map(|s| s.chars().take(128).collect::<String>());
+    if dispatch && thread_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+        return Err(UNCONFIRMED);
+    }
     let summary = v["summary"]
         .as_str()
         .or_else(|| v["status"].as_str())
@@ -1345,7 +1420,146 @@ pub(crate) fn load_conn(
     Ok((url, token))
 }
 
-async fn run_dispatch(app: &App, pid: i64, run_id: i64) -> Result<Value> {
+const UNCONFIRMED: &str = "Confirmação pendente. Confira a execução no T3 Code antes de repetir.";
+
+fn available(task: &Value) -> bool {
+    matches!(task["status"].as_str(), Some("queued" | "working"))
+}
+
+fn changed(open: bool, request: &Value, current: &Value) -> Option<&'static str> {
+    if !open {
+        return Some("A tarefa não está mais disponível para execução.");
+    }
+    requests::difference(request, current)
+}
+
+fn authorize(
+    db: &Connection,
+    pid: i64,
+    actor: &str,
+    sender: Option<i64>,
+    direct: bool,
+    task: Option<&str>,
+) -> Result<()> {
+    if let Some(uid) = sender {
+        let allowed: bool = db
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM users u WHERE u.id=?1 AND u.name=?2
+             AND (u.admin=1 OR EXISTS(SELECT 1 FROM access
+                  WHERE uid=?1 AND pid=?3 AND role='member' AND proposals=1)))",
+            )?
+            .query_row(params![uid, actor, pid], |r| r.get(0))?;
+        return if allowed { Ok(()) } else { Err(DENIED) };
+    }
+    let bot = actor.strip_prefix('@').ok_or(DENIED)?;
+    if bot_granted(db, pid, bot)? != Some(direct) {
+        return Err(DENIED);
+    }
+    if let Some(id) = task {
+        let allowed: bool = db.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM bots b JOIN tasks t ON t.pid=b.pid AND t.source>b.since_id
+               WHERE b.pid=? AND b.handle=? AND b.board=1 AND t.id=?)",
+        )?.query_row(params![pid, bot, id], |r| r.get(0))?;
+        if !allowed {
+            return Err(DENIED);
+        }
+    }
+    Ok(())
+}
+
+fn validate_run(db: &Connection, pid: i64, id: i64, approver: Option<i64>) -> Result<()> {
+    let (actor, task, raw, sender, direct) = db
+        .query_row(
+            "SELECT actor,task_id,request,sender,direct FROM t3_runs r LEFT JOIN t3_intents i ON i.run=r.id
+             WHERE pid=? AND id=? AND status IN ('pending','sending')",
+            params![pid, id],
+            |r| Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<bool>>(4)?.unwrap_or(false)
+            )),
+        )
+        .optional()?
+        .ok_or(Error(409, "Execução já processada ou indisponível."))?;
+    if let Some(uid) = approver {
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND admin=1)",
+            [uid],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(DENIED);
+        }
+    } else if !direct {
+        return Err(DENIED);
+    }
+    authorize(db, pid, &actor, sender, direct, task.as_deref())?;
+    if let Some(tid) = task {
+        let request = raw
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let t = load(db, pid, &tid)?;
+        if let Some(msg) = changed(available(&t), &request, &requests::capture(db, pid, &t)?) {
+            return Err(Error(409, msg));
+        }
+    } else if raw.is_some() {
+        return Err(Error(409, "Tarefa indisponível."));
+    }
+    let uncertain: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM t3_runs a JOIN t3_runs b ON b.pid=a.pid
+         WHERE a.pid=? AND a.id=? AND b.id<>a.id AND b.status IN ('sending','unknown')
+         AND (a.task_id=b.task_id OR (a.project_ref=b.project_ref AND a.provider=b.provider AND a.prompt=b.prompt)))",
+        params![pid, id],
+        |r| r.get(0),
+    )?;
+    if uncertain {
+        return Err(Error(409, UNCONFIRMED));
+    }
+    Ok(())
+}
+
+// Discovery may involve several network calls. Recheck immediately before the
+// mutating call without holding the SQLite lock across any network operation.
+struct DispatchGuard<'a> {
+    app: &'a App,
+    pid: i64,
+    id: i64,
+    approver: Option<i64>,
+    connection: (String, String),
+    attempted: bool,
+    blocked: Option<Error>,
+}
+impl DispatchGuard<'_> {
+    async fn check(&mut self) -> agents::Reply<()> {
+        let (pid, id, approver) = (self.pid, self.id, self.approver);
+        let vault = self.app.vault.clone();
+        let connection = self.connection.clone();
+        let result = self
+            .app
+            .sql(move |db| {
+                validate_run(db, pid, id, approver)?;
+                if load_conn(db, &vault, pid)? != connection {
+                    return Err(DENIED);
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(e) = result {
+            let msg = e.1;
+            self.blocked = Some(e);
+            return Err(msg);
+        }
+        self.attempted = true;
+        Ok(())
+    }
+}
+
+async fn run_dispatch(app: &App, pid: i64, run_id: i64, approver: Option<i64>) -> Result<Value> {
+    let _slot = app
+        .slots
+        .try_acquire()
+        .map_err(|_| Error(429, "Aguarde as execuções atuais."))?;
     let vault = app.vault.clone();
     let (url, token, project, provider, prompt, task_id, actor) = app
         .sql(move |db| {
@@ -1360,6 +1574,12 @@ async fn run_dispatch(app: &App, pid: i64, run_id: i64) -> Result<Value> {
                 )
                 .optional()?
                 .ok_or(Error(409, "Execução já processada ou indisponível."))?;
+            validate_run(&tx, pid, run_id, approver)?;
+            tx.execute(
+                "UPDATE t3_intents SET approved_by=(SELECT name FROM users WHERE id=coalesce(?1,sender))
+                 WHERE run=?2",
+                params![approver, run_id],
+            )?;
             tx.execute(
                 "UPDATE t3_runs SET status='sending',updated=? WHERE id=?",
                 params![now(), run_id],
@@ -1371,28 +1591,36 @@ async fn run_dispatch(app: &App, pid: i64, run_id: i64) -> Result<Value> {
         .await?;
     app.notify(pid);
 
-    net::validate_url(&url, app.site.public.is_some()).await?;
-    let _slot = app
-        .slots
-        .try_acquire()
-        .map_err(|_| Error(429, "Aguarde as execuções atuais."))?;
-
-    let outcome = tokio::time::timeout(
-        Duration::from_secs(45),
-        exec_t3_start(
-            &app.agents.client,
-            &url,
-            &token,
-            &project,
-            &provider,
-            &prompt,
-            &format!("maracuja:dispatch:{pid}:{run_id}"),
-        ),
-    )
-    .await
-    .map_err(|_| "Tempo esgotado ao acionar o T3 Code. Verifique lá antes de repetir.")
-    .and_then(|r| r);
-
+    let mut guard = DispatchGuard {
+        app,
+        pid,
+        id: run_id,
+        approver,
+        connection: (url.clone(), token.clone()),
+        attempted: false,
+        blocked: None,
+    };
+    let outcome = if let Err(e) = net::validate_url(&url, app.site.public.is_some()).await {
+        Err(e.1)
+    } else {
+        tokio::time::timeout(
+            Duration::from_secs(45),
+            exec_t3_start(
+                &mut guard,
+                &url,
+                &token,
+                &project,
+                &provider,
+                &prompt,
+                &format!("maracuja:dispatch:{pid}:{run_id}"),
+            ),
+        )
+        .await
+        .map_err(|_| "Tempo esgotado ao acionar o T3 Code. Verifique lá antes de repetir.")
+        .and_then(|r| r)
+    };
+    let attempted = guard.attempted;
+    let blocked = guard.blocked;
     let result = app
         .sql(move |db| {
             let tx = db.transaction()?;
@@ -1438,13 +1666,20 @@ async fn run_dispatch(app: &App, pid: i64, run_id: i64) -> Result<Value> {
                     Ok(json!({"id": run_id, "status": "running", "threadId": thread_id, "summary": summary}))
                 }
                 Err(msg) => {
+                    let status = match &blocked {
+                        Some(Error(409, _)) => "pending",
+                        Some(_) => "cancelled",
+                        None if attempted => "unknown",
+                        None => "failed",
+                    };
+                    let message = if attempted { UNCONFIRMED } else { msg };
                     tx.execute(
-                        "UPDATE t3_runs SET status='failed',summary=?,updated=? WHERE id=?",
-                        params![msg, at, run_id],
+                        "UPDATE t3_runs SET status=?,summary=?,updated=? WHERE id=?",
+                        params![status,message, at, run_id],
                     )?;
                     bump(&tx, pid)?;
                     tx.commit()?;
-                    Err(Error(502, msg))
+                    Err(blocked.unwrap_or(Error(502, message)))
                 }
             }
         })
@@ -1458,6 +1693,10 @@ pub(crate) struct DispatchReq {
     pub actor: String,
     pub direct: bool,
     pub task_id: Option<String>,
+    pub task_version: Option<u64>,
+    pub decision_refs: Option<Value>,
+    pub sender: Option<i64>,
+    pub replaces: Option<i64>,
     pub project: String,
     pub provider: String,
     pub prompt: String,
@@ -1477,42 +1716,94 @@ pub(crate) async fn enqueue_and_maybe_run(app: &App, req: DispatchReq) -> Result
             "Descreva a tarefa para o T3 Code (até 2000 caracteres).",
         ));
     }
-    let project = req.project.trim().chars().take(120).collect::<String>();
-    let provider = req.provider.trim().chars().take(64).collect::<String>();
+    let project = req.project.trim().to_owned();
+    let provider = req.provider.trim().to_owned();
+    if project.chars().count() > 120 || provider.chars().count() > 64 {
+        return Err(Error(400, "Confira o projeto e o provedor."));
+    }
     check_new_provider(&provider)?;
     let rid = if req.rid.trim().is_empty() {
         format!("t3-{}", auth::random())
     } else {
-        req.rid.trim().chars().take(96).collect()
+        if req.rid.trim().chars().count() > 96 {
+            return Err(Error(400, "requestId inválido."));
+        }
+        req.rid.trim().to_owned()
     };
+    let expected = json!([req.task_version, req.decision_refs]).to_string();
 
     let (run_id, existing_status) = app
         .sql(move |db| {
             let tx = db.transaction()?;
-            let connected = has_connection(&tx, pid)?;
-            if !connected {
-                return Err(Error(404, "Conecte o T3 Code em Integrações primeiro."));
-            }
-            if let Some(tid) = task_id.as_deref() {
-                let _ = load(&tx, pid, tid)?;
-            }
-            if let Some((id, status)) = tx
-                .query_row(
-                    "SELECT id,status FROM t3_runs WHERE pid=? AND actor=? AND rid=?",
-                    params![pid, actor, rid],
-                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-                )
-                .optional()?
-            {
+            let existing = tx.query_row(
+                "SELECT id,status, task_id IS ?4 AND project_ref=?5 AND provider=?6 AND prompt=?7
+                  AND i.replaces IS ?8 AND (i.run IS NULL OR (i.sender IS ?9 AND i.expected=?10))
+                 FROM t3_runs r LEFT JOIN t3_intents i ON i.run=r.id
+                 WHERE pid=?1 AND actor=?2 AND rid=?3",
+                params![pid, actor, rid, task_id, project, provider, prompt, req.replaces, req.sender, expected],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)),
+            ).optional()?;
+            if let Some((id, status, same)) = existing {
+                if !same {
+                    return Err(Error(409, "Este requestId já identifica outro pedido."));
+                }
                 return Ok((id, Some(status)));
             }
+            if !has_connection(&tx, pid)? {
+                return Err(Error(404, "Conecte o T3 Code em Integrações primeiro."));
+            }
+            authorize(&tx, pid, &actor, req.sender, direct, task_id.as_deref())?;
+            let request = if let Some(tid) = task_id.as_deref() {
+                let t = load(&tx, pid, tid)?;
+                let current = requests::capture(&tx, pid, &t)?;
+                let version = t["history"].as_array().map(|h| h.len() as u64);
+                // Old clients may still send simple unedited tasks. Once there
+                // is a change or an area, direct launches need an explicit basis.
+                let version_ok = match req.task_version {
+                    Some(v) => version == Some(v),
+                    None => !direct || current["revision"] == 1,
+                };
+                let rules_ok = match req.decision_refs {
+                    Some(refs) => refs == current["rules"],
+                    None => !direct || current["area"] == "",
+                };
+                if !available(&t) || !version_ok || !rules_ok {
+                    return Err(Error(409, "Confira a tarefa e as decisões atuais antes de enviar."));
+                }
+                Some(current.to_string())
+            } else {
+                None
+            };
             let at = now();
+            if let Some(previous) = req.replaces {
+                let replaced = tx.execute(
+                    "UPDATE t3_runs SET status='superseded',updated=?
+                     WHERE pid=? AND id=? AND task_id=? AND status='pending'",
+                    params![at, pid, previous, task_id],
+                )?;
+                if replaced != 1 {
+                    return Err(Error(409, "Proposta anterior indisponível."));
+                }
+            }
+            let uncertain: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM t3_runs WHERE pid=?1 AND status IN ('sending','unknown')
+                 AND (task_id=?2 OR (project_ref=?3 AND provider=?4 AND prompt=?5)))",
+                params![pid, task_id, project, provider, prompt],
+                |r| r.get(0),
+            )?;
+            if uncertain {
+                return Err(Error(409, UNCONFIRMED));
+            }
             tx.execute(
                 "INSERT INTO t3_runs(pid,task_id,actor,project_ref,provider,prompt,status,rid,created,updated)
                  VALUES(?,?,?,?,?,?,'pending',?,?,?)",
                 params![pid, task_id, actor, project, provider, prompt, rid, at, at],
             )?;
             let id = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO t3_intents(run,request,sender,direct,replaces,expected) VALUES(?,?,?,?,?,?)",
+                params![id, request, req.sender, direct, req.replaces, expected],
+            )?;
             if !direct {
                 projects::log(
                     &tx,
@@ -1533,7 +1824,7 @@ pub(crate) async fn enqueue_and_maybe_run(app: &App, req: DispatchReq) -> Result
         return Ok(json!({"id": run_id, "status": status}));
     }
     if direct {
-        run_dispatch(app, pid, run_id).await
+        run_dispatch(app, pid, run_id, None).await
     } else {
         Ok(json!({
             "id": run_id,
@@ -1627,6 +1918,10 @@ pub async fn bot(app: &App, key: Vec<u8>, body: Value) -> Result<Response> {
                         actor: format!("@{handle}"),
                         direct,
                         task_id,
+                        task_version: args["taskVersion"].as_u64(),
+                        decision_refs: args.get("decisionRefs").cloned(),
+                        sender: None,
+                        replaces: None,
                         project,
                         provider,
                         prompt,
@@ -1668,7 +1963,7 @@ pub async fn api(
 
     if matches!(
         action,
-        "connect" | "disconnect" | "grant" | "approve" | "reject" | "check"
+        "connect" | "disconnect" | "grant" | "approve" | "reject" | "dismiss" | "check"
     ) && !u.admin
     {
         return Err(DENIED);
@@ -1730,6 +2025,10 @@ pub async fn api(
                         params![pid, name_copy, url, secret, now()],
                     )?;
                 }
+                // A proposal for an old connection cannot authorize a different destination.
+                tx.execute("UPDATE t3_runs SET status='cancelled',updated=?1 WHERE status='pending'
+                    AND (pid=?2 OR (?3 AND pid NOT IN (SELECT pid FROM t3_connections)))",
+                    params![now(),pid,shared])?;
                 projects::log(&tx, pid, &actor, "Conectou", &name_copy)?;
                 bump(&tx, pid)?;
                 tx.commit()?;
@@ -1860,6 +2159,9 @@ pub async fn api(
                 .map(str::to_owned);
             let project = text(&v, "project").to_string();
             let provider = text(&v, "provider").to_string();
+            if !v["replaces"].is_null() && !u.admin {
+                return Err(DENIED);
+            }
             let rid = text(&v, "requestId").to_string();
             enqueue_and_maybe_run(
                 &app,
@@ -1868,6 +2170,10 @@ pub async fn api(
                     actor: u.name.clone(),
                     direct: true,
                     task_id,
+                    task_version: v["taskVersion"].as_u64(),
+                    decision_refs: v.get("decisionRefs").cloned(),
+                    sender: Some(u.id),
+                    replaces: v["replaces"].as_i64(),
                     project,
                     provider,
                     prompt,
@@ -1878,28 +2184,37 @@ pub async fn api(
         }
         "approve" => {
             let run_id = v["id"].as_i64().ok_or(Error(400, "Escolha o pedido."))?;
-            run_dispatch(&app, pid, run_id).await?
+            run_dispatch(&app, pid, run_id, Some(u.id)).await?
         }
-        "reject" => {
+        "reject" | "dismiss" => {
             let run_id = v["id"].as_i64().ok_or(Error(400, "Escolha o pedido."))?;
             let actor = u.name.clone();
+            let (before, after, label) = if action == "dismiss" {
+                (
+                    "unknown",
+                    "unconfirmed",
+                    "Encerrou pendência sem confirmação externa",
+                )
+            } else {
+                ("pending", "rejected", "Recusou T3 Code")
+            };
             app.sql(move |db| {
                 let tx = db.transaction()?;
                 let n = tx.execute(
-                    "UPDATE t3_runs SET status='rejected',updated=? WHERE id=? AND pid=? AND status IN ('pending','unknown')",
-                    params![now(), run_id, pid],
+                    "UPDATE t3_runs SET status=?,updated=? WHERE id=? AND pid=? AND status=?",
+                    params![after, now(), run_id, pid, before],
                 )?;
                 if n == 0 {
-                    return Err(Error(409, "Pedido já encerrado."));
+                    return Err(Error(409, "Confira o estado atual do pedido."));
                 }
-                projects::log(&tx, pid, &actor, "Recusou T3 Code", &format!("#{run_id}"))?;
+                projects::log(&tx, pid, &actor, label, &format!("#{run_id}"))?;
                 bump(&tx, pid)?;
                 tx.commit()?;
                 Ok(())
             })
             .await?;
             app.notify(pid);
-            json!({"id": run_id, "status": "rejected"})
+            json!({"id": run_id, "status": after})
         }
         "stop" | "message" => {
             let run_id = v["id"].as_i64().ok_or(Error(400, "Escolha a execução."))?;

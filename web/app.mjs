@@ -583,8 +583,8 @@ function attemptHistory(){
   status.setAttribute('role','status')
   const project=state.project.id
   const labels=lang==='en'
-    ?{assigned:'Assigned',handedOff:'Passed on',submitted:'In review',revised:'Changes requested',accepted:'Accepted',returned:'Returned',failed:'Failed'}
-    :{assigned:'Atribuída',handedOff:'Repassada',submitted:'Em revisão',revised:'Ajuste pedido',accepted:'Aceita',returned:'Devolvida',failed:'Falhou'}
+    ?{manual:'Closed manually',assigned:'Assigned',handedOff:'Passed on',submitted:'In review',revised:'Changes requested',accepted:'Accepted',returned:'Returned',failed:'Failed'}
+    :{manual:'Conclusão manual',assigned:'Atribuída',handedOff:'Repassada',submitted:'Em revisão',revised:'Ajuste pedido',accepted:'Aceita',returned:'Devolvida',failed:'Falhou'}
   const locale=lang==='en'?'en-US':'pt-BR'
   const time=new Intl.DateTimeFormat(locale,{dateStyle:'short',timeStyle:'short'})
   const fmt=new Intl.NumberFormat(locale,{maximumSignificantDigits:8})
@@ -600,9 +600,11 @@ function attemptHistory(){
         const cost=row.costUsd==null?translateStr('Custo desconhecido'):'USD '+fmt.format(row.costUsd)
         const model=row.model?[row.model,translateStr(row.modelReported?'informado':'configurado')].join(' · '):translateStr('Modelo desconhecido')
         const rule=row.sharingAtStart?'Envio ativo':'Envio pausado'
-        list.append(listRow([row.task+' · '+translateStr('Tentativa')+' '+row.number,labels[row.result]],
+        list.append(listRow([row.task+' · '+translateStr('Tentativa')+' '+row.number,[labels[row.result],row.closedBy].filter(Boolean).join(" · ")],
           [[row.tag,row.area,time.format(row.started)],[row.agent,model],[duration,cost],
-           [translateStr('Ajustes anteriores')+' · '+row.adjustments,translateStr(rule)]]))
+           [translateStr('Ajustes anteriores')+' · '+row.adjustments,translateStr(rule)],
+           ...(row.request?[['Na atribuição',requestText(row.request)]]:[]),
+           ...row.contexts.map(c=>['Contexto preparado',requestText(c)])]))
       }
       cursor=data.nextBefore
       more.hidden=!cursor
@@ -626,6 +628,45 @@ function decisionSharing(){
   formBar(button('Cancelar',()=>dialog.close()),button(enabled?'Pausar envio':'Retomar envio',
     e=>saveAccess({action:'shareDecisions',enabled:!enabled},e.currentTarget),'main'))
 }
+function dashboard(title){
+  const wrap=el('div','','dashWrap'),head=el('div','','dashHead'),left=el('div','','dashTitle')
+  const box=el('div'),stats=el('div','','dashStats'),ops=el('div','','dashOps'),f=fruit()
+  box.append(el('h1',title),stats)
+  left.append(f,box)
+  head.append(left,ops)
+  head.onpointerenter=e=>f.spin(e.pointerType==='mouse')
+  head.onpointerleave=()=>f.spin(false)
+  wrap.append(head)
+  return [wrap,stats,ops]
+}
+function cardGrid(wrap,title,count,action,empty,hint){
+  const sec=el('section','','dashSec'),head=el('div','','dashSecHead'),h=el('h2',title)
+  if(count!=null)h.append(' ',el('span',count))
+  if(hint){
+    const box=el('div')
+    box.append(h,note(hint))
+    head.append(box)
+  }else head.append(h)
+  if(action)head.append(action)
+  const grid=el('div','',empty?'emptyCard':'cardGrid')
+  if(empty)grid.append(fruit(),el('span',empty))
+  sec.append(head,grid)
+  wrap.append(sec)
+  return grid
+}
+function panelCard(title,info,cls='',icon=fruit()){
+  const card=el('article','','uCard '+cls),top=el('div','','uCardHead'),name=el('div','','uCardName')
+  const chips=el('div','','chips'),ops=el('div','','cardOps')
+  name.append(el('b',title),info instanceof Node?info:el('small',info))
+  if(icon)top.append(icon)
+  top.append(name)
+  card.append(top)
+  if(icon?.spin){
+    card.onpointerenter=()=>icon.spin(true)
+    card.onpointerleave=()=>icon.spin(false)
+  }
+  return {card,top,chips,ops}
+}
 function accessPage(){
   const {directory,invitations=[],log=[]}=state.project
   const members=[{name:state.name,role:'admin'},...directory.filter(p=>p.role)]
@@ -643,83 +684,39 @@ function accessPage(){
     catch(e){showError(e.message);b.disabled=false}
   },'pillBtn sm dangerBtn')
   return [['access-dash',JSON.stringify([projectName(),members,others,invitations,log.length,state.avatars,state.project.shareDecisions]),()=>{
-    const wrap=el('div','','dashWrap')
-    const head=el('div','','dashHead')
-    const left=el('div','','dashTitle')
-    const f=fruit()
-    left.append(f)
-    const tBox=el('div')
-    tBox.append(el('h1','Acessos · '+projectName()))
-    const stats=el('div','','dashStats')
+    const [wrap,stats,ops]=dashboard('Acessos · '+projectName())
     stats.append(el('span',members.length+(members.length===1?' pessoa':' pessoas'),'chip m'),
       el('span',invitations.length+(invitations.length===1?' convite pendente':' convites pendentes'),'chip m'))
-    tBox.append(stats)
-    left.append(tBox)
-    const ops=el('div','','dashOps')
     ops.append(
       button('Renomear projeto',()=>projectForm(true),'pillBtn'),
       button(state.project.shareDecisions?'Decisões do projeto':'Decisões pausadas',decisionSharing,'pillBtn'),
       button('Histórico ('+log.length+')',openAccessLogs,'pillBtn'),
       button('+ Convidar',()=>accessForm(),'pillBtn primary')
     )
-    head.append(left,ops)
-    head.onpointerenter=e=>f.spin(e.pointerType==='mouse')
-    head.onpointerleave=()=>f.spin(false)
 
-    const pSec=el('section','','dashSec')
-    const pHead=el('div','','dashSecHead')
-    const pH2=el('h2','Pessoas ');pH2.append(el('span',String(members.length)))
-    pHead.append(pH2,...(others.length?[button('+ Incluir quem já tem conta',include,'pillBtn sm soft')]:[]))
-    const pGrid=el('div','','cardGrid')
+    const people=cardGrid(wrap,'Pessoas',members.length,others.length&&button('+ Incluir quem já tem conta',include,'pillBtn sm soft'))
     for(const p of members){
-      const card=el('article','','uCard v'+variety(p.name))
-      const top=el('div','','uCardHead')
       const av=el('span','','uCardAvatar')
       if(state.avatars?.[p.name]){const img=el('img');img.src=state.avatars[p.name];img.alt='';av.append(img)}
       else av.append(mark(p.name))
-      const nm=el('div','','uCardName')
-      nm.append(el('b',p.name),el('small',p.name===state.name?'Você neste projeto':'Acesso restrito a este projeto'))
-      top.append(av,nm)
-      const chips=el('div','','chips')
+      const {card,chips,ops}=panelCard(p.name,p.name===state.name?'Você neste projeto':'Acesso restrito a este projeto','v'+variety(p.name),av)
       const roleCls=p.role==='admin'?'y':p.proposals?'g':p.role==='viewer'?'m':''
       chips.append(el('span',memberRole(p),'chip '+roleCls))
-      card.append(top,chips)
+      card.append(chips)
       if(p.role!=='admin'){
-        const cOps=el('div','','cardOps')
-        cOps.append(button('Editar acesso',()=>accessForm(p),'pillBtn sm'))
-        card.append(cOps)
+        ops.append(button('Editar acesso',()=>accessForm(p),'pillBtn sm'))
+        card.append(ops)
       }
-      pGrid.append(card)
+      people.append(card)
     }
-    pSec.append(pHead,pGrid)
-
-    const iSec=el('section','','dashSec')
-    const iHead=el('div','','dashSecHead')
-    const iH2=el('h2','Convites pendentes ');iH2.append(el('span',String(invitations.length)))
-    iHead.append(iH2)
-    if(!invitations.length){
-      const empty=el('div','','emptyCard')
-      empty.append(fruit(),el('span','Nenhum convite pendente. Clique em + Convidar para trazer alguém para este projeto.'))
-      iSec.append(iHead,empty)
-    }else{
-      const iGrid=el('div','','cardGrid')
-      for(const row of invitations){
-        const card=el('article','','uCard')
-        const top=el('div','','uCardHead')
-        const nm=el('div','','uCardName')
-        nm.append(el('b',row.email),el('small','Válido até '+dayMonth(new Date(row.expires*1000))))
-        top.append(fruit(),nm)
-        const chips=el('div','','chips')
-        chips.append(el('span',memberRole(row),'chip w'))
-        const cOps=el('div','','cardOps')
-        cOps.append(cancel(row))
-        card.append(top,chips,cOps)
-        iGrid.append(card)
-      }
-      iSec.append(iHead,iGrid)
+    const invites=cardGrid(wrap,'Convites pendentes',invitations.length,null,!invitations.length&&'Nenhum convite pendente. Clique em + Convidar para trazer alguém para este projeto.')
+    for(const row of invitations){
+      const {card,chips,ops}=panelCard(row.email,'Válido até '+dayMonth(new Date(row.expires*1000)))
+      chips.append(el('span',memberRole(row),'chip w'))
+      ops.append(cancel(row))
+      card.append(chips,ops)
+      invites.append(card)
     }
-
-    wrap.append(head,pSec,iSec)
     return wrap
   }]]
 }
@@ -999,7 +996,7 @@ async function refresh(){
   renderProjectMenu()
   setText($('#currentProject'),projectName())
   $('[data-view=access]').hidden=$('[data-view=github]').hidden=!state.admin
-  const t3Pending=(state.t3?.runs||[]).filter(r=>r.status==='pending').length
+  const t3Pending=(state.t3?.runs||[]).filter(needsReview).length
   const queue=(state.integrations?.queue.length||0)+t3Pending
   const pending=state.project.requests.filter(b=>b.phase===(state.admin?'pending':'ready')).length
   for(const [id,n] of [['gitCount',queue],['requestCount',pending],['menuCount',queue+pending]]){
@@ -1470,7 +1467,7 @@ const stage=el('p')
 stage.role='status'
 const proposalsOf=t=>t.history.filter(e=>e.action==='submit')
 const askedBefore=(t,proposal)=>t.history.slice(0,t.history.indexOf(proposal)).findLast(e=>e.action==='revise')
-const proposalKey=t=>t.id+'/'+proposalsOf(t).length+'/'+JSON.stringify(state.evidence?.[t.id]||null)
+const proposalKey=t=>(state.stale?.[t.id]||'')+t.id+'/'+proposalsOf(t).length+'/'+JSON.stringify(state.evidence?.[t.id]||null)
 function openTask(id,number=0){
   const task=state.tasks.find(t=>t.id===id)
   if(!task)return
@@ -1579,13 +1576,14 @@ function historyLines(t,shown){
     if(e.action==='submit')count++
     const planner=e.action==='start'&&plan(events.slice(index).find(x=>x.attempt===e.attempt&&['submit','failed'].includes(x.action))?.actor||t.agent||'agente')
     const phrase={create:'pediu'+(channel?' em ':''),edit:'editou o cartão',delegate:'passou para '+e.note,start:'pediu um plano ao '+planner,submit:'entregou a '+count+'ª proposta',
-      revise:'pediu ajuste',failed:'não conseguiu concluir',take:'pegou',return:'devolveu',approve:'aprovou',complete:'concluiu'}[e.action]
-    const quote=['revise','failed'].includes(e.action)&&!shown.includes(e)&&e.note
+      revise:'pediu ajuste',failed:'não conseguiu concluir',take:'pegou',return:'devolveu',approve:e.kind==='plan'?'aprovou o plano':'aprovou a entrega',t3:'iniciou uma execução',complete:'concluiu manualmente'}[e.action]
+    const quote=['revise','failed','edit','t3'].includes(e.action)&&!shown.includes(e)&&e.note
     const place=e.action==='create'&&channel
     return ['event-'+index,JSON.stringify([who,phrase,quote,place,e.created]),()=>{
       const line=el('li')
       if(quote)line.append(el('q',quote))
       line.append(who+' '+phrase)
+      if(e.context?.length)line.append(' com '+e.context.map(id=>'#'+id).join(', '))
       if(place)line.append(button('#'+place,()=>openOrigin(t)))
       if(e.created)line.append(', ',ageLabel(e.created,'date'))
       return line
@@ -1633,7 +1631,7 @@ function toggleTaskEdit(open){
     if(!nextText)return area.focus()
     const nextTag=new FormData(form).get('tag')
     saveBtn.disabled=true
-    await act('edit',{text:nextText,tag:nextTag,area:taskArea.input.value})
+    await act('edit',{version:t.history.length,text:nextText,tag:nextTag,area:taskArea.input.value})
     if(sheet){
       saveBtn.disabled=false
       if(!$('#problem').textContent){
@@ -1674,6 +1672,40 @@ function reviewEvidence(proposal,evidence){
     line(run.current,'Atual')
   }
   return box
+}
+function ruleRefs(t){
+  return state.project.shareDecisions&&t.area?currentRules()
+    .filter(d=>!d.revoked&&d.area.toLowerCase()===t.area.toLowerCase())
+    .map(d=>[d.task,d.origin,d.version]):[]
+}
+const currentRequest=t=>({revision:t.requestRevision||1,title:t.title,area:t.area,adjustment:lastEvent(t,'revise')?.note,rules:ruleRefs(t)})
+function requestText(r){
+  return ['r'+r.revision,r.area,r.title,r.adjustment,...r.rules.map(([id,n,v])=>id+' #'+n+' v'+v)].filter(Boolean).join(' · ')
+}
+function planners(t,refs,isolated){
+  const block=section('Pedir só um plano')
+  const rows=[]
+  function ready(messages){
+    const choices=messages.map(m=>{
+      const pick=checkbox(m.text,false,m.author)
+      pick.label.translate=false
+      rows.push(pick.label)
+      return [m.id,pick.input]
+    })
+    if(rows.length){
+      const list=el('div','','lines')
+      list.append(...rows)
+      block.append(note('Marque os trechos do fio que o planejador deve receber.'),list)
+    }
+    block.append(...state.agents.map(agent=>optionRow(plan(agent),'','Pedir plano','Pedir plano ao '+plan(agent),
+      ()=>act('start',{agent,decisionRefs:refs,context:choices.filter(([,c])=>c.checked).map(([id])=>id)}))),
+      note('O título e o último ajuste vão para o provedor. Pode ter custo.'+(refs.length?' Inclui as decisões ativas da área.':'')+(isolated?' Use um agente isolado, sem acesso a arquivos sensíveis.':'')))
+  }
+  if(!t.replyTo)ready([])
+  else api('messages/'+t.source+'/context').then(({messages})=>{
+    if(block.isConnected)ready(messages.slice(0,-1))
+  }).catch(()=>block.append(note('Fio indisponível. Confira o pedido antes de continuar.'),button('Usar só o cartão',e=>{e.currentTarget.remove();ready([])})))
+  return block
 }
 function drawSheet(){
   const t=sheet.task,status=statusOf(t)
@@ -1716,17 +1748,27 @@ function drawSheet(){
     box.append(scene(2,'loop'),el('p',holder(t)+' está escrevendo o plano.','text'))
     return section('Proposta',box)
   }])
+  const issue=latest&&state.stale?.[t.id]
+  if(issue)items.push(['stale',issue,()=>status==='working'
+    ?section('Atribuição desatualizada',note(issue+' Devolva a tarefa e atribua de novo.'))
+    :section('Proposta desatualizada',note(issue+' Peça um ajuste para validar de novo.'))])
   const evidence=latest?(status==='review'?state.evidence?.[t.id]:lastEvent(t,'approve')?.evidence):null
-  if(proposal)items.push(['proposal',JSON.stringify([number,evidence]),()=>{
+  if(proposal)items.push(['proposal',JSON.stringify([number,evidence,issue]),()=>{
     const content=[]
     if(asked){
       const line=el('p','','asked')
       line.append(el('b',asked.actor),' pediu ajuste: “'+asked.note+'”')
       content.push(line)
     }
+    if(proposal.request){
+      const receipt=disclosure(proposal.kind==='plan'?'Pedido do plano':'Pedido da entrega',note(requestText(proposal.request)))
+      receipt.open=!!issue||proposal.request.title!==t.title
+      content.push(receipt)
+    }
     const end=el('span')
     end.id='proposalEnd'
     content.push(el('p',proposal.note,'text'+(proposal.note.length>400?' long':'')))
+    if(proposal.checks)content.push(section('Critérios · relato do agente',...proposal.checks.map(c=>el('p',c.criterion+' · '+(c.evidence||'Sem prova'),'text'))))
     if(proposal.test||(proposal.actor.startsWith('@')&&(t.area||t.url)))content.push(reviewEvidence(proposal,evidence))
     content.push(end)
     return update(section(proposal.actor==='GitHub'?'Aviso do GitHub':'Proposta de '+plan(proposal.actor),...content))
@@ -1740,17 +1782,15 @@ function drawSheet(){
       ...bots.map(([handle,info])=>optionRow(handle,info,'Passar','Passar para '+handle,()=>act('delegate',{agent:handle}))),
       el('p','O bot recebe uma menção no canal e a entrega volta para revisão.','note after'))])
     const isolated=state.agents.some(a=>a==='OpenBot'||state.transports?.[a]==='MCP')
-    if(state.agents.length)items.push(['planners',JSON.stringify([state.agents,isolated]),()=>section('Pedir só um plano',
-      ...state.agents.map(a=>optionRow(plan(a),'','Pedir plano','Pedir plano ao '+plan(a),()=>act('start',{agent:a}))),
-      el('p','O título e o último ajuste vão para o provedor. Pode ter custo.'+(isolated?' Use um agente isolado, sem acesso a arquivos sensíveis.':''),'note after'))])
+    const refs=ruleRefs(t)
+    if(state.agents.length)items.push(['planners',JSON.stringify([state.agents,isolated,refs,t.history.length]),()=>planners(t,refs,isolated)])
   }
-  if(state.t3?.connected&&!readOnly()&&['queued','working'].includes(status)){
-    const linked=(state.t3.runs||[]).filter(r=>r.taskId===t.id)
-    items.push(['t3-task',JSON.stringify(linked),()=>section('T3 Code',
-      ...linked.slice(0,3).map(r=>listRow(['#'+r.id+(r.threadId?' · '+r.threadId:''),r.summary||r.status],[[r.provider||r.actor,r.status]],
-        r.status==='running'&&r.threadId&&button('Parar',e=>t3Action(e.currentTarget,{action:'stop',id:r.id},null,'Thread interrompida.')))),
-      button('Rodar no T3 Code',()=>t3DispatchModal(t),'main'))])
-  }
+  const linked=(state.t3?.runs||[]).filter(r=>r.taskId===t.id)
+  const canRun=state.t3?.connected&&state.project.proposals&&['queued','working'].includes(t.status)
+  if(canRun||linked.length)items.push(['t3-task',JSON.stringify([linked,canRun,t.history.length]),()=>section('T3 Code',
+    ...linked.map(r=>listRow(['#'+r.id,r.stale||runLabel(r)],[[r.provider||r.actor,r.threadId]],
+      button('Ver execução',()=>inspectT3(r)))),
+    canRun&&!linked.some(uncertain)&&button('Rodar no T3 Code',()=>t3DispatchModal(sheet.task),'main'))])
   fill(sheet.column,items)
   if(proposal)update($('#proposalEnd').parentNode)
   sheet.column.hidden=!items.length
@@ -1798,10 +1838,11 @@ function drawBar(t,status,total,latest){
   }else if(waiting){
     const proof=state.evidence?.[t.id]
     const stale=proof&&proof.head!==proposalsOf(t).at(-1)?.sha
-    text=stale?['PR alterado · nova prova necessária']:['Aguardando decisão ',age()]
+    const issue=state.stale?.[t.id]
+    text=issue?['Proposta desatualizada']:stale?['PR alterado · nova prova necessária']:['Aguardando decisão ',age()]
     buttons=[add('edit',sheet.editForm?'Fechar edição':'Editar',()=>toggleTaskEdit()),
       add('adjust','Pedir ajuste',()=>openAdjust(sheet.task)),
-      ...(!read?[add('rest','Ver restante',showRest,'main')]:stale?[]:[add('approve','Aprovar e concluir',()=>act('approve'),'main')])]
+      ...(!read?[add('rest','Ver restante',showRest,'main')]:stale||issue?[]:[add('approve','Aprovar e concluir',()=>act('approve'),'main')])]
   }else if(status==='queued'){
     text=['Na fila ',age()]
     buttons=[add('edit',sheet.editForm?'Fechar edição':'Editar',()=>toggleTaskEdit()),add('complete','Concluir',()=>act('complete')),add('take','Pegar',()=>act('take'),'main')]
@@ -1810,11 +1851,11 @@ function drawBar(t,status,total,latest){
     text=['Com '+holder(t)+' ',age()]
     buttons=[add('edit',sheet.editForm?'Fechar edição':'Editar',()=>toggleTaskEdit()),add('return','Devolver',()=>act('return')),add('complete','Concluir',()=>act('complete'),'main')]
   }else if(sheet.approved){
-    text=['Aprovada e concluída agora']
+    text=[lastEvent(t,'approve')?.kind==='plan'?'Plano aceito · sem execução':'Aprovada e concluída agora']
     art=sheet.served??=scene(3,'once')
     if(next)buttons=[add('next','Próxima em revisão',()=>openTask(next))]
   }else{
-    text=['Concluída ',age('day')]
+    text=lastEvent(t,'approve')?.kind==='plan'?['Plano aceito · sem execução']:['Concluída ',age('day')]
     buttons=[add('edit',sheet.editForm?'Fechar edição':'Editar',()=>toggleTaskEdit())]
   }
   stage.replaceChildren(...text)
@@ -2970,7 +3011,7 @@ function profileFields(presets,current,platform){
     rules.input.value=found.rules
     tone.input.value=found.tone
   }
-  if(!current?.role&&!current?.rules)applyPreset()
+  if(!current)applyPreset()
   presetSel.onchange=applyPreset
   wrap.append(presetLabel,role.label,rules.label,tone.label,limit.label)
   return {
@@ -3791,123 +3832,58 @@ function agentsPage(){
   const waiting=requests.filter(b=>admin&&b.phase==='pending')
   const otherReqs=requests.filter(b=>!waiting.includes(b))
   const sections=[['agents-dash',JSON.stringify([bots,requests,squads,namesVersion,admin,proposals]),()=>{
-    const wrap=el('div','','dashWrap')
-    const head=el('div','','dashHead')
-    const left=el('div','','dashTitle')
-    const f=fruit()
-    left.append(f)
-    const tBox=el('div')
-    tBox.append(el('h1','Agentes'))
-    const stats=el('div','','dashStats')
+    const [wrap,stats,ops]=dashboard('Agentes')
     stats.append(el('span',bots.length+(bots.length===1?' bot ativo':' bots ativos'),'chip m'),
       el('span',squads.length+(squads.length===1?' equipe':' equipes'),'chip m'))
-    tBox.append(stats)
-    left.append(tBox)
-    const ops=el('div','','dashOps')
     if(admin&&bots.length)ops.append(button('+ Nova equipe',()=>squadForm(),'pillBtn'))
     if(proposals)ops.append(button(admin?'+ Conectar bot':'+ Solicitar bot',()=>addBot(),'pillBtn primary'))
-    head.append(left,ops)
-    head.onpointerenter=e=>f.spin(e.pointerType==='mouse')
-    head.onpointerleave=()=>f.spin(false)
-    wrap.append(head)
 
     if(waiting.length){
-      const rSec=el('section','','dashSec')
-      const rH2=el('h2','Pedidos de acesso ');rH2.append(el('span',String(waiting.length)))
-      const rGrid=el('div','','cardGrid')
+      const grid=cardGrid(wrap,'Pedidos de acesso',waiting.length)
       for(const bot of waiting){
-        const card=el('article','','uCard reqCard')
-        const nm=el('div','','uCardName')
-        nm.append(el('b','@'+bot.handle),el('small',bot.platform+' · pedido por '+bot.owner))
-        const top=el('div','','uCardHead')
-        top.append(fruit(),nm)
-        const cOps=el('div','','cardOps')
-        cOps.append(button('Analisar pedido',()=>reviewBot(bot),'main'))
-        card.append(top,el('p',(bot.displayName||'Bot')+(bot.board?' com canal e tarefas.':' só no canal.'),'note'),cOps)
-        rGrid.append(card)
+        const {card,ops}=panelCard('@'+bot.handle,bot.platform+' · pedido por '+bot.owner,'reqCard')
+        ops.append(button('Analisar pedido',()=>reviewBot(bot),'main'))
+        card.append(note((bot.displayName||'Bot')+(bot.board?' com canal e tarefas.':' só no canal.')),ops)
+        grid.append(card)
       }
-      rSec.append(el('div','','dashSecHead'),rGrid)
-      rSec.firstChild.append(rH2)
-      wrap.append(rSec)
     }
-
-    const bSec=el('section','','dashSec')
-    const bHead=el('div','','dashSecHead')
-    const bH2=el('h2','Bots conectados ');bH2.append(el('span',String(bots.length)))
-    bHead.append(bH2)
-    if(!bots.length&&!otherReqs.length){
-      const empty=el('div','','emptyCard')
-      empty.append(fruit(),el('span',proposals?'Conecte um bot do Grok Bot, OpenBot, harness MCP ou chave de API para trabalhar junto no canal.':'Nenhum bot conectado a este projeto.'))
-      bSec.append(bHead,empty)
-    }else{
-      const bGrid=el('div','','cardGrid')
-      for(const bot of bots)bGrid.append(botCard(bot))
-      for(const req of otherReqs){
-        const card=el('article','','uCard')
-        const status={pending:'Aguardando aprovação',ready:'Aprovado, falta gerar chave',denied:'Recusado'}[req.phase]
-        const top=el('div','','uCardHead')
-        const nm=el('div','','uCardName')
-        nm.append(el('b','@'+req.handle),el('small',req.platform+' · '+req.owner))
-        card.dataset.entity='request-'+req.handle
-        top.append(fruit(),nm)
-        const chips=el('div','','chips')
-        chips.append(el('span',status,'chip w'),el('span',req.board?'Canal e tarefas':'Só canal','chip m'))
-        const cOps=el('div','','cardOps')
-        if(req.phase==='ready'&&req.owner===state.name)cOps.append(button('Gerar chave',e=>changeBot({action:'claim',handle:req.handle,platform:req.platform},e.currentTarget),'pillBtn sm primary'))
-        cOps.append(button(req.phase==='denied'?'Dispensar':'Cancelar',e=>{
-          if(confirm('Encerrar a solicitação de @'+req.handle+'?'))changeBot({action:'revoke',handle:req.handle},e.currentTarget)
-        },'pillBtn sm dangerBtn'))
-        card.append(top,chips,cOps)
-        bGrid.append(card)
-      }
-      bSec.append(bHead,bGrid)
+    const bGrid=cardGrid(wrap,'Bots conectados',bots.length,null,!bots.length&&!otherReqs.length&&
+      (proposals?'Conecte um bot do Grok Bot, OpenBot, harness MCP ou chave de API para trabalhar junto no canal.':'Nenhum bot conectado a este projeto.'))
+    for(const bot of bots)bGrid.append(botCard(bot))
+    for(const req of otherReqs){
+      const status={pending:'Aguardando aprovação',ready:'Aprovado, falta gerar chave',denied:'Recusado'}[req.phase]
+      const {card,chips,ops}=panelCard('@'+req.handle,req.platform+' · '+req.owner)
+      card.dataset.entity='request-'+req.handle
+      chips.append(el('span',status,'chip w'),el('span',req.board?'Canal e tarefas':'Só canal','chip m'))
+      if(req.phase==='ready'&&req.owner===state.name)ops.append(button('Gerar chave',e=>changeBot({action:'claim',handle:req.handle,platform:req.platform},e.currentTarget),'pillBtn sm primary'))
+      ops.append(button(req.phase==='denied'?'Dispensar':'Cancelar',e=>{
+        if(confirm('Encerrar a solicitação de @'+req.handle+'?'))changeBot({action:'revoke',handle:req.handle},e.currentTarget)
+      },'pillBtn sm dangerBtn'))
+      card.append(chips,ops)
+      bGrid.append(card)
     }
-    wrap.append(bSec)
-
     if(admin||squads.length){
-      const sSec=el('section','','dashSec')
-      const sHead=el('div','','dashSecHead')
-      const sH2=el('h2','Equipes ');sH2.append(el('span',String(squads.length)))
-      const sTitle=el('div')
-      sTitle.append(sH2,el('p','Digite @ no canal e escolha a equipe para mencionar todos os seus bots.','note'))
-      sHead.append(sTitle,...(admin&&bots.length?[button('+ Nova equipe',()=>squadForm(),'pillBtn sm')]:[]))
-      if(!squads.length){
-        const empty=el('div','','emptyCard')
-        empty.append(fruit(),el('span','Crie uma equipe para chamar vários bots juntos no canal com um clique.'))
-        sSec.append(sHead,empty)
-      }else{
-        const sGrid=el('div','','cardGrid')
-        for(const squad of squads){
-          const card=el('article','','uCard')
-          const top=el('div','','uCardHead')
-          const f2=fruit()
-          const nm=el('div','','uCardName')
-          const tag=squadTag(squad.name)
-          nm.append(el('b','@'+tag),el('small',squad.handles.length+(squad.handles.length===1?' bot':' bots')))
-          top.append(f2,nm)
-          card.onpointerenter=()=>f2.spin(true)
-          card.onpointerleave=()=>f2.spin(false)
-          const chips=el('div','','chips')
-          for(const h of squad.handles){
-            const c=el('span','','chip')
-            c.append(mark('@'+h),el('span','@'+h))
-            chips.append(c)
-          }
-          const cOps=el('div','','cardOps')
-          if(!readOnly()){
-            const call=button('Mencionar equipe',()=>mention(tag,true),'pillBtn sm soft')
-            call.ariaLabel='Mencionar equipe '+squad.name
-            cOps.append(call)
-          }
-          if(admin)cOps.append(button('Editar',()=>squadForm(squad),'pillBtn sm'))
-          card.append(top,chips,cOps)
-          sGrid.append(card)
+      const grid=cardGrid(wrap,'Equipes',squads.length,admin&&bots.length&&button('+ Nova equipe',()=>squadForm(),'pillBtn sm'),
+        !squads.length&&'Crie uma equipe para chamar vários bots juntos no canal com um clique.',
+        'Digite @ no canal e escolha a equipe para mencionar todos os seus bots.')
+      for(const squad of squads){
+        const tag=squadTag(squad.name)
+        const {card,chips,ops}=panelCard('@'+tag,squad.handles.length+(squad.handles.length===1?' bot':' bots'))
+        for(const h of squad.handles){
+          const c=el('span','','chip')
+          c.append(mark('@'+h),el('span','@'+h))
+          chips.append(c)
         }
-        sSec.append(sHead,sGrid)
+        if(!readOnly()){
+          const call=button('Mencionar equipe',()=>mention(tag,true),'pillBtn sm soft')
+          call.ariaLabel='Mencionar equipe '+squad.name
+          ops.append(call)
+        }
+        if(admin)ops.append(button('Editar',()=>squadForm(squad),'pillBtn sm'))
+        card.append(chips,ops)
+        grid.append(card)
       }
-      wrap.append(sSec)
     }
-
     return wrap
   }]]
   if(admin&&projectId===1&&state.agents.length){
@@ -4326,8 +4302,8 @@ async function t3Action(b,data,finish,done){
     await refresh()
     if(!finish)form.close()
     else if(form.free())finish(res)
-    if(done)showToast(done)
-  }catch(e){form.fail(e.message)}
+    if(done)showToast(uncertain(res)?runLabel(res):done)
+  }catch(e){form.fail(e.message);await refresh().catch(()=>{})}
   finally{b.disabled=false}
 }
 function t3ConnectModal(){
@@ -4368,201 +4344,133 @@ function t3GrantsModal(){
     ...(rows.length?rows:[note('Conecte um bot ao projeto primeiro.')]))
   formBar(button('Concluir',()=>dialog.close(),'main'))
 }
-function t3DispatchModal(task=null){
+const uncertain=r=>['sending','unknown'].includes(r.status)
+const runLabel=r=>({unknown:'Confirmação pendente',unconfirmed:'Encerrada sem confirmação',pending:'Aguardando decisão',running:'Início confirmado',sending:'Enviando',rejected:'Recusada',superseded:'Substituída',failed:'Falhou',stopped:'Interrompida',cancelled:'Cancelada'})[r.status]||r.status
+const needsReview=r=>r.status==='pending'||r.status==='unknown'
+function t3DispatchModal(task=null,old){
+  const requestId=crypto.randomUUID(),decisionRefs=task&&ruleRefs(task)
   const prompt=formField('Instrução para o T3 Code',task?task.id+': '+task.title:'','Descreva a tarefa de código','textarea')
   const project=formField('Projeto no T3 Code (opcional)','','Em branco, novas conversas usam o Scratch do T3 Code')
   const provider=formField('Agente / modelo (opcional)','','Ex. claude, codex, opencode ou nome do modelo')
-  modal('T3 Code',task?'Rodar '+task.id+' no T3 Code':'Nova execução no T3 Code',prompt,project,provider)
+  if(old){
+    project.input.value=old.project
+    provider.input.value=old.provider
+  }
+  modal('T3 Code',task?'Rodar '+task.id+' no T3 Code':'Nova execução no T3 Code',
+    old&&section('Substitui #'+old.id,note(old.prompt)),task&&note(requestText(currentRequest(task))),prompt,project,provider)
   formBar(submitButton('Iniciar no T3 Code',b=>t3Action(b,{
-    action:'dispatch',prompt:prompt.input.value,taskId:task?.id||'',project:project.input.value,provider:provider.input.value,requestId:crypto.randomUUID()
+    action:'dispatch',prompt:prompt.input.value,taskId:task?.id||'',project:project.input.value,provider:provider.input.value,requestId,taskVersion:task?.history.length,decisionRefs,replaces:old?.id
   },null,'Execução enviada ao T3 Code.')))
   prompt.input.focus()
 }
 function inspectT3(run){
-  const pending=run.status==='pending'
+  const pending=state.admin&&run.status==='pending',unknown=run.status==='unknown'
+  const task=state.tasks.find(t=>t.id===run.taskId)
+  const active=state.project.proposals&&run.status==='running'&&run.threadId
   const msg=formField('Enviar instrução para a thread','','Mensagem de acompanhamento')
-  modal('T3 Code · #'+run.id,pending?'Aprovar execução no T3 Code':'Execução #'+run.id,
-    el('p',run.actor+' · '+(run.provider||'agente padrão')+(run.project?' · '+run.project:''),'note'),
+  modal('T3 Code · #'+run.id,run.stale?'Proposta desatualizada':pending?'Aprovar execução no T3 Code':'Execução #'+run.id,
+    note([run.actor,run.provider,run.project,run.threadId,run.approvedBy&&'Autorizada por '+run.approvedBy].filter(Boolean).join(' · ')),
+    run.request&&section(run.taskId,note(requestText(run.request))),
+    run.stale&&section(run.stale,task&&note(requestText(currentRequest(task)))),
     section('Prompt',el('p',run.prompt,'text')),
-    run.summary&&section('Status ('+run.status+')',el('p',run.summary,'text')),
-    run.status==='running'&&run.threadId&&section('Controlar thread '+run.threadId,msg.label,button('Enviar instrução',e=>t3Action(e.currentTarget,{action:'message',id:run.id,text:msg.input.value},null,'Instrução enviada.'))))
-  formBar(pending?'Aguardando decisão':run.status,
-    pending&&button('Recusar',e=>t3Action(e.currentTarget,{action:'reject',id:run.id},null,'Pedido recusado.'),'act'),
-    pending&&button('Aprovar e rodar',e=>t3Action(e.currentTarget,{action:'approve',id:run.id},null,'Execução iniciada no T3 Code.'),'main'),
-    run.status==='running'&&run.threadId&&button('Parar thread',e=>t3Action(e.currentTarget,{action:'stop',id:run.id},null,'Thread interrompida.')))
+    unknown?note('Confira o T3 Code. A confirmação se perdeu. Não reenvie.'):run.summary&&section(runLabel(run),el('p',run.summary,'text')),
+    active&&section('Controlar thread',msg.label,button('Enviar instrução',e=>t3Action(e.currentTarget,{action:'message',id:run.id,text:msg.input.value},null,'Instrução enviada.'))))
+  formBar(runLabel(run),
+    (pending||state.admin&&unknown)&&button(unknown?'Encerrar pendência':'Recusar',e=>{
+      if(!unknown||confirm('Conferiu no T3 Code? Encerrar aqui não cancela uma execução externa.'))t3Action(e.currentTarget,{action:unknown?'dismiss':'reject',id:run.id},null,'Pedido encerrado.')
+    }),
+    pending&&(run.stale?['queued','working'].includes(task?.status)&&button('Reformular',()=>t3DispatchModal(task,run),'main'):
+      button('Aprovar e rodar',e=>t3Action(e.currentTarget,{action:'approve',id:run.id},null,'Execução iniciada no T3 Code.'),'main')),
+    active&&button('Parar thread',e=>t3Action(e.currentTarget,{action:'stop',id:run.id},null,'Thread interrompida.')))
   if(pending)$('#decide').classList.add('wait')
 }
 function gitPage(){
   if(!state.admin)return []
   const {account,shared,repos,oauth,apps,grants,queue}=state.integrations
   const t3=state.t3||{connected:false,grants:[],runs:[]}
-  const t3Queue=t3.runs.filter(r=>r.status==='pending')
+  const t3Queue=t3.runs.filter(needsReview)
   const ready=oauth||apps.length||repos.length,fresh=!shared&&!ready
   const totalApprovals=queue.length+t3Queue.length
   return [['git-dash',JSON.stringify([projectName(),account,shared,repos,grants,queue,t3,state.github]),()=>{
-    const wrap=el('div','','dashWrap')
-    const head=el('div','','dashHead')
-    const left=el('div','','dashTitle')
-    const f=fruit()
-    left.append(f)
-    const tBox=el('div')
-    tBox.append(el('h1','Integrações · '+projectName()))
-    const stats=el('div','','dashStats')
+    const [wrap,stats,ops]=dashboard('Integrações · '+projectName())
     stats.append(el('span',repos.length+(repos.length===1?' repositório':' repositórios'),'chip m'),
       el('span',t3.connected?'T3 Code conectado':'T3 Code não conectado','chip '+(t3.connected?'g':'m')),
       ...(totalApprovals?[el('span',totalApprovals+(totalApprovals===1?' aprovação pendente':' aprovações pendentes'),'chip y')]:[]))
-    tBox.append(stats)
-    left.append(tBox)
-    const ops=el('div','','dashOps')
     ops.append(button('Opções do servidor',gitServer,'pillBtn'))
     if(account)ops.append(gitButton('+ Escolher repositórios','pick','pillBtn primary'))
     else if(t3.connected)ops.append(button('+ Nova execução T3',()=>t3DispatchModal(),'pillBtn primary'))
     else ops.append(button('+ Conectar T3 Code',t3ConnectModal,'pillBtn primary'))
-    head.append(left,ops)
-    head.onpointerenter=e=>f.spin(e.pointerType==='mouse')
-    head.onpointerleave=()=>f.spin(false)
-    wrap.append(head)
 
     if(totalApprovals){
-      const aSec=el('section','','dashSec')
-      const aHead=el('div','','dashSecHead')
-      const aH2=el('h2','Aprovações pendentes ');aH2.append(el('span',String(totalApprovals)))
-      aHead.append(aH2)
-      const aGrid=el('div','','cardGrid')
+      const grid=cardGrid(wrap,'Aprovações pendentes',totalApprovals)
       for(const item of queue){
-        const card=el('article','','uCard reqCard')
-        const top=el('div','','uCardHead')
-        const nm=el('div','','uCardName')
         const summary=el('small',item.repo+' · pedido '+item.id+' de '+item.actor+' ')
         summary.append(ageLabel(item.created,'ago'))
-        nm.append(el('b',gitLabels[item.kind]),summary)
+        const {card,ops}=panelCard(gitLabels[item.kind],summary,'reqCard')
         card.dataset.entity='approval-'+item.id
-        top.append(fruit(),nm)
-        const cOps=el('div','','cardOps')
-        cOps.append(item.status==='sending'?el('span','Enviando ao GitHub','chip'):button(item.status==='pending'?'Revisar':'Verificar',()=>inspectGit(item),'main'))
-        card.append(top,cOps)
-        aGrid.append(card)
+        ops.append(item.status==='sending'?el('span','Enviando ao GitHub','chip'):button(item.status==='pending'?'Revisar':'Verificar',()=>inspectGit(item),'main'))
+        card.append(ops)
+        grid.append(card)
       }
       for(const run of t3Queue){
-        const card=el('article','','uCard reqCard')
-        const top=el('div','','uCardHead')
-        const nm=el('div','','uCardName')
-        nm.append(el('b','Executar no T3 Code'),el('small','Pedido #'+run.id+' de '+run.actor))
-        top.append(fruit(),nm)
-        const cOps=el('div','','cardOps')
-        cOps.append(button('Revisar',()=>inspectT3(run),'main'))
-        card.append(top,el('p',run.prompt.slice(0,100),'note'),cOps)
-        aGrid.append(card)
+        const {card,ops}=panelCard(run.stale?'Proposta desatualizada':runLabel(run),'#'+run.id+' · '+(run.taskId||'T3 Code')+' · '+run.actor,'reqCard')
+        ops.append(button('Revisar',()=>inspectT3(run),'main'))
+        card.append(note(run.prompt.slice(0,100)),ops)
+        grid.append(card)
       }
-      aSec.append(aHead,aGrid)
-      wrap.append(aSec)
     }
-
-    const sSec=el('section','','dashSec')
-    const sHead=el('div','','dashSecHead')
-    sHead.append(el('h2','Serviços'))
-    const sGrid=el('div','','cardGrid')
-
-    const ghCard=el('article','','uCard v0')
-    const ghF=fruit()
-    const ghTop=el('div','','uCardHead')
-    const ghNm=el('div','','uCardName')
-    ghNm.append(el('b','GitHub'),el('small',fresh?'Configuração inicial':account?'Conta @'+account.login:repos.length?'Acesso por repositório':'Sem conta vinculada'))
-    const ghDot=el('span','','dot '+(account||repos.length?'live':'wait'))
-    ghTop.append(ghF,ghNm,ghDot)
-    ghCard.onpointerenter=()=>ghF.spin(true)
-    ghCard.onpointerleave=()=>ghF.spin(false)
-    const ghChips=el('div','','chips')
+    const services=cardGrid(wrap,'Serviços')
+    const {card:ghCard,top:ghTop,chips:ghChips,ops:ghOps}=panelCard('GitHub',
+      fresh?'Configuração inicial':account?'Conta @'+account.login:repos.length?'Acesso por repositório':'Sem conta vinculada','v0')
+    ghTop.append(el('span','','dot '+(account||repos.length?'live':'wait')))
     ghChips.append(el('span',repos.length+(repos.length===1?' repositório neste projeto':' repositórios neste projeto'),'chip m'))
     if(account)ghChips.append(el('span','Conta compartilhada','chip g'))
-    const ghOps=el('div','','cardOps')
     if(account){ghOps.append(gitButton('Escolher repositórios','pick','pillBtn sm soft'),button('Gerenciar conta',gitManage,'pillBtn sm'))}
     else if(shared){ghOps.append(gitButton('Conectar GitHub','install_shared','pillBtn sm primary'),gitButton('Já instalei','authorize_shared','pillBtn sm'))}
     else{ghOps.append(ready?button('Conectar repositório',()=>connectGit(),'pillBtn sm primary'):button('Preparar GitHub',sharedSetup,'pillBtn sm primary'))}
     if(state.github&&!shared)ghOps.append(button('Pull requests',serverPulls,'pillBtn sm'))
-    ghCard.append(ghTop,ghChips,ghOps)
-    sGrid.append(ghCard)
-
-    const t3Card=el('article','','uCard v4')
-    const t3F=fruit();t3F.classList.add('v4')
-    const t3Top=el('div','','uCardHead')
-    const t3Nm=el('div','','uCardName')
-    t3Nm.append(el('b','T3 Code'),el('small',t3.connected?t3.connection.host:'Não conectado'))
-    const t3Dot=el('span','','dot '+(t3.connected?'live':'wait'))
-    t3Top.append(t3F,t3Nm,t3Dot)
-    t3Card.onpointerenter=()=>t3F.spin(true)
-    t3Card.onpointerleave=()=>t3F.spin(false)
-    const t3Chips=el('div','','chips')
+    ghCard.append(ghChips,ghOps)
+    const t3F=fruit()
+    t3F.classList.add('v4')
+    const {card:t3Card,top:t3Top,chips:t3Chips,ops:t3Ops}=panelCard('T3 Code',t3.connected?t3.connection.host:'Não conectado','v4',t3F)
+    t3Top.append(el('span','','dot '+(t3.connected?'live':'wait')))
     if(t3.connected){
       t3Chips.append(el('span',t3.connection.shared?'Conexão compartilhada':'Só neste projeto','chip g'),
         el('span',t3.grants.length+(t3.grants.length===1?' bot liberado':' bots liberados'),'chip m'))
     }else t3Chips.append(el('span','Dispare e controle threads de código','chip m'))
-    const t3Ops=el('div','','cardOps')
     if(t3.connected)t3Ops.append(button('Nova execução',()=>t3DispatchModal(),'pillBtn sm soft'),button('Permissões',t3GrantsModal,'pillBtn sm'),button('Configurar',t3ConnectModal,'pillBtn sm'))
     else t3Ops.append(button('Conectar T3 Code',t3ConnectModal,'pillBtn sm primary'))
-    t3Card.append(t3Top,t3Chips,t3Ops)
-    sGrid.append(t3Card)
-
-    sSec.append(sHead,sGrid)
-    wrap.append(sSec)
-
-    const rSec=el('section','','dashSec')
-    const rHead=el('div','','dashSecHead')
-    const rH2=el('h2','Repositórios ');rH2.append(el('span',String(repos.length)))
-    rHead.append(rH2,...(account?[gitButton('+ Escolher repositórios','pick','pillBtn sm')]:[]))
-    if(!repos.length){
-      const empty=el('div','','emptyCard')
-      empty.append(fruit(),el('span',fresh?'Configure o login pelo GitHub uma vez para este servidor. Depois, escolha os repositórios em cada projeto.':
+    t3Card.append(t3Chips,t3Ops)
+    services.append(ghCard,t3Card)
+    const grid=cardGrid(wrap,'Repositórios',repos.length,account&&gitButton('+ Escolher repositórios','pick','pillBtn sm'),
+      !repos.length&&(fresh?'Configure o login pelo GitHub uma vez para este servidor. Depois, escolha os repositórios em cada projeto.':
         account?'Vincule repositórios a este projeto. Os bots começam sem acesso até você liberar.':'Escolha os repositórios que este projeto pode consultar.'))
-      rSec.append(rHead,empty)
-    }else{
-      const rGrid=el('div','','cardGrid')
-      for(const [idx,repo] of repos.entries()){
-        const repoGrants=grants.filter(g=>g.repo===repo.id)
-        const card=el('article','','uCard v'+((idx+2)%6))
-        card.dataset.entity='repo-'+repo.id
-        const rf=fruit();rf.classList.add('v'+((idx+2)%6))
-        const top=el('div','','uCardHead')
-        const nm=el('div','','uCardName')
-        const [ownerPart,repoPart]=repo.name.includes('/')?repo.name.split('/'):['',repo.name]
-        nm.append(el('b',repoPart),el('small',ownerPart||'GitHub'))
-        top.append(rf,nm)
-        card.onpointerenter=()=>rf.spin(true)
-        card.onpointerleave=()=>rf.spin(false)
-        const chips=el('div','','chips')
-        chips.append(el('span',repo.hook?'Webhook ativo':'Sem webhook','chip '+(repo.hook?'g':'m')))
-        if(repoGrants.length){
-          for(const g of repoGrants){const c=el('span','','chip');c.append(mark('@'+g.handle),el('span','@'+g.handle));chips.append(c)}
-        }else chips.append(el('span','Nenhum bot com acesso','chip m'))
-        const cOps=el('div','','cardOps')
-        cOps.append(button('Abrir repositório',()=>openRepo(repoView(repo)),'pillBtn sm soft'))
-        card.append(top,chips,cOps)
-        rGrid.append(card)
-      }
-      rSec.append(rHead,rGrid)
+    for(const [idx,repo] of repos.entries()){
+      const repoGrants=grants.filter(g=>g.repo===repo.id)
+      const version='v'+((idx+2)%6),icon=fruit()
+      icon.classList.add(version)
+      const [owner,name]=repo.name.includes('/')?repo.name.split('/'):['',repo.name]
+      const {card,chips,ops}=panelCard(name,owner||'GitHub',version,icon)
+      card.dataset.entity='repo-'+repo.id
+      chips.append(el('span',repo.hook?'Webhook ativo':'Sem webhook','chip '+(repo.hook?'g':'m')))
+      if(repoGrants.length){
+        for(const g of repoGrants){const c=el('span','','chip');c.append(mark('@'+g.handle),el('span','@'+g.handle));chips.append(c)}
+      }else chips.append(el('span','Nenhum bot com acesso','chip m'))
+      ops.append(button('Abrir repositório',()=>openRepo(repoView(repo)),'pillBtn sm soft'))
+      card.append(chips,ops)
+      grid.append(card)
     }
-    wrap.append(rSec)
-
-    if(t3.runs.length){
-      const tSec=el('section','','dashSec')
-      const tHead=el('div','','dashSecHead')
-      const tH2=el('h2','Execuções no T3 Code ');tH2.append(el('span',String(t3.runs.length)))
-      tHead.append(tH2,...(t3.connected?[button('+ Nova execução',()=>t3DispatchModal(),'pillBtn sm')]:[]))
-      const tGrid=el('div','','cardGrid')
-      for(const run of t3.runs.slice(0,8)){
-        const card=el('article','','uCard v4')
-        const top=el('div','','uCardHead')
-        const nm=el('div','','uCardName')
-        nm.append(el('b','#'+run.id+(run.taskId?' · '+run.taskId:'')),el('small',run.actor+(run.provider?' · '+run.provider:'')))
+    const recent=t3.runs.filter(r=>!needsReview(r))
+    if(recent.length){
+      const runs=cardGrid(wrap,'Execuções no T3 Code',recent.length,t3.connected&&button('+ Nova execução',()=>t3DispatchModal(),'pillBtn sm'))
+      for(const run of recent){
+        const {card,top,ops}=panelCard('#'+run.id+(run.taskId?' · '+run.taskId:''),run.actor+(run.provider?' · '+run.provider:''),'v4',null)
         const statusCls=run.status==='running'?'g':run.status==='pending'?'y':'m'
-        top.append(nm,el('span',run.status,'chip '+statusCls))
-        const cOps=el('div','','cardOps')
-        cOps.append(button('Abrir',()=>inspectT3(run),'pillBtn sm'))
-        card.append(top,el('p',run.prompt.slice(0,90),'note'),cOps)
-        tGrid.append(card)
+        top.append(el('span',runLabel(run),'chip '+statusCls))
+        ops.append(button('Abrir',()=>inspectT3(run),'pillBtn sm'))
+        card.append(note(run.prompt.slice(0,90)),ops)
+        runs.append(card)
       }
-      tSec.append(tHead,tGrid)
-      wrap.append(tSec)
     }
     return wrap
   }]]
@@ -4787,6 +4695,8 @@ const EN_EXACT={
   'Salvar versão':'Save version','Substituir':'Replace','Revogar':'Revoke','Responder neste computador':'Reply on this computer',
   'Gerar código de conexão':'Generate pairing code','Desconectar computador':'Disconnect computer',
   'Acionador offline':'Computer offline','Teste uma menção':'Test a mention','Abrir execução':'Open run',
+  'Proposta desatualizada':'Outdated proposal','Confirmação pendente':'Awaiting confirmation','Reformular':'Revise','Sem prova':'Evidence missing',
+  'Pedido do plano':'Planning request','Pedido da entrega':'Delivery request','Plano aceito · sem execução':'Plan accepted · no execution',
   'Aguardando decisão':'Awaiting decision','Relato do agente':'Agent report','Sem execução vinculada.':'No linked run.',
   'Histórico':'History','Pegar':'Take','Devolver':'Return','Concluir':'Complete','Pedir ajuste':'Request change','Aprovar e concluir':'Approve & complete',
   'Ver restante':'Read more','Próxima em revisão':'Next in review','Sua conta':'Your account','Foto de perfil':'Profile photo',
@@ -4850,7 +4760,7 @@ function translateTree(root){
   const walk=document.createTreeWalker(root,NodeFilter.SHOW_TEXT)
   let node
   while((node=walk.nextNode())){
-    if(node.parentElement?.closest('pre,code,textarea,script,style,.langRow,.teamName'))continue
+    if(node.parentElement?.closest('pre,code,textarea,script,style,.langRow,.teamName,[translate=no]'))continue
     if(lang==='en'){
       if(node._pt===undefined)node._pt=node.nodeValue
       const next=translateStr(node._pt)

@@ -95,10 +95,19 @@ pub async fn hook(
             }
             let mut t = board::load(&tx, pid, &task)?;
             if matches!(t["status"].as_str(), Some("queued" | "working")) {
+                let request = if t["status"] == "working"
+                    && t["agent"].as_str().is_some_and(|s| s.starts_with('@'))
+                {
+                    let assigned = attempts::assigned(&tx, pid, &task)?;
+                    attempts::finish(&tx, pid, &task, "submitted", None, None)?;
+                    assigned
+                } else {
+                    requests::capture(&tx, pid, &t)?
+                };
                 t["status"] = json!("review");
                 let note = format!("{name} #{n} concluído no GitHub. Confira a entrega.");
                 board::history(&mut t)?.push(
-                    json!({"actor":"GitHub","action":"submit","created":board::now(),"note":note}),
+                    json!({"actor":"GitHub","action":"submit","request":request,"created":board::now(),"note":note}),
                 );
                 board::save(&tx, &t)?;
                 board::post(&tx, pid, "GitHub", &note, true, Some(&task))?;

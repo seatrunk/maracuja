@@ -190,7 +190,7 @@ def run(browser, url, width):
     expect(p.locator('dialog')).to_contain_text('Proposta de OpenBot')
     expect(p.locator('dialog')).to_contain_text('Rever caso 403')
     decide('Aprovar e concluir')
-    expect(p.locator('#decide')).to_contain_text('Aprovada e concluída agora')
+    expect(p.locator('#decide')).to_contain_text('Plano aceito · sem execução')
     expect(q.locator('.done .card')).to_have_count(3)
     p.reload()
     expect(p.locator('.done .card')).to_have_count(3)
@@ -1357,7 +1357,7 @@ def sheet(browser,url,width):
     second=crew.deliver('Exportação em CSV','Incluí a marca no começo do arquivo.')
     p.wait_for_timeout(700)
     approve.click()
-    expect(bar).to_contain_text('Aprovada e concluída agora')
+    expect(bar).to_contain_text('Plano aceito · sem execução')
     expect(p.locator('#ref')).to_have_text(plan)
     following=bar.get_by_role('button',name='Próxima em revisão')
     expect(following).to_be_focused()
@@ -3816,6 +3816,116 @@ def evidence(browser,url,width):
     print("OK evidence",width,"seconds",round(time.monotonic()-started,2))
 
 
+def requests(browser,url,width):
+    errors=[]
+    admin=Person(url,"Lia")
+    key=admin.post("bots",action="add",handle="writer",board=True,platform="Claude Code")["token"]
+    admin.act("message",text="Apenas pedidos filtrados. Excluir telefones.")
+    admin.act("message",text="Comentário sem relação",replyTo=1)
+    admin.act("message",text="Gerar o CSV.",replyTo=2)
+    task=admin.act("create",source=3)
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    panel=p.locator("dialog")
+    def show(tid,stage):
+        if width<=860:
+            p.click(f'[role=tab][data-tab={stage}]')
+        p.locator(f'#board [data-open="{tid}"]').first.click()
+        expect(p.locator('#ref')).to_have_text(tid)
+    def click(text):
+        panel.get_by_role('button',name=text,exact=True).click()
+    show(task,"queued")
+    picks=panel.get_by_role("checkbox")
+    expect(picks).to_have_count(2)
+    expect(picks.first).not_to_be_checked()
+    picks.first.check()
+    assert not p.evaluate(OVERFLOW)
+    with p.expect_request(lambda r:r.url.endswith('/api/commands')) as req:
+        click("Pedir plano ao OpenBot")
+    assert req.value.post_data_json["context"]==[1]
+    expect(panel).to_contain_text("Pedido do plano")
+    p.click("#close")
+    tid=admin.act("create",text="Exportar CSV")
+    admin.act("delegate",id=tid,agent="@writer",version=0)
+    call(url,key,"submit",id=tid,version=1,text="Entreguei o CSV.",requestId="draft",
+         checks=[dict(criterion="Filtro",evidence="Duas de três linhas"),dict(criterion="Excluir telefones")])
+    show(tid,'review')
+    expect(panel).to_contain_text("Excluir telefones · Sem prova")
+    expect(panel.locator('[data-act=approve]')).to_be_visible()
+    admin.act("edit",id=tid,version=2,text="Exportar PDF")
+    expect(panel.locator("#decide")).to_contain_text("Proposta desatualizada")
+    expect(panel.locator('[data-act=approve]')).to_have_count(0)
+    expect(panel.locator("details[open]")).to_contain_text("Exportar CSV")
+    expect(panel.locator("#detail-title")).to_have_text("Exportar PDF")
+    assert not p.evaluate(OVERFLOW)
+    p.reload()
+    show(tid,'review')
+    expect(panel.locator('[data-act=approve]')).to_have_count(0)
+    click('Pedir ajuste')
+    panel.get_by_label("Ajuste para "+tid).fill("Trocar o formato")
+    click("Enviar ajuste")
+    expect(panel).to_contain_text("Trocar o formato")
+    p.click("#close")
+    admin.post("t3",action="connect",url=f"http://127.0.0.1:{mock.server_port}/t3code/mcp",token=Provider.pairing_code)
+    admin.post("t3",action="grant",handle="writer",enabled=True,direct=False)
+    tid=admin.act("create",text="Baixar CSV")
+    proposal=call(url,key,"t3_dispatch",taskId=tid,project="maracujá",prompt="Baixar CSV",requestId="t3-1")
+    admin.act("edit",id=tid,version=0,text="Baixar PDF")
+    expect(p.locator("#gitCount")).to_have_text("1")
+    show(tid,"queued")
+    click("Ver execução")
+    expect(panel).to_contain_text("Baixar CSV")
+    expect(panel).to_contain_text("Baixar PDF")
+    expect(panel.get_by_role("button",name="Aprovar e rodar")).to_have_count(0)
+    assert not p.evaluate(OVERFLOW)
+    click("Reformular")
+    expect(panel.get_by_label("Instrução para o T3 Code")).to_have_value(tid+": Baixar PDF")
+    click("Iniciar no T3 Code")
+    expect(panel).not_to_be_visible()
+    expect(p.locator("#gitCount")).to_be_hidden()
+    assert [r["status"] for r in admin.send("state")["t3"]["runs"]]==["running","superseded"]
+    assert admin.task(tid)["status"]=="working"
+    assert not p.evaluate(OVERFLOW)
+    p.context.close()
+    # A missing receipt is recoverable from a different account. Neither a
+    # member nor an observer should get a second launch button for this work.
+    member=Person(url,"Bia",admin.post("invite",role="member",proposals=True)["code"])
+    viewer=Person(url,"Caio",admin.post("invite",role="viewer")["code"])
+    tid=admin.act("create",text="Conferir os pedidos filtrados")
+    calls=lambda:sum(k=="t3code:t3_create_threads" for k,_ in mock.calls)
+    before=calls()
+    p=admin.open(browser,width,errors)
+    panel=p.locator("dialog")
+    p.goto(url)
+    show(tid,"queued")
+    click("Rodar no T3 Code")
+    mock.lose_receipt=True
+    try:
+        click("Iniciar no T3 Code")
+        expect(panel).to_contain_text("Confirmação pendente")
+    finally:
+        mock.lose_receipt=False
+    p.click("#close")
+    expect(p.locator("#gitCount")).to_have_text("1")
+    p.context.close()
+    for person in (member,viewer):
+        p=person.open(browser,width,errors)
+        panel=p.locator("dialog")
+        p.goto(url)
+        show(tid,"queued")
+        expect(panel).to_contain_text("Confirmação pendente")
+        expect(panel.get_by_role("button",name="Rodar no T3 Code")).to_have_count(0)
+        click("Ver execução")
+        expect(panel).to_contain_text("Conferir os pedidos filtrados")
+        expect(panel).to_contain_text("A confirmação se perdeu")
+        expect(panel.get_by_role("button",name="Encerrar pendência")).to_have_count(0)
+        assert not p.evaluate(OVERFLOW)
+        p.context.close()
+    assert calls()==before+1
+    assert not errors,errors
+    print("requests OK",width)
+
+
 def collective(browser,url,width):
     errors=[]
     admin=Person(url,"Lia")
@@ -4095,7 +4205,7 @@ else:
             process.wait()
 
 
-scenes={scene.__name__:scene for scene in (evidence,collective,native,strips,lanes,holders,window,sheet,decision,mentions,squads,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
+scenes={scene.__name__:scene for scene in (requests,evidence,collective,native,strips,lanes,holders,window,sheet,decision,mentions,squads,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
 widths=[int(arg) for arg in sys.argv[1:] if arg.isdigit()] or [1440,820,390]
 chosen=[scenes[arg] for arg in sys.argv[1:] if not arg.isdigit()] or list(scenes.values())
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:

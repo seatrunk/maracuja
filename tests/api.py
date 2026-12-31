@@ -115,8 +115,14 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 args = data["params"]["arguments"]
                 self.server.calls.append(("t3code:" + name, args))
                 if name == "t3_project_list":
+                    if getattr(self.server, "discovering", None):
+                        self.server.discovering.set()
+                        self.server.resume.wait(timeout=4)
                     obj = dict(projects=[dict(id="proj-real-1", title="Maracujá", workspaceRoot="/srv/maracuja")], nextCursor=None)
                 elif name == "t3_create_threads":
+                    if getattr(self.server, "lose_receipt", False):
+                        self.close_connection = True
+                        return
                     th = args["threads"][0]
                     if th["target"].get("projectId") != "proj-real-1":
                         return self.reply({}, 400)
@@ -1297,6 +1303,163 @@ print('ok')
         self.command("delegate",id=key,version=0,agent="@editor")
         self.assertEqual(self.req()["tasks"][0]["agent"],"@editor")
         self.command("return",id=key,version=1)
+
+    def test_request_presets_preserve_human_decisions(self):
+        presets = {p["id"]: p for p in self.req("catalog")["presets"]}
+        self.assertEqual(presets["livre"]["rules"], "")
+        for name, cue in (("pm", "restrições"), ("revisor", "contraexemplo"),
+                          ("pesquisador", "fontes"), ("dev", "viabilidade")):
+            preset = presets[name]
+            self.assertIn(cue, (preset["role"] + preset["rules"]).lower())
+            self.assertIn("autoriza", preset["rules"].lower())
+            key = self.register(name, platform="Claude Code")
+            fields = {k: preset[k] for k in ("role", "rules", "tone")}
+            self.req("bots/profile", dict(handle=name, preset=name, **fields))
+            profile = self.tool(key, "wakeup")["profile"]
+            for field, value in fields.items():
+                self.assertEqual(profile[field], value)
+
+    def test_request_plan_uses_only_selected_ancestors(self):
+        self.mock.planner_prompts = []
+        def message(text, parent=None):
+            self.command("message", text=text, replyTo=parent)
+            return self.req()["messages"][-1]["id"]
+        other = message("Outro assunto")
+        root = message("Só pedidos filtrados. Excluir telefones.")
+        skip = message("Nota que fica no canal", root)
+        source = message("Gerar o CSV.", skip)
+        tid = self.command("create", source=source)["id"]
+        start = dict(id=tid, version=0, agent="LLM")
+        self.command("start", 409, **start)
+        for bad in ([other], [root, root], [source]):
+            self.command("start", 400, context=bad, **start)
+        self.assertEqual(self.mock.planner_prompts, [])
+        self.command("start", context=[root], **start)
+        for _ in range(100):
+            card = self.req()["tasks"][0]
+            if card["status"] == "review":
+                break
+            time.sleep(.04)
+        self.assertEqual(card["status"], "review")
+        prompt, = self.mock.planner_prompts
+        self.assertIn("Gerar o CSV.", prompt)
+        self.assertIn("Só pedidos filtrados. Excluir telefones.", prompt)
+        self.assertNotIn("Nota que fica", prompt)
+        self.assertNotIn("Outro assunto", prompt)
+        self.assertEqual(card["replyTo"], skip)
+        self.assertEqual(card["history"][0]["context"], [root])
+        self.assertEqual(self.req("attempts")["items"][0]["contexts"][0]["rules"], [])
+        self.assertNotIn("pedidos filtrados", json.dumps(card))
+        self.command("approve", id=tid, version=2)
+        self.assertEqual(self.req()["tasks"][0]["history"][-1]["kind"], "plan")
+
+    def test_request_review_survives_reload_but_not_scope_change(self):
+        writer = self.register("writer")
+        for mode in ("human", "bot", "area"):
+            tid = self.command("create", text="Exportar CSV", area="Exportação")["id"]
+            self.command("delegate", id=tid, agent="@writer", version=0)
+            self.tool(writer, "submit", id=tid, version=1, text="CSV pronto", requestId=mode)
+            if mode == "bot":
+                self.tool(writer, "edit", id=tid, version=2, title="Exportar PDF", requestId="edit")
+            else:
+                fields = dict(area="Impressão") if mode == "area" else dict(text="Exportar PDF")
+                self.command("edit", id=tid, version=2, **fields)
+            self.command("approve", 409, id=tid, version=2)
+            self.stop(self.app)
+            self.start()
+            self.command("approve", 409, id=tid, version=3)
+            state = self.req()
+            self.assertIn(tid, state["stale"])
+            self.assertEqual(state["tasks"][0]["history"][1]["request"]["title"], "Exportar CSV")
+            self.assertTrue(state["tasks"][0]["history"][2]["note"])
+            self.assertEqual(self.req("attempts")["items"][0]["result"], "submitted")
+            self.command("revise", id=tid, version=3, text="Refazer com o novo pedido")
+            self.command("delegate", id=tid, version=4, agent="@writer")
+            self.tool(writer, "submit", id=tid, version=5, text="Nova entrega", requestId="new-"+mode)
+            self.command("edit", id=tid, version=6, tag="Design")
+            self.command("approve", id=tid, version=7)
+            self.command("edit", id=tid, version=8, text="Título de arquivo")
+            card = self.req()["tasks"][0]
+            self.assertEqual(card["status"], "done")
+            self.assertEqual(card["history"][7]["proposal"], 6)
+            self.assertEqual(card["history"][5]["request"]["title"],
+                             "Exportar CSV" if mode == "area" else "Exportar PDF")
+
+    def test_request_manual_close_is_not_acceptance(self):
+        self.register("writer")
+        tid = self.command("create", text="Exportar")["id"]
+        self.command("delegate", id=tid, agent="@writer", version=0)
+        self.command("complete", id=tid, version=1)
+        self.command("complete", 409, id=tid, version=2)
+        other = self.command("create", text="Manual")["id"]
+        self.assertNotIn("replyTo", self.req()["tasks"][0])
+        self.command("complete", id=other, version=0)
+        self.stop(self.app)
+        self.start()
+        row, = self.req("attempts")["items"]
+        self.assertEqual((row["result"], row["closedBy"]), ("manual", "admin"))
+        self.assertGreaterEqual(row["elapsedMs"], 0)
+        self.assertIsNone(row["costUsd"])
+
+    def test_request_new_assignment_required_after_material_edit(self):
+        key = self.register("writer")
+        tid = self.command("create", text="Exportar CSV")["id"]
+        self.command("delegate", id=tid, agent="@writer", version=0)
+        self.command("edit", id=tid, version=1, text="Exportar PDF")
+        self.command("edit", id=tid, version=2, text="Exportar CSV")
+        self.assertIn(tid, self.req()["stale"])
+        self.tool(key, "submit", error=True, id=tid, version=3, text="Entrega antiga", requestId="old")
+        self.command("return", id=tid, version=3)
+        self.command("delegate", id=tid, agent="@writer", version=4)
+        self.tool(key, "submit", id=tid, version=5, text="Refeito", requestId="new")
+        self.command("approve", id=tid, version=6)
+        self.assertEqual([r["result"] for r in self.req("attempts")["items"]], ["accepted", "returned"])
+
+    def test_request_rule_versions_prepared_for_assignee(self):
+        key = self.register("writer")
+        other = self.register("other")
+        origin = self.command("create", text="Formato")["id"]
+        self.command("delegate", id=origin, version=0, agent="@writer")
+        self.tool(key, "submit", id=origin, version=1, text="CSV", requestId="s")
+        rule = dict(area="CSV", rule="Usar vírgula", reason="Compatibilidade")
+        self.command("revise", id=origin, version=2, text="Rever", decision=rule)
+        tid = self.command("create", text="Relatório", area="CSV")["id"]
+        self.command("delegate", id=tid, version=0, agent="@writer")
+        def attempt():
+            return self.req("attempts")["items"][0]
+        self.tool(other, "tasks", id=tid)
+        self.assertEqual(attempt()["contexts"], [])
+        self.tool(key, "wakeup")
+        self.tool(key, "tasks", id=tid)
+        self.command("replaceDecision", id=origin, version=3,
+                     decision=dict(rule, rule="Usar ponto e vírgula", origin=3, version=1))
+        self.tool(key, "tasks", id=tid)
+        self.req("projects", dict(action="shareDecisions", enabled=False))
+        self.assertEqual(self.tool(key, "tasks", id=tid)["tasks"][0]["decisions"], [])
+        self.stop(self.app)
+        self.start()
+        self.assertEqual(attempt()["request"]["rules"], [[origin, 3, 1]])
+        self.assertEqual([v["rules"] for v in attempt()["contexts"]], [[[origin,3,1]], [[origin,3,2]], []])
+        self.assertIn(tid, self.req()["stale"])
+
+    def test_request_rule_and_authority_change(self):
+        key = self.register("writer")
+        def submit(name):
+            tid = self.command("create", text="Exportar", area="Pedidos")["id"]
+            self.command("delegate", id=tid, version=0, agent="@writer")
+            self.tool(key, "submit", id=tid, version=1, text="Pronto", requestId=name)
+            return tid
+        origin = submit("origin")
+        rule = dict(area="Pedidos", rule="Usar vírgula", reason="Compatibilidade")
+        self.command("revise", id=origin, version=2, text="Separador", decision=rule)
+        tid = submit("test")
+        self.command("replaceDecision", id=origin, version=3,
+                     decision=dict(rule, rule="Usar ponto e vírgula", origin=3, version=1))
+        self.command("approve", 409, id=tid, version=2)
+        self.assertEqual(self.req("attempts")["items"][0]["request"]["rules"], [[origin, 3, 1]])
+        other = submit("another")
+        self.req("bots", dict(action="restrict", handle="writer"))
+        self.command("approve", 409, id=other, version=2)
 
     def test_task_editing(self):
         pm=self.register("pm")
@@ -2953,6 +3116,201 @@ else:
             self.assertEqual(args["message"], "Analisar alterações")
         launches = [a["clientRequestId"] for k, a in self.mock.calls if k == "external:t3_thread_launch"]
         self.assertEqual(len(set(launches)), 3)
+
+    def request_fixture(self):
+        self.req("t3", dict(action="connect", url=self.base+"/t3code/mcp", token=Provider.pairing_code))
+        key = self.register("writer", platform="Claude Code")
+        self.req("t3", dict(action="grant", handle="writer", enabled=True, direct=False))
+        tid = self.command("create", text="Exportar CSV")["id"]
+        return key, dict(taskId=tid, project="maracujá", provider="codex",
+                         prompt="Exportar CSV", requestId="op-1")
+
+    def created_prompts(self):
+        return [t["prompt"] for method, data in self.mock.calls if method == "t3code:t3_create_threads"
+                for t in data["threads"]]
+
+    def test_request_csv_handoff_and_partial_proof(self):
+        self.req("t3", dict(action="connect", url=self.base+"/t3code/mcp", token=Provider.pairing_code))
+        key = self.register("writer", platform="Claude Code")
+        self.command("message", text="Só os pedidos filtrados. Excluir telefones.")
+        self.command("message", text="Gerar o CSV.", replyTo=1)
+        tid = self.command("create", source=2)["id"]
+        intent = "Todos os pedidos filtrados em CSV, sem telefone"
+        self.command("edit", id=tid, version=0, text=intent)
+        self.command("delegate", id=tid, version=1, agent="@writer")
+        self.mock.lose_receipt = True
+        data = dict(action="dispatch", taskId=tid, taskVersion=2, decisionRefs=[],
+                    project="maracujá", provider="codex", prompt=intent, requestId="once")
+        self.req("t3", data, 502)
+        self.stop(self.app)
+        self.start()
+        run = self.req("t3", data)
+        self.assertEqual(run["status"], "unknown")
+        checks = [dict(criterion="Filtro", evidence="Amostra de três pedidos, dois exportados."),
+                  dict(criterion="Excluir telefones")]
+        for invalid in ([], checks * 5, [dict(criterion="")], [dict(criterion="Filtro", log="texto")]):
+            self.tool(key, "submit", error=True, id=tid, version=2, text="Parcial",
+                      requestId="bad", checks=invalid)
+        self.tool(key, "submit", id=tid, version=2, text="Resultado parcial",
+                  requestId="partial", checks=checks)
+        admin = self.cookie
+        self.login("colega", self.req("invite", dict(role="member", proposals=True))["code"])
+        state = self.req()
+        receipt, = state["t3"]["runs"]
+        self.assertEqual(receipt["request"]["title"], intent)
+        submitted = state["tasks"][0]["history"][-1]
+        self.assertEqual(submitted["request"], receipt["request"])
+        self.assertEqual(submitted["checks"], checks)
+        self.req("t3", dict(action="dismiss", id=run["id"]), 403)
+        self.command("revise", id=tid, version=3, text="Mostrar as colunas exportadas")
+        self.cookie = admin
+        self.req("t3", dict(action="reject", id=run["id"]), 409)
+        closed = self.req("t3", dict(action="dismiss", id=run["id"]))
+        self.assertEqual(closed["status"], "unconfirmed")
+        self.assertEqual(self.req("t3", data)["status"], "unconfirmed")
+        self.command("delegate", id=tid, version=4, agent="@writer")
+        checks[1]["evidence"] = "Cabeçalho da amostra contém apenas id e total."
+        self.tool(key, "submit", id=tid, version=5, text="Verificação local", requestId="final", checks=checks)
+        self.command("approve", id=tid, version=6)
+        self.assertEqual(self.created_prompts(), [intent])
+
+    def test_request_grant_change_invalidates_pending(self):
+        key, args = self.request_fixture()
+        run = self.tool(key, "t3_dispatch", **args)
+        self.req("t3", dict(action="grant", handle="writer", enabled=True, direct=True))
+        self.assertTrue(self.req()["t3"]["runs"][0]["stale"])
+        self.req("t3", dict(action="approve", id=run["id"]), 403)
+        self.assertEqual(self.created_prompts(), [])
+
+    def test_request_edit_during_discovery_stops_before_launch(self):
+        key, args = self.request_fixture()
+        proposal = self.tool(key, "t3_dispatch", **args)
+        self.mock.discovering = threading.Event()
+        self.mock.resume = threading.Event()
+        responses = queue.Queue()
+        def approve():
+            try:
+                self.req("t3", dict(action="approve", id=proposal["id"]), 409)
+                responses.put("blocked")
+            except Exception as error:
+                responses.put(str(error))
+        worker = threading.Thread(target=approve)
+        worker.start()
+        try:
+            self.assertTrue(self.mock.discovering.wait(3))
+            self.req("t3", dict(action="approve", id=proposal["id"]), 409)
+            self.command("edit", id=args["taskId"], version=0, text="Exportar PDF")
+        finally:
+            self.mock.resume.set()
+            worker.join(timeout=5)
+        self.assertEqual(responses.get(timeout=1), "blocked")
+        self.assertEqual(self.created_prompts(), [])
+        run, = self.req()["t3"]["runs"]
+        self.assertTrue(run["stale"])
+        self.assertEqual(run["status"], "pending")
+
+    def test_request_decisions_checked_before_send(self):
+        key, args = self.request_fixture()
+        origin = self.command("create", text="Separador")["id"]
+        self.command("delegate", id=origin, version=0, agent="@writer")
+        self.tool(key, "submit", id=origin, version=1, text="Vírgula", requestId="s")
+        rule = dict(area="CSV", rule="Usar ponto e vírgula", reason="Compatibilidade")
+        self.command("revise", id=origin, version=2, text="Rever", decision=rule)
+        tid = args["taskId"]
+        self.command("edit", id=tid, version=0, area="CSV")
+        self.command("start", 409, id=tid, version=1, agent="LLM", decisionRefs=[])
+        self.req("t3", dict(args, action="dispatch", taskVersion=1, decisionRefs=[]), 409)
+        proposal = self.tool(key, "t3_dispatch", taskVersion=1, **args)
+        refs = self.tool(key, "tasks", id=tid)["tasks"][0]["decisionRefs"]
+        self.assertEqual(refs, [[origin, 3, 1]])
+        self.command("revokeDecision", id=origin, version=3, decision=dict(origin=3, version=1))
+        self.req("t3", dict(action="approve", id=proposal["id"]), 409)
+        self.assertTrue(self.req()["t3"]["runs"][0]["stale"])
+        self.req("t3", dict(action="grant", handle="writer", enabled=True, direct=True))
+        direct = dict(args, taskVersion=1, requestId="direct")
+        self.tool(key, "t3_dispatch", error=True, decisionRefs=refs, **direct)
+        self.tool(key, "t3_dispatch", error=True, **direct)
+        self.assertEqual(self.created_prompts(), [])
+        self.tool(key, "t3_dispatch", decisionRefs=[], **direct)
+        self.assertEqual(self.created_prompts(), ["Exportar CSV"])
+
+    def test_request_dispatch_requires_current_task(self):
+        key, args = self.request_fixture()
+        tid = args["taskId"]
+        old = self.tool(key, "t3_dispatch", **args)["id"]
+        self.command("edit", id=tid, version=0, text="Exportar PDF")
+        self.stop(self.app)
+        self.start()
+        self.req("t3", dict(action="approve", id=old), 409)
+        run, = self.req()["t3"]["runs"]
+        self.assertTrue(run["stale"])
+        self.assertEqual(run["request"]["title"], "Exportar CSV")
+        self.assertEqual(self.created_prompts(), [])
+        revised = dict(args, requestId="op-2", prompt="Exportar PDF", taskVersion=1)
+        self.req("t3", dict(revised, action="dispatch", replaces=old))
+        self.req("t3", dict(action="approve", id=old), 409)
+        self.assertEqual(self.created_prompts(), ["Exportar PDF"])
+        newer = self.tool(key, "t3_dispatch", **dict(revised, requestId="op-3", taskVersion=2))
+        self.command("complete", id=tid, version=2)
+        self.req("t3", dict(action="approve", id=newer["id"]), 409)
+        self.req("t3", dict(revised, action="dispatch", requestId="op-4"), 409)
+        self.assertEqual(self.created_prompts(), ["Exportar PDF"])
+
+    def test_request_old_pending_is_visible_once(self):
+        key, args = self.request_fixture()
+        old = self.tool(key, "t3_dispatch", **args)["id"]
+        for n in range(30):
+            newer = self.tool(key, "t3_dispatch", **dict(args, requestId="new-"+str(n)))
+            self.req("t3", dict(action="reject", id=newer["id"]))
+        def pending():
+            return [r["id"] for r in self.req()["t3"]["runs"] if r["status"] == "pending"]
+        self.assertEqual(pending(), [old])
+        self.command("edit", id=args["taskId"], version=0, tag="Pesquisa")
+        self.req("t3", dict(action="approve", id=old))
+        self.assertEqual(pending(), [])
+        self.assertEqual(self.created_prompts(), ["Exportar CSV"])
+        self.assertEqual(next(r for r in self.req()["t3"]["runs"] if r["id"] == old)["status"], "running")
+        for n in range(30):
+            newer = self.tool(key, "t3_dispatch", **dict(args, requestId="later-"+str(n)))
+            self.req("t3", dict(action="reject", id=newer["id"]))
+        self.command("complete", id=args["taskId"], version=2)
+        self.assertEqual([r["id"] for r in self.req()["t3"]["runs"] if r["status"] == "running"], [old])
+
+    def test_request_repeat_after_restart_reuses_run(self):
+        _, args = self.request_fixture()
+        data = dict(args, action="dispatch")
+        first = self.req("t3", data)
+        self.stop(self.app)
+        self.start()
+        self.assertEqual(self.req("t3", data)["id"], first["id"])
+        self.req("t3", dict(data, prompt="Exportar PDF"), 409)
+        self.command("complete", id=args["taskId"], version=1)
+        run, = self.req()["t3"]["runs"]
+        self.assertEqual((run["status"], run["approvedBy"]), ("running", "admin"))
+        self.assertEqual(self.created_prompts(), ["Exportar CSV"])
+
+    def test_request_replay_and_lost_receipt(self):
+        _, args = self.request_fixture()
+        data = dict(args, action="dispatch")
+        self.mock.lose_receipt = True
+        self.req("t3", data, 502)
+        self.stop(self.app)
+        self.start()
+        run = self.req("t3", data)
+        self.assertEqual(run["status"], "unknown")
+        for change in (dict(prompt="Outro"), dict(provider="claude"), dict(project="Novo"), dict(taskId="")):
+            self.req("t3", dict(data, **change), 409)
+        admin = self.cookie
+        self.login("colega", self.req("invite", dict(role="member", proposals=True))["code"])
+        receipt, = self.req()["t3"]["runs"]
+        self.assertEqual((receipt["id"], receipt["request"]["title"]), (run["id"], "Exportar CSV"))
+        self.req("t3", dict(data, requestId="other"), 409)
+        self.req("t3", dict(action="approve", id=run["id"]), 403)
+        self.cookie = admin
+        self.login("visitante", self.req("invite", dict(role="viewer"))["code"])
+        self.req("t3", data, 403)
+        self.assertEqual(self.req()["t3"]["runs"][0]["status"], "unknown")
+        self.assertEqual(self.created_prompts(), ["Exportar CSV"])
 
     def test_t3_code_integration_and_approvals(self):
         # Bad approval code is rejected clearly
