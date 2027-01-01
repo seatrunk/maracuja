@@ -4384,6 +4384,100 @@ def collective(browser,url,width):
     print("OK collective",width)
 
 
+def chinese(browser,url,width):
+    errors=[]
+    ctx=browser.new_context(viewport=dict(width=width,height=850),reduced_motion="reduce")
+    p=ctx.new_page()
+    p.set_default_timeout(3900)
+    p.on("pageerror",lambda e: errors.append(str(e)))
+    def check(label):
+        p.evaluate("document.fonts.ready")
+        p.evaluate("()=>new Promise(requestAnimationFrame)")
+        assert not errors,errors
+        assert not p.evaluate(OVERFLOW),(label,p.evaluate(OVERFLOW))
+    p.goto(url)
+    p.fill('#username','Lin')
+    for lang in ['zh','pt','en','zh']:
+        p.click(f'#login [data-lang="{lang}"]')
+        expect(p.locator(f'[data-lang="{lang}"]')).to_have_attribute('aria-pressed','true')
+        expect(p.locator('#username')).to_have_value('Lin')
+    expect(p.locator('html')).to_have_attribute('lang','zh-CN')
+    check('login')
+    p.fill('#password','test-account-only')
+    p.click('#enter')
+    guide=p.locator('#guide')
+    expect(guide.locator('h1')).to_be_visible()
+    for i in range(6):
+        guide.locator('nav button').nth(i).click()
+        expect(guide.locator('h1')).to_have_text(re.compile('[一-鿿]'))
+        assert guide.locator('dialog').evaluate('d=>d.scrollWidth===d.clientWidth')
+    p.reload()
+    p.wait_for_selector('#shell')
+    expect(p.locator('html')).to_have_attribute('lang','zh-CN')
+    for action in ['create','message']:
+        result=ctx.request.post(url+'/api/commands',data=dict(action=action,text='Aprovar'))
+        assert result.ok,result.text()
+    p.reload()
+    # A user-authored title matching a button label must stay verbatim.
+    expect(p.locator('.cardTitle').first).to_contain_text('Aprovar')
+    check('board')
+    visit(p,'chat')
+    expect(p.locator('#messages')).to_contain_text('Aprovar')
+    p.locator('#send textarea').fill('请确认')
+    check('chat')
+    if width<=860:p.click('#menu')
+    for lang in ['pt','en','zh']:
+        p.click(f'aside [data-lang="{lang}"]')
+        expect(p.locator(f'aside [data-lang="{lang}"]')).to_have_attribute('aria-pressed','true')
+        expect(p.locator('#send textarea')).to_have_value('请确认')
+        expect(p.locator('#messages')).to_contain_text('Aprovar')
+    p.click('aside [data-view=agents]')
+    check('agents')
+    for name in ['DeepSeek','Qwen','自定义']:
+        p.get_by_role('button',name='+ 连接机器人',exact=True).click()
+        if name=='DeepSeek':check('providers')
+        provider(p,name)
+        d=p.locator('dialog[open]')
+        expect(d.locator('textarea').first).to_have_value(re.compile('[一-鿿]'))
+        if name!='DeepSeek':
+            expect(d.locator('input[type=url]')).to_be_visible()
+        if name=='自定义':
+            d.locator('details select').first.select_option('anthropic')
+            expect(d.locator('input[type=url]')).to_have_value(re.compile('/v1/messages$'))
+        check('custom' if name=='自定义' else name.lower())
+        p.keyboard.press('Escape')
+        expect(d).to_have_count(0)
+    if width in (390,1440):
+        # Save and test an alternate model with a local provider fixture.
+        p.get_by_role('button',name='+ 连接机器人',exact=True).click()
+        provider(p,'Qwen')
+        d=p.locator('dialog[open]')
+        d.locator('input[maxlength="64"]').first.fill('Lin Q')
+        d.locator('input[maxlength="24"]').fill('lin-q')
+        d.locator('input[type=url]').fill(f'http://127.0.0.1:{mock.server_port}/custom/v1')
+        d.locator('input[type=password]').fill('test-provider')
+        d.get_by_label('模型',exact=True).fill('qwen-flash')
+        d.get_by_role('button',name='创建机器人',exact=True).click()
+        expect(d).to_have_count(0)
+        card=p.locator('.uCard').filter(has_text='@lin-q')
+        card.get_by_role('button',name='管理',exact=True).click()
+        check('manage')
+        d.locator('section').filter(has_text='模型 API').get_by_role('button',name='配置',exact=True).click()
+        expect(d.get_by_label('模型',exact=True)).to_have_value('qwen-flash')
+        expect(d.locator('input[type=password]')).to_have_value('')
+        d.get_by_role('button',name='测试连接',exact=True).click()
+        expect(d.locator('[role=status]')).to_contain_text('已连接')
+        check('edit-model')
+        p.keyboard.press('Escape')
+        expect(d).to_have_count(0)
+    for view in ['access','github']:
+        visit(p,view)
+        check(view)
+    ctx.close()
+    assert not errors,errors
+    print('OK chinese',width)
+
+
 def native(browser,url,width):
     errors=[]
     admin=Person(url,"Lia")
@@ -4566,7 +4660,7 @@ else:
             process.wait()
 
 
-scenes={scene.__name__:scene for scene in (guide,openbot,requests,evidence,collective,native,strips,lanes,holders,window,sheet,decision,mentions,squads,chat_parts,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
+scenes={scene.__name__:scene for scene in (chinese,guide,openbot,requests,evidence,collective,native,strips,lanes,holders,window,sheet,decision,mentions,squads,chat_parts,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
 widths=[int(arg) for arg in sys.argv[1:] if arg.isdigit()] or [1440,820,390]
 chosen=[scenes[arg] for arg in sys.argv[1:] if not arg.isdigit()] or list(scenes.values())
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:

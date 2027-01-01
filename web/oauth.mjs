@@ -1,3 +1,4 @@
+import './i18n.mjs'
 const root=document.getElementById('oauthRoot')
 const errBox=document.getElementById('oauthErr')
 const params=Object.fromEntries(new URLSearchParams(location.search))
@@ -55,6 +56,7 @@ function showConsent(info){
     return
   }
   const pLabel=el('label','Projeto','field'),pSel=el('select')
+  pSel.translate=false
   for(const p of info.projects)pSel.add(new Option(p.name,String(p.id)))
   if(info.defaultProjectId&&info.projects.some(p=>p.id===info.defaultProjectId))pSel.value=String(info.defaultProjectId)
   pLabel.append(pSel)

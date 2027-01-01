@@ -796,7 +796,12 @@ fn resolve_project_id(projects: &[Value], wanted: &str) -> Option<String> {
 
 // Preserve existing remote routes. New connections cannot select the retired CLI.
 pub(crate) fn check_new_provider(provider: &str) -> Result<()> {
-    match provider.trim().to_ascii_lowercase().as_str() {
+    let provider = provider.trim();
+    let id = provider.strip_prefix("instance:").unwrap_or(provider);
+    if provider != id && (id.trim().is_empty() || id.trim() != id) {
+        return Err(Error(400, "ID de instância do T3 Code inválido."));
+    }
+    match id.to_ascii_lowercase().as_str() {
         "gemini" | "gemini-cli" | "gemini cli" => {
             Err(Error(400, "CLI descontinuada. Escolha outro provedor."))
         }
@@ -876,7 +881,10 @@ async fn model_selection(
     let driver = turn.driver.trim();
     let mut target = json!({});
     apply_provider_target(&mut target, driver);
-    let instance = target["driverKind"].as_str().unwrap_or(driver);
+    // An explicit instance ID is opaque, including when it resembles a driver alias.
+    let instance = driver
+        .strip_prefix("instance:")
+        .unwrap_or_else(|| target["driverKind"].as_str().unwrap_or(driver));
     let model = t3_model_id(instance, turn.model);
     if instance.is_empty() && model.is_empty() {
         return Ok(None);
@@ -1091,6 +1099,9 @@ pub(crate) async fn run_bot_turn(
     let has = |name| names.iter().any(|s| s == name);
     let external = has("t3_thread_launch");
     let existing = turn.existing_thread.filter(|s| !s.trim().is_empty());
+    if !external && turn.driver.starts_with("instance:") {
+        return Err("Esta conexão do T3 Code não permite selecionar instâncias.");
+    }
     if !external && !has("t3_create_threads") && existing.is_none() {
         // Custom gateways that implement a synchronous start tool.
         let (thread_id, summary) = start_custom(

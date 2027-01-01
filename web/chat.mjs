@@ -1,7 +1,7 @@
 // Loaded on the first visit to a conversation. No model or microphone access at startup.
-export function install({$,el,button,svg,modal,formBar,api,refresh,showError,showToast,get,write,clearReply,showContext}){
+export function install({$,localize,el,button,svg,modal,formBar,api,refresh,showError,showToast,get,write,clearReply,showContext}){
   const dialog=$('dialog'),composer=$('#send'),input=$('#send textarea')
-  const t=(pt,en)=>document.documentElement.lang==='en'?en:pt
+  const t=localize
   const writable=()=>get().state.project.role!=='viewer'
   const touched=new Set(), drafts=new Map()
   const literal=(tag,s,cls='')=>{
@@ -53,10 +53,14 @@ export function install({$,el,button,svg,modal,formBar,api,refresh,showError,sho
   function labelTools(){
     add.title=add.ariaLabel=t('Adicionar imagem ou checklist','Add image or checklist')
     mic.title=mic.ariaLabel=t('Gravar áudio','Record audio')
+    if(menu.firstChild){
+      menu.firstChild.lastChild.nodeValue=t('Imagem','Image')
+      menu.lastChild.lastChild.nodeValue=t('Checklist','Checklist')
+    }
   }
   labelTools()
   new MutationObserver(labelTools).observe(document.documentElement,{attributes:true,attributeFilter:['lang']})
-  for(const [type,label,fn] of [['image',t('Imagem','Image'),()=>file.click()],['list','Checklist',listEditor]]){
+  for(const [type,label,fn] of [['image',t('Imagem','Image'),()=>file.click()],['list',t('Checklist','Checklist'),listEditor]]){
     const b=button(label,()=>{hide();add.focus();fn()},'part-action')
     b.prepend(icon(glyphs[type]))
     menu.append(b)
@@ -219,6 +223,7 @@ export function install({$,el,button,svg,modal,formBar,api,refresh,showError,sho
       input.maxLength=120
       input.autocomplete='off'
       input.value=saved||''
+      input.translate=false
       input.ariaLabel=q.label
       const count=el('small')
       input.oninput=()=>{count.textContent=input.value.length+' / 120'}
@@ -314,6 +319,7 @@ export function install({$,el,button,svg,modal,formBar,api,refresh,showError,sho
       const image=el('img')
       image.loading='lazy'
       image.src=path
+      image.translate=false
       image.alt=m.text
       image.width=a.width
       image.height=a.height
@@ -321,6 +327,7 @@ export function install({$,el,button,svg,modal,formBar,api,refresh,showError,sho
         const p=panel(m.author,t('Imagem','Image'))
         dialog.classList.add('media-view')
         const large=el('img','','zoom-picture')
+        large.translate=false
         large.alt=m.text
         large.src=path
         p.node.append(large,literal('p',m.text))

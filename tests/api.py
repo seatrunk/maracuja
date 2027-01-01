@@ -166,7 +166,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
             if hasattr(self.server,"on_event"):
                 self.server.on_event(data)
             return self.reply({},202)
-        if self.path == "/anthropic/messages":
+        if self.path in ("/anthropic/messages", "/custom/v1/messages"):
             if self.headers.get("x-api-key") != "test-provider" or self.headers.get("anthropic-version") != "2023-06-01":
                 return self.reply({}, 401)
             self.server.calls.append(("anthropic", data))
@@ -179,8 +179,10 @@ class Provider(http.server.BaseHTTPRequestHandler):
         if self.path == "/grok-hook":
             self.server.calls.append(("grok-hook", data))
             return self.reply({"ok": True}, 202)
-        if self.path == "/openai/chat/completions":
+        if self.path in ("/openai/chat/completions", "/custom/v1/chat/completions"):
             self.server.calls.append(("openai", data))
+            if data["model"] == "empty-response":
+                return self.reply({"choices": [{"message": {"content": "  "}}]})
             msgs = data["messages"]
             if any("roteiro curto" in str(m.get("content")) for m in msgs if m.get("role")=="user"):
                 prompt=dict(text="Planejamento",questions=[dict(type="text",label="Qual é o foco?")])
@@ -411,8 +413,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
             return result(structuredContent=dict(threadId="chat-1", runId=args["runId"],
                 status="running" if outcome == "timeout" else "completed", timedOut=outcome == "timeout"))
         if name == "t3_thread_read" and args.get("view") == "messages":
-            sent = any(k == "external:t3_thread_send" for k, _ in self.server.calls)
-            run = "next" if sent else "first"
+            last = next((k for k, _ in reversed(self.server.calls)
+                         if k in ("external:t3_thread_send", "external:t3_thread_launch")), None)
+            run = "next" if last == "external:t3_thread_send" else "first"
             items = [dict(type="user_message", text="private prompt", runId=run)]
             if outcome != "missing":
                 items.append(dict(type="assistant_message", text="Resposta " + run, runId=run))
@@ -1965,7 +1968,7 @@ print('ok')
         self.assertFalse(enter("reader",another["code"]).get("created",False))
 
     def test_interface_weight(self):
-        files=("index.html","style.css","app.mjs","maracujas.mjs","gabarito.woff2")
+        files=("index.html","style.css","app.mjs","i18n.mjs","maracujas.mjs","gabarito.woff2")
         self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),370_000)
 
     def test_automatic_openbot(self):
@@ -3032,6 +3035,53 @@ print('ok')
         self.assertEqual(bot["profile"]["role"], "Organiza o backlog")
         self.assertEqual(bot["profile"]["hourlyLimit"], 20)
 
+    def test_byok_deepseek_qwen_and_custom_endpoints(self):
+        providers = {p["id"]: p for p in self.req("catalog")["providers"]}
+        self.assertEqual(providers["DeepSeek"]["url"], "https://api.deepseek.com/chat/completions")
+        self.assertEqual(providers["Qwen"]["url"], "")
+        for name, provider, protocol, model in [
+            ("ds", "DeepSeek", "openai", "deepseek-flash"),
+            ("qw", "Qwen", "openai", "qwen-plus"),
+            ("local", "LLM", "openai", "team/alpha"),
+            ("other", "LLM", "anthropic", "team/beta")
+        ]:
+            self.req("bots", dict(action="add", handle=name, platform=provider, board=True))
+            config = dict(handle=name, provider=provider, protocol=protocol, model=model,
+                          url=self.base+"/custom/v1/")
+            if provider == "Qwen":
+                self.req("bots/model", dict(config, action="test", url=""), 400)
+            if provider != "LLM":
+                self.assertIn(model, providers[provider]["models"])
+            self.req("bots/model", dict(config, action="enable", key="test-provider"))
+            saved = next(b["model"] for b in self.req()["bots"] if b["handle"] == name)
+            self.assertNotIn("key", saved)
+            self.assertEqual(saved["protocol"], protocol)
+            expected = "messages" if protocol == "anthropic" else "chat/completions"
+            self.assertEqual(saved["url"], self.base+"/custom/v1/"+expected)
+            self.assertIn(model, self.req("bots/model", dict(config, action="test"))["reply"])
+            if name == "ds":
+                self.req("bots/model", dict(config, action="test", model="empty-response"), 502)
+                self.req("bots/model", dict(config, action="test", provider="Qwen"), 400)
+                self.req("bots/model", dict(config, action="test", url=self.base+"/openai/chat/completions"), 400)
+                self.req("bots/model", dict(config, action="test", protocol="anthropic"), 400)
+            prompt = "@"+name+" 请回复测试消息"
+            self.command("message", text=prompt)
+            source = next(m["id"] for m in self.req()["messages"] if m["text"] == prompt)
+            for _ in range(100):
+                replies = [m["text"] for m in self.req()["messages"]
+                           if m["author"] == "@"+name and m["replyTo"] == source]
+                if replies:
+                    break
+                time.sleep(.08)
+            self.assertEqual(len(replies), 1)
+            self.assertIn(model, replies[0])
+            requests = [d for route, d in self.mock.calls if route == protocol and d.get("model") == model]
+            self.assertEqual(len(requests), 2)
+            for data in requests:
+                self.assertEqual(data.get("thinking"), {"type":"disabled"} if name == "ds" else None)
+                self.assertEqual(data.get("enable_thinking"), False if name == "qw" else None)
+            self.assertTrue(requests[-1].get("tools"))
+
     def test_byok_openai_and_anthropic_bots(self):
         self.req("bots", dict(action="add", handle="gpt-pm", platform="OpenAI", board=True))
         self.req("bots", dict(action="add", handle="claude-rev", platform="Anthropic", board=False))
@@ -3290,6 +3340,21 @@ else:
         self.assertNotEqual(launch["clientRequestId"], send["clientRequestId"])
         self.assertEqual([a["runId"] for k, a in self.mock.calls if k == "external:t3_thread_wait"],
                          ["first", "next"])
+
+    def test_t3_named_instance_and_freeform_model(self):
+        self.external_bot()
+        instance = "opencode-dev-123456789012345678901234567890"
+        config = dict(action="enable", handle="echo", driver="instance:"+instance, model="team/qwen-plus")
+        self.req("bots/t3", dict(config, driver="instance:"), 400)
+        self.req("bots/t3", dict(config, driver="instance:gemini-cli"), 400)
+        self.req("bots/t3", config)
+        self.assertEqual(self.external_mention("你好")[1], ["Resposta first"])
+        self.assertEqual(self.external_mention("继续")[1], ["Resposta next"])
+        self.req("bots/t3", dict(config, model="deepseek/custom"))
+        self.assertEqual(self.external_mention("新模型")[1], ["Resposta first"])
+        launches = [args["modelSelection"] for name,args in self.mock.calls if name=="external:t3_thread_launch"]
+        self.assertEqual(launches, [dict(instanceId=instance, model=model)
+                                    for model in ["team/qwen-plus", "deepseek/custom"]])
 
     def test_t3_antigravity_catalog_and_followup(self):
         self.mock.external_t3 = True
@@ -4309,7 +4374,7 @@ else:
     def test_only_embedded_assets_revalidate_by_content(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         self.addCleanup(conn.close)
-        for path in ("/app.mjs", "/maracujas.mjs", "/style.css", "/gabarito.woff2", "/oauth.mjs", "/openbot.mjs",
+        for path in ("/app.mjs", "/i18n.mjs", "/en.mjs", "/zh.mjs", "/maracujas.mjs", "/style.css", "/gabarito.woff2", "/oauth.mjs", "/openbot.mjs",
                      "/guide.mjs", "/guide.css", "/guide-art.mjs", "/chat.mjs", "/chat.css",
                      "/voice/worker.mjs", "/voice/engine.wasm", "/voice/detector.gz", "/voice/licenses.txt"):
             conn.request("GET", path)

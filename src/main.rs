@@ -334,6 +334,27 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             ),
         )
         .route(
+            "/i18n.mjs",
+            asset(
+                "text/javascript; charset=utf-8",
+                include_bytes!("../web/i18n.mjs"),
+            ),
+        )
+        .route(
+            "/en.mjs",
+            asset(
+                "text/javascript; charset=utf-8",
+                include_bytes!("../web/en.mjs"),
+            ),
+        )
+        .route(
+            "/zh.mjs",
+            asset(
+                "text/javascript; charset=utf-8",
+                include_bytes!("../web/zh.mjs"),
+            ),
+        )
+        .route(
             "/guide.mjs",
             asset(
                 "text/javascript; charset=utf-8",

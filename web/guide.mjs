@@ -47,9 +47,9 @@ function mission(t){
   }
 }
 
-export async function open({state,lang,valid,visit}){
+export async function open({state,localize,valid,visit}){
   if(document.getElementById('guide'))return
-  const t=(pt,en)=>lang==='en'?en:pt
+  const t=localize
   const {name,admin,project}=state,viewer=project.role==='viewer'
   const host=add(document.body,'div')
   host.id='guide'
@@ -67,7 +67,7 @@ export async function open({state,lang,valid,visit}){
     const dialog=add(root,'dialog')
     const label=t('Primeiros passos','Getting started')
     dialog.setAttribute('aria-label',label)
-    dialog.lang=lang==='en'?'en':'pt-BR'
+    dialog.lang=document.documentElement.lang
     const main=add(dialog,'main')
     const head=add(main,'header')
     head.id='outside'

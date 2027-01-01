@@ -1,7 +1,9 @@
+import {lang, translateStr, translateTree, localize, confirmAction} from './i18n.mjs'
 import {fruit,scene,juice} from './maracujas.mjs'
 const $ = s => document.querySelector(s)
 const all = s => [...document.querySelectorAll(s)]
 const el = (tag, text='', cls='') => Object.assign(document.createElement(tag),{textContent:text,className:cls})
+const literal=(...args)=>Object.assign(el(...args),{translate:false})
 const svg = (tag, attrs, parent) => {
   const node = document.createElementNS('http://www.w3.org/2000/svg',tag)
   for (const [k,v] of Object.entries(attrs)) node.setAttribute(k,v)
@@ -105,6 +107,7 @@ if(firstSteps||inviteToken||setupToken||resetToken)history.replaceState(null,'',
 function openDoor(){
   splash.remove()
   $('#landing').hidden=false
+  $('#login').prepend($('.langRow'))
   if($('.brand .fruit'))return
   $('.brand').prepend(fruit(true))
   $('.brand').after(juice())
@@ -135,6 +138,7 @@ async function openInvitation(session){
   try{
     const details=await api('invite/preview',{code:inviteToken})
     const access=details.role==='viewer'?'observador':'membro'
+    $('#welcome').translate=false
     $('#welcome').textContent=details.name
     $('#hint').textContent=signed?'Você entrou como '+session.name+'. Seu acesso será de '+access+'.':
       'Você foi convidado como '+access+'. Entre com sua conta ou escolha usuário e senha para criar uma.'
@@ -347,7 +351,7 @@ async function showGuide(profile=false){
     const guide=await import('./guide.mjs')
     const valid=()=>origin===formKey&&dialog.open===profile&&!sheet
     if(!valid())return
-    await guide.open({state,lang,valid,visit:page=>{
+    await guide.open({state,localize,valid,visit:page=>{
       if(dialog.open)dialog.close()
       if(page==='project'&&state.admin)return projectForm(false)
       if(page==='t3'&&state.admin){
@@ -481,9 +485,9 @@ function accessForm(person){
   if(!person)formBar(byEmail&&button('Gerar link',e=>invite(e.currentTarget)),
     submitButton(byEmail?'Enviar convite':'Gerar link',b=>invite(b,byEmail?email.input.value.trim():undefined)))
   else formBar(person.role&&button('Remover acesso',e=>{
-    if(confirm('Remover '+person.name+' deste projeto e revogar as chaves dos bots desta pessoa aqui?'))saveAccess({action:'remove',name:person.name},e.currentTarget)
+    if(confirmAction('Remover '+person.name+' deste projeto e revogar as chaves dos bots desta pessoa aqui?'))saveAccess({action:'remove',name:person.name},e.currentTarget)
   }),submitButton('Salvar acesso',b=>{
-    if(person.proposals&&!grant().proposals&&!confirm('Revogar também todas as chaves e solicitações de bots desta pessoa no projeto?'))return
+    if(person.proposals&&!grant().proposals&&!confirmAction('Revogar também todas as chaves e solicitações de bots desta pessoa no projeto?'))return
     saveAccess({action:'grant',name:person.name,grant:grant()},b)
   }))
   if(byEmail)email.input.focus()
@@ -515,7 +519,7 @@ function squadForm(squad){
   modal(projectName(),squad?'Editar equipe':'Nova equipe',label,
     note('Escolha até 20 bots deste projeto. A equipe facilita menções em grupo e preserva as permissões individuais.'),...picks)
   formBar(squad&&button('Remover equipe',e=>{
-    if(confirm('Remover a equipe e manter os bots individuais?'))saveAccess({action:'squad',name:squad.name,handles:[]},e.currentTarget)
+    if(confirmAction('Remover a equipe e manter os bots individuais?'))saveAccess({action:'squad',name:squad.name,handles:[]},e.currentTarget)
   }),submitButton('Salvar equipe',b=>{
     const handles=picks.filter(p=>p.input.checked).map(p=>p.handle)
     if(!handles.length)return showError('Selecione pelo menos um bot.')
@@ -604,10 +608,12 @@ function attemptHistory(){
   const status=el('p','','note')
   status.setAttribute('role','status')
   const project=state.project.id
-  const labels=lang==='en'
+  const labels=lang==='zh'
+    ?{manual:'手动完成',assigned:'已分配',handedOff:'已转交',submitted:'待审核',revised:'已要求修改',accepted:'已接受',returned:'已退回',failed:'失败'}
+    :lang==='en'
     ?{manual:'Closed manually',assigned:'Assigned',handedOff:'Passed on',submitted:'In review',revised:'Changes requested',accepted:'Accepted',returned:'Returned',failed:'Failed'}
     :{manual:'Conclusão manual',assigned:'Atribuída',handedOff:'Repassada',submitted:'Em revisão',revised:'Ajuste pedido',accepted:'Aceita',returned:'Devolvida',failed:'Falhou'}
-  const locale=lang==='en'?'en-US':'pt-BR'
+  const locale=document.documentElement.lang
   const time=new Intl.DateTimeFormat(locale,{dateStyle:'short',timeStyle:'short'})
   const fmt=new Intl.NumberFormat(locale,{maximumSignificantDigits:8})
   let cursor
@@ -700,7 +706,7 @@ function accessPage(){
   }
   const cancel=row=>button('Cancelar convite',async e=>{
     const b=e.currentTarget
-    if(!confirm('Cancelar o convite de '+row.email+'?'))return
+    if(!confirmAction('Cancelar o convite de '+row.email+'?'))return
     b.disabled=true
     try{await api('invite/cancel',{id:row.id});await refresh()}
     catch(e){showError(e.message);b.disabled=false}
@@ -754,12 +760,14 @@ function modal(ref,title,...content){
   form.onsubmit=e=>e.preventDefault()
   form.append(...content.filter(Boolean).map(part=>part.label||part))
   dialog.className='form'
+  $('#ref').translate=ref!==projectName()
   $('#ref').textContent=ref
   $('#kind').textContent=''
   $('#holder').replaceChildren()
   $('#taskLink').hidden=$('#decide').hidden=true
   $('#decide').className='decide'
   $('#decide').replaceChildren()
+  $('#detail-title').translate=title!==state?.name
   $('#detail-title').textContent=title
   $('#detail-title').className=''
   $('#detail').replaceChildren(...(content.length?[form]:[]))
@@ -1126,6 +1134,7 @@ function matches(t){
 }
 function marked(text,tag,cls=''){
   const node=el(tag,'',cls)
+  node.translate=false
   const plain=fold(text),term=fold(query())
   const at=term&&plain.length===text.length?plain.indexOf(term):-1
   if(at<0)node.append(text)
@@ -1208,9 +1217,9 @@ function decisionPanel(t,rules){
     details.className='decisionRow'
     details.open=!d.revoked
     const versionLine=v=>el('p','v'+v.version+' · '+v.author+' · '+new Date(v.created).toLocaleString(),'note')
-    if(!d.revoked)details.append(el('b',d.rule),el('p',d.reason,'text'))
+    if(!d.revoked)details.append(literal('b',d.rule),literal('p',d.reason,'text'))
     details.append(versionLine(d))
-    if(versions.length>1)details.append(disclosure('Versões anteriores',...versions.slice(1).flatMap(v=>[versionLine(v),el('b',v.rule),el('p',v.reason,'text')])))
+    if(versions.length>1)details.append(disclosure('Versões anteriores',...versions.slice(1).flatMap(v=>[versionLine(v),literal('b',v.rule),literal('p',v.reason,'text')])))
     const ops=el('div','','actions')
     if(t.id!==d.task)ops.append(button('Ver origem',()=>openTask(d.task)))
     else if(state.admin&&!d.revoked){
@@ -1227,7 +1236,7 @@ function decisionPanel(t,rules){
         editor.rule.focus()
       })
       const revoke=button('Revogar',()=>{
-        if(confirm('Revogar esta decisão para as próximas tarefas? O histórico será mantido.'))update('revokeDecision',{})
+        if(confirmAction('Revogar esta decisão para as próximas tarefas? O histórico será mantido.'))update('revokeDecision',{})
       })
       ops.append(replace,revoke)
     }
@@ -1513,6 +1522,7 @@ function openTask(id,number=0){
   github.hidden=!task.url?.startsWith('https://github.com/')
   if(github.hidden)github.removeAttribute('href')
   else github.href=task.url
+  $('#detail-title').translate=false
   $('#detail-title').textContent=task.title
   $('#detail-title').className=task.title.length>120?'long':''
   $('#detail').replaceChildren(sheet.pair)
@@ -1767,7 +1777,7 @@ function drawSheet(){
     }]])
     return root
   }
-  if(missing)items.push(['adjustment',String(t.history.indexOf(missing)),()=>section('Ajuste pedido por '+missing.actor,el('p',missing.note,'text'))])
+  if(missing)items.push(['adjustment',String(t.history.indexOf(missing)),()=>section('Ajuste pedido por '+missing.actor,literal('p',missing.note,'text'))])
   if(t.status==='running'&&latest)items.push(['writing',holder(t),()=>{
     const box=el('div','','preparo')
     box.append(scene(2,'loop'),el('p',holder(t)+' está escrevendo o plano.','text'))
@@ -1782,7 +1792,7 @@ function drawSheet(){
     const content=[]
     if(asked){
       const line=el('p','','asked')
-      line.append(el('b',asked.actor),' pediu ajuste: “'+asked.note+'”')
+      line.append(literal('b',asked.actor),' pediu ajuste: “'+asked.note+'”')
       content.push(line)
     }
     if(proposal.request){
@@ -1792,15 +1802,15 @@ function drawSheet(){
     }
     const end=el('span')
     end.id='proposalEnd'
-    content.push(el('p',proposal.note,'text'+(proposal.note.length>400?' long':'')))
-    if(proposal.checks)content.push(section('Critérios · relato do agente',...proposal.checks.map(c=>el('p',c.criterion+' · '+(c.evidence||'Sem prova'),'text'))))
+    content.push(literal('p',proposal.note,'text'+(proposal.note.length>400?' long':'')))
+    if(proposal.checks)content.push(section('Critérios · relato do agente',...proposal.checks.map(c=>literal('p',c.criterion+' · '+(c.evidence||'Sem prova'),'text'))))
     if(proposal.test||(proposal.actor.startsWith('@')&&(t.area||t.url)))content.push(reviewEvidence(proposal,evidence))
     content.push(end)
     return update(section(proposal.actor==='GitHub'?'Aviso do GitHub':'Proposta de '+plan(proposal.actor),...content))
   }])
   const rules=currentRules().filter(d=>d.task===t.id||(!d.revoked&&d.area.toLowerCase()===t.area?.toLowerCase()))
   if(rules.length)items.push(['decisions',JSON.stringify([rules,state.project.shareDecisions]),()=>decisionPanel(t,rules)])
-  if(failure)items.push(['failure',String(t.history.length),()=>section('O plano não saiu',el('p',failure.note,'text'))])
+  if(failure)items.push(['failure',String(t.history.length),()=>section('O plano não saiu',literal('p',failure.note,'text'))])
   if(status==='queued'&&!readOnly()){
     const bots=state.admin?state.bots.filter(b=>b.board&&b.abilities.submit&&t.source>b.since).map(b=>['@'+b.handle,botInfo(b)]):[]
     if(bots.length)items.push(['bots',JSON.stringify(bots),()=>section('Passar para um bot',
@@ -1923,7 +1933,7 @@ function loadChat(){
   css.href='/chat.css'
   document.head.append(css)
   import('./chat.mjs').then(({install})=>{
-    chat=install({$,el,button,svg,modal,formBar,api,refresh,showError,showToast,write,clearReply,showContext,
+    chat=install({$,localize,el,button,svg,modal,formBar,api,refresh,showError,showToast,write,clearReply,showContext,
       get:()=>({state,view,reply:replying,project:projectId})})
     if(view==='chat')renderMessages()
   }).catch(()=>{
@@ -1978,7 +1988,7 @@ function showShortcut({command:name,data}){
     const open=data.map(id=>state.tasks.find(t=>t.id===id)).filter(t=>t&&t.status!=='done')
     if(!open.length)foot.append('Tudo em dia. Nenhuma tarefa em aberto.')
     const showMore=()=>{
-      const rows=open.splice(0,20).map(t=>shortcutRow(()=>openTask(t.id),el('small',t.id),el('span',t.title),el('small',statuses[statusOf(t)])))
+      const rows=open.splice(0,20).map(t=>shortcutRow(()=>openTask(t.id),el('small',t.id),literal('span',t.title),el('small',statuses[statusOf(t)])))
       foot.before(...rows)
       foot.replaceChildren(...(open.length?[button('Ver mais '+Math.min(20,open.length),showMore)]:[]))
       rows[0].focus()
@@ -2043,11 +2053,11 @@ function deliveryDetails(handle,status,fetched,message){
   const failed=status==='pending'&&notice?.status==='unknown'&&notice.reason
   modal('@'+handle+', mensagem '+message.id,failed?'Sem resposta':status==='ack'?'Menção confirmada':fetched?'Menção consultada':'Na caixa',el('p',failed||(
     status==='ack'?'O conector confirmou a menção sem vincular uma resposta.':
-    fetched?'O conector recebeu esta menção ao consultar a caixa em '+new Date(fetched).toLocaleString('pt-BR')+'. A resposta continua pendente.':
+    fetched?'O conector recebeu esta menção ao consultar a caixa em '+new Date(fetched).toLocaleString(document.documentElement.lang)+'. A resposta continua pendente.':
     'A menção está salva. Ainda não há registro de consulta desta mensagem pelo conector.')))
   const root=$('#fields')
   if(notice&&status==='pending'&&!failed){
-    root.append(el('strong',capital(noticeLabels[notice.status])+(notice.at?', '+new Date(notice.at).toLocaleString('pt-BR'):'')))
+    root.append(el('strong',capital(noticeLabels[notice.status])+(notice.at?', '+new Date(notice.at).toLocaleString(document.documentElement.lang):'')))
     const hint=notice.reason||({
       queued:'Aguardando o próximo envio. As menções são agrupadas em lotes de até 30.',
       sending:bot?.t3Route?'Aguardando resposta do T3 Code.':'Aguardando o retorno do OpenBot.',
@@ -2063,7 +2073,7 @@ function deliveryDetails(handle,status,fetched,message){
     if(bot.automatic&&bot.mine&&!bot.webhook)root.append(checkOpenBot(bot))
     if(bot.automatic&&bot.mine&&!['queued','sending'].includes(notice?.status)){
       const resend=button('Reenviar aviso',async()=>{
-        if(!confirm('Acionar o OpenBot para a menção #'+message.id+'? Se já houver uma execução em andamento, isso pode gerar outra cobrança.'))return
+        if(!confirmAction('Acionar o OpenBot para a menção #'+message.id+'? Se já houver uma execução em andamento, isso pode gerar outra cobrança.'))return
         const form=currentForm()
         resend.disabled=true
         try{
@@ -2091,6 +2101,7 @@ function deliveryOf(m){
 const spoken=m=>deliveryOf(m)?.note||m.text
 function chatText(text){
   const p=el('p')
+  p.translate=false
   let offset=0
   for(const match of text.matchAll(/(?<![\p{L}\p{N}_@.-])@(?:"(?:\\.|[^"\\])*"|[\p{L}\p{N}_.-]+)/gu)){
     let token=match[0]
@@ -2160,7 +2171,7 @@ function messageLine(m,voice=true,compact=false){
   const body=el('div')
   const author=el('div','','byline')
   const time=el('time',clock.format(m.created))
-  time.title=new Date(m.created).toLocaleString('pt-BR')
+  time.title=new Date(m.created).toLocaleString(document.documentElement.lang)
   const displayName=botNames.get(m.author)
   item.ariaLabel=displayName||plan(m.author)
   if(voice)author.append(mark(plan(m.author)),el('strong',displayName||plan(m.author)))
@@ -2629,7 +2640,7 @@ let catalogCache
 async function loadCatalog(){
   return catalogCache||=(await api('catalog'))
 }
-const modelPlatforms=new Set(['OpenAI','Anthropic','xAI','Gemini','Meta Muse','OpenRouter','LLM'])
+const modelPlatforms=new Set(['OpenAI','Anthropic','xAI','Gemini','Meta Muse','OpenRouter','DeepSeek','Qwen','LLM'])
 const existingBotPlatforms=new Set(['OpenBot','Grok Bot'])
 function extLink(href,label){
   const a=el('a',label,'act')
@@ -3067,9 +3078,9 @@ function profileFields(presets,current,platform){
   const applyPreset=()=>{
     const found=presets.find(p=>p.id===presetSel.value)
     if(!found||found.id==='livre')return
-    role.input.value=found.role
-    rules.input.value=found.rules
-    tone.input.value=found.tone
+    role.input.value=translateStr(found.role)
+    rules.input.value=translateStr(found.rules)
+    tone.input.value=translateStr(found.tone)
   }
   if(!current)applyPreset()
   presetSel.onchange=applyPreset
@@ -3107,6 +3118,28 @@ function providerHintRow(spec){
   if(spec.keyUrl)p.append(' ',extLink(spec.keyUrl,'Abrir painel de chaves'))
   return p
 }
+function modelEndpoint(){
+  const url=formField('URL do endpoint','','','url')
+  const protocol=el('select'),label=el('label','Protocolo','field')
+  protocol.add(new Option('OpenAI Chat Completions','openai'))
+  protocol.add(new Option('Anthropic Messages','anthropic'))
+  label.append(protocol)
+  const details=disclosure('Endpoint personalizado',label,url.label)
+  const sync=(spec,cur)=>{
+    const custom=spec.id==='LLM'
+    label.hidden=!custom
+    protocol.value=cur?.protocol||spec.protocol
+    url.input.value=cur?.url||(custom?spec.url:'')
+    url.input.placeholder=spec.url||'https://…/compatible-mode/v1'
+    url.input.required=custom||!spec.url
+    details.open=url.input.required
+    if(cur&&cur.url!==spec.url)details.open=true
+  }
+  protocol.onchange=()=>{
+    url.input.value=url.input.value.replace(/\/(chat\/completions|messages)\/?$/,protocol.value==='anthropic'?'/messages':'/chat/completions')
+  }
+  return {details,sync,read:()=>({url:url.input.value.trim(),protocol:protocol.value})}
+}
 async function modelForm(bot){
   const cat=await loadCatalog()
   const cur=bot.model
@@ -3118,21 +3151,23 @@ async function modelForm(bot){
   const model=formField('Modelo',cur?.model||'','Ex. gpt-5.4 ou claude-sonnet-4-6')
   const list=el('datalist');list.id='model-list';model.input.setAttribute('list','model-list')
   const key=formField('Chave de API','','Deixe vazio para manter a chave salva','password')
-  const url=formField('URL do endpoint (opcional)',cur?.url||'','Padrão do provedor','url')
+  const endpoint=modelEndpoint()
   const pending=checkbox('Responder também às menções humanas pendentes ('+bot.pending+')')
   const status=el('p','','note');status.role='status'
   const syncProv=()=>{
     const spec=cat.providers.find(p=>p.id===provSel.value)||cat.providers[0]
     whereBox.replaceChildren(providerHintRow(spec))
     list.replaceChildren(...spec.models.map(m=>new Option(m)))
-    if(!model.input.value||cat.providers.some(p=>p.models.includes(model.input.value)))model.input.value=spec.models[0]||''
-    key.input.placeholder=cur?'Deixe vazio para manter a chave salva':spec.keyHint
-    url.input.placeholder=spec.url
-    if(!cur||cur.provider!==spec.id)url.input.value=spec.id==='LLM'?spec.url:''
+    const previous=cur?.provider===spec.id?cur:null
+    model.input.value=previous?.model||spec.models[0]||''
+    key.input.value=''
+    key.input.placeholder=previous?'Para o mesmo endpoint, deixe em branco para manter a chave':spec.keyHint
+    endpoint.sync(spec,previous)
+    status.textContent=''
   }
   syncProv()
   provSel.onchange=syncProv
-  const payload=()=>({handle:bot.handle,provider:provSel.value,url:url.input.value.trim(),model:model.input.value.trim(),key:key.input.value.trim()})
+  const payload=()=>({handle:bot.handle,provider:provSel.value,...endpoint.read(),model:model.input.value.trim(),key:key.input.value.trim()})
   const test=button('Testar conexão',async()=>{
     test.disabled=true;status.className='note';loading(status,'Testando modelo…')
     try{
@@ -3153,7 +3188,7 @@ async function modelForm(bot){
   })
   modal('API de modelo (BYOK)','@'+bot.handle,
     cur&&note('Uso hoje: '+cur.callsToday+' chamadas · '+cur.tokensToday+' tokens.'),
-    provLabel,whereBox,model.label,list,key.label,disclosure('Endpoint personalizado',url.label),
+    provLabel,whereBox,model.label,list,endpoint.details,key.label,
     bot.pending&&pending.label,test,status,
     note('A chave fica cifrada no servidor e nunca aparece novamente. O bot responde automaticamente a menções humanas usando o papel e as regras salvos.'))
   formBar(off,button('Voltar',()=>editBot(bot)),submitButton(cur?'Salvar modelo':'Ativar modelo',async b=>{
@@ -3256,14 +3291,16 @@ async function memoryForm(bot){
       return
     }
     for(const item of entries){
-      listWrap.append(listRow([item.key,item.value],[[item.updated?'atualizada '+ageText(item.updated):'']],
+      const entry=listRow([item.key,item.value],[[item.updated?'atualizada '+ageText(item.updated):'']],
         button('Apagar',async e=>{
           const b=e.currentTarget;b.disabled=true
           try{
             await api('bots/memory',{action:'delete',handle,key:item.key})
             await reload()
           }catch(err){showError(err.message);b.disabled=false}
-        })))
+        }))
+      entry.firstChild.translate=false
+      listWrap.append(entry)
     }
   }
   const reload=async()=>{
@@ -3277,7 +3314,7 @@ async function memoryForm(bot){
     section('Adicionar ou atualizar nota',keyIn.label,valIn.label))
   formBar(
     button('Limpar tudo',async e=>{
-      if(!confirm('Apagar toda a memória persistente de @'+handle+'?'))return
+      if(!confirmAction('Apagar toda a memória persistente de @'+handle+'?'))return
       const b=e.currentTarget;b.disabled=true
       try{await api('bots/memory',{action:'clear',handle});await reload();showToast('Memória de @'+handle+' limpa.')}
       catch(err){showError(err.message)}finally{b.disabled=false}
@@ -3507,7 +3544,11 @@ async function t3BotForm(bot){
   const hcfg=bot.profile?.harness||{}
   const drvLabel=el('label','Provedor no T3 Code','field'),drvSel=el('select')
   for(const [id,lbl] of t3DriverOptions)drvSel.add(new Option(lbl,id))
-  if(cur&&!t3DriverOptions.some(([id])=>id===cur.driver)){
+  const custom=cur?.driver.startsWith('instance:')
+  drvSel.add(new Option('Instância personalizada','instance:'))
+  const instance=formField('ID da instância no T3 Code',custom?cur.driver.slice(9):'','providerInstanceId')
+  if(custom)drvSel.value='instance:'
+  else if(cur&&!t3DriverOptions.some(([id])=>id===cur.driver)){
     const legacy=new Option('Escolha outro provedor','')
     legacy.disabled=true
     drvSel.add(legacy)
@@ -3518,8 +3559,19 @@ async function t3BotForm(bot){
   const modelIn=formField('Modelo (opcional)',cur?.model||hcfg.model||'','Ex. gpt-6.3-astra, claude-opus-4-6')
   const effLabel=el('label','Esforço (opcional)','field'),effSel=el('select')
   for(const [v,l] of [['','Padrão do T3 Code'],['low','low'],['medium','medium'],['high','high'],['xhigh','xhigh']])effSel.add(new Option(l,v))
-  if(drvSel.value==='opencode')effSel.add(new Option('max','max'))
-  effSel.value=cur?.effort||hcfg.effort||''
+  const modelHint=note('Use o ID exato da instância e do modelo configurados no T3 Code. Se o modelo ficar vazio, será usado o favorito ou o primeiro disponível.')
+  const syncDriver=()=>{
+    const active=drvSel.value==='instance:'
+    instance.input.required=active
+    instance.label.hidden=modelHint.hidden=!active
+    effSel.querySelector('option[value=max]')?.remove()
+    if(drvSel.value==='opencode')effSel.add(new Option('max','max'))
+    effLabel.hidden=active
+    if(active)effSel.value=''
+  }
+  drvSel.onchange=()=>{syncDriver();modelIn.input.value='';effSel.value=''}
+  syncDriver()
+  effSel.value=custom?'':cur?.effort||hcfg.effort||''
   effLabel.append(effSel)
   const projIn=formField('Projeto no T3 Code (opcional)',cur?.project||'','Em branco, novas conversas usam o Scratch do T3 Code')
   const pending=checkbox('Responder também às menções humanas pendentes ('+bot.pending+')')
@@ -3546,12 +3598,12 @@ async function t3BotForm(bot){
     el('p','Executa @'+handle+' direto no seu T3 Code conectado sempre que alguém mencionar no canal, com persona e memória persistente do Maracujá (zero terminal e zero RAM extra na VPS).'),
     !state.t3?.connected&&el('p','Conecte primeiro o T3 Code em Integrações -> T3 Code.','error'),
     cur&&note('Ativo: '+cur.driver+(cur.model?' · '+cur.model:'')+(cur.effort?' · '+cur.effort:'')+' · '+cur.callsToday+' chamadas hoje'+(cur.threadId?' · thread '+cur.threadId:'')),
-    drvLabel,modelIn.label,effLabel,projIn.label,bot.pending&&pending.label)
+    drvLabel,instance.label,modelHint,modelIn.label,effLabel,projIn.label,bot.pending&&pending.label)
   formBar(offBtn,resetBtn,button('Voltar',()=>editBot(bot)),submitButton(cur?'Salvar motor T3':'Ativar em 1 clique',async b=>{
     const form=currentForm()
     b.disabled=true
     try{
-      await api('bots/t3',{action:'enable',handle,driver:drvSel.value,model:modelIn.input.value.trim(),effort:effSel.value,project:projIn.input.value.trim(),pending:!!bot.pending&&pending.input.checked})
+      await api('bots/t3',{action:'enable',handle,driver:drvSel.value==='instance:'?'instance:'+instance.input.value.trim():drvSel.value,model:modelIn.input.value.trim(),effort:effSel.value,project:projIn.input.value.trim(),pending:!!bot.pending&&pending.input.checked})
       await refresh()
       form.close()
       showToast('@'+handle+' conectado em 1 clique via T3 Code.')
@@ -3586,7 +3638,13 @@ async function changeBot(body,b,done,extra){
       form.close()
       showToast('@'+handle+' configurado via T3 Code. Envie uma menção para testar.')
     }else if(token&&extra?.model){
-      await api('bots/model',{action:'enable',handle,...extra.model})
+      try{await api('bots/model',{action:'enable',handle,...extra.model})}
+      catch(err){
+        await refresh()
+        const saved=state.bots.find(b=>b.handle===handle)
+        if(saved&&form.free()&&dialog.open)await modelForm(saved)
+        return showError('@'+handle+' criado. Confira a configuração do modelo. '+translateStr(err.message))
+      }
       form.close()
       showToast('@'+handle+' criado. Envie uma menção para testar.')
     }else if(!token)form.close()
@@ -3696,16 +3754,18 @@ async function addModelBotModal(source='OpenAI'){
   const mlist=el('datalist');mlist.id='add-model-list';model.input.setAttribute('list','add-model-list')
   mlist.replaceChildren(...spec.models.map(m=>new Option(m)))
   const apiKey=formField('Chave de API','',spec.keyHint,'password')
-  const apiUrl=formField('URL do endpoint (opcional)',spec.id==='LLM'?spec.url:'',spec.url,'url')
+  const endpoint=modelEndpoint()
+  endpoint.sync(spec)
   const board=checkbox('Pode mexer nas tarefas',true,'Lê, cria, delega e entrega no quadro.')
   const pf=profileFields(cat.presets,null)
   const structBox=disclosure('Estruturar papel e regras do bot',pf.wrap)
   structBox.open=true
   modal(projectName(),'Conectar '+spec.label,
     el('p','Transforme um modelo num membro ativo do canal. A chave fica cifrada no servidor e o bot responde automaticamente quando @mencionado.'),
-    whereBox,name,handle,model.label,mlist,apiKey.label,disclosure('Endpoint personalizado',apiUrl.label),board,structBox)
+    whereBox,name,handle,model.label,mlist,endpoint.details,apiKey.label,board,structBox)
   formBar(button('Voltar',()=>addBot()),submitButton(state.admin?'Criar bot':'Enviar solicitação',b=>{
-    const m={provider:spec.id,url:apiUrl.input.value.trim(),model:model.input.value.trim(),key:apiKey.input.value.trim()}
+    const m={provider:spec.id,...endpoint.read(),model:model.input.value.trim(),key:apiKey.input.value.trim()}
+    if(state.admin&&!m.url&&(!spec.url||spec.id==='LLM'))return showError('Informe a URL do endpoint.')
     if(state.admin&&(!m.model||(m.provider!=='LLM'&&!m.key)))return showError('Informe o modelo e a chave de API do provedor.')
     changeBot({action:state.admin?'add':'request',displayName:name.input.value,handle:handle.input.value,board:board.input.checked,platform:spec.id},b,null,state.admin?{profile:pf.read(),model:m}:null)
   }))
@@ -3745,7 +3805,7 @@ async function addBot(source){
   const harnessGroup=provGroup('Harnesses, ChatGPT e CLIs',
     cat.harnesses.map(h=>provTile(h.id,harnessDesc[h.id]||h.label,()=>addHarnessBotModal(h.id))))
   const apiGroup=state.admin?provGroup('Modelos por chave (BYOK no servidor)',
-    cat.providers.map(p=>provTile(p.id,p.models[0]||'Endpoint próprio',()=>addModelBotModal(p.id)))):null
+    cat.providers.map(p=>provTile(p.id==='LLM'?'Personalizado':p.id,p.id==='LLM'?'OpenAI / Anthropic':p.models[0],()=>addModelBotModal(p.id)))):null
   modal(projectName(),state.admin?'Escolha o provedor do agente':'Solicitar agente',
     el('p',state.t3?.connected?'T3 Code ativo: Codex, Claude Code, Antigravity, OpenCode e Cursor conectam em 1 clique sem terminal. Todos compartilham memória persistente no Maracujá.':'Cada provedor abre a configuração exata, com memória persistente no servidor e economia de tokens via maracuja_wakeup.'),
     botsGroup,harnessGroup,apiGroup)
@@ -3818,7 +3878,7 @@ function editBot(bot){
       note(deliveryHint(bot)),note(last)),
     section('Acesso',listRow(['',bot.board?'Canal e quadro':'Só canal'],[[bot.since?'desde a ativação':'histórico disponível']],admin&&button('Permissões',()=>botPolicy(bot))),
       bot.board&&listRow(['','Pode mexer nas tarefas'],[],admin&&button('Retirar do quadro',e=>{
-        if(confirm('Manter somente o canal para @'+handle+'?'))changeBot({action:'restrict',handle},e.currentTarget)
+        if(confirmAction('Manter somente o canal para @'+handle+'?'))changeBot({action:'restrict',handle},e.currentTarget)
       }))))
   updateContact()
   const step=(action,text)=>()=>confirmBar(text,bar,b=>changeBot({action,handle},b))
@@ -3885,7 +3945,7 @@ function botCard(bot){
   if(known&&bot.cliRuntime&&!bot.cliRuntime.signedIn&&!retiredCli(bot))ops.append(button('Continuar login',()=>cliRuntimeForm(bot),'pillBtn sm primary'))
   if(known)ops.append(button(seen||!bot.mine?'Gerenciar':'Vincular',()=>editBot(bot),'pillBtn sm'))
   if(canRemove)ops.append(button('Remover',async e=>{
-    if(!confirm('Remover @'+handle+' deste projeto? A chave será revogada e o histórico preservado.'))return
+    if(!confirmAction('Remover @'+handle+' deste projeto? A chave será revogada e o histórico preservado.'))return
     const b=e.currentTarget;b.disabled=true
     try{await api('bots',{action:'revoke',handle});await refresh();showToast('@'+handle+' removido.')}
     catch(err){showError(err.message);b.disabled=false}
@@ -3923,7 +3983,7 @@ function agentsPage(){
       chips.append(el('span',status,'chip w'),el('span',req.board?'Canal e tarefas':'Só canal','chip m'))
       if(req.phase==='ready'&&req.owner===state.name)ops.append(button('Gerar chave',e=>changeBot({action:'claim',handle:req.handle,platform:req.platform},e.currentTarget),'pillBtn sm primary'))
       ops.append(button(req.phase==='denied'?'Dispensar':'Cancelar',e=>{
-        if(confirm('Encerrar a solicitação de @'+req.handle+'?'))changeBot({action:'revoke',handle:req.handle},e.currentTarget)
+        if(confirmAction('Encerrar a solicitação de @'+req.handle+'?'))changeBot({action:'revoke',handle:req.handle},e.currentTarget)
       },'pillBtn sm dangerBtn'))
       card.append(chips,ops)
       bGrid.append(card)
@@ -4043,7 +4103,7 @@ function gitManage(){
     section('Desconectar esta conta',el('p','Remove a credencial deste servidor e todos os vínculos desta conta, incluindo permissões de bots e pedidos pendentes. As tarefas permanecem. Para remover só um repositório, abra o repositório e use Desconectar repositório.'),
       gitLink('settings/apps/authorizations','Revogar autorização no GitHub')))
   formBar(button('Desconectar conta',e=>{
-    if(confirm('Desconectar @'+account.login+' e remover '+total+' em '+projects+'?'))
+    if(confirmAction('Desconectar @'+account.login+' e remover '+total+' em '+projects+'?'))
       gitAction(e.currentTarget,{action:'disconnect_account',account:account.id,links:account.links})
   }))
 }
@@ -4249,7 +4309,7 @@ function repoView(repo){
     const propose=(label,action)=>button(label,()=>write(action,item,form=>row.after(form)))
     const row=listRow(gitLink(item.url,item.title,''),[[item.number&&'#'+item.number,item.status]],...item.number?[
       button('Vincular tarefa',e=>{
-        if(confirm('Compartilhar o título e link com o projeto inteiro em #'+state.channels[0].name+' e no quadro?'))
+        if(confirmAction('Compartilhar o título e link com o projeto inteiro em #'+state.channels[0].name+' e no quadro?'))
           gitAction(e.currentTarget,{action:'import',id:repo.id,kind,number:item.number},r=>openTask(r.task))
       }),propose('Comentar','comment'),kind==='pulls'&&item.sha&&propose('Fazer merge','merge')]:[])
     return [row,...['comment','merge'].map(action=>forms.get(formKeyOf(action,item))).filter(Boolean)]
@@ -4295,7 +4355,7 @@ function repoView(repo){
         return showToast(repo.name+' foi desconectado.')
       }
       const hook=(label,enabled,finish)=>button(label,e=>{
-        if(enabled&&now.hook&&!confirm('Invalidar o segredo anterior?'))return
+        if(enabled&&now.hook&&!confirmAction('Invalidar o segredo anterior?'))return
         gitAction(e.currentTarget,{action:'hook',id:repo.id,enabled},finish,enabled&&'Segredo criado. Use Trocar segredo para ver um novo.')
       })
       fill(access,[title('Acesso dos bots'),...state.bots.map(bot=>{
@@ -4326,7 +4386,7 @@ function openRepo(view){
   holding=view.typed
   openView=view
   formBar(button('Desconectar repositório',e=>{
-    if(confirm('Desconectar '+view.name+' deste projeto? A credencial local, os vínculos, as permissões e os pedidos deste repositório serão apagados. As tarefas permanecem. Revogue também o acesso no GitHub.'))
+    if(confirmAction('Desconectar '+view.name+' deste projeto? A credencial local, os vínculos, as permissões e os pedidos deste repositório serão apagados. As tarefas permanecem. Revogue também o acesso no GitHub.'))
       gitAction(e.currentTarget,{action:'disconnect',id:view.id})
   }))
   view.draw()
@@ -4343,7 +4403,7 @@ async function inspectGit(item){
     modal(item.repo+', pedido '+item.id,gitLabels[item.kind],asked,!pending&&el('p','Envio sem confirmação. Verifique no GitHub antes de encerrar. Não haverá repetição automática.'),
       section('O que vai para o GitHub',sent,item.kind==='merge'&&gitLink(item.repo+'/pull/'+args.pullNumber+'/files','Ver as alterações no GitHub')))
     const decide=(label,action,done,cls)=>button(label,e=>{
-      if(action==='reject'||confirm(gitLabels[item.kind]+' em '+item.repo+' usando a credencial conectada?'))
+      if(action==='reject'||confirmAction(gitLabels[item.kind]+' em '+item.repo+' usando a credencial conectada?'))
         gitAction(e.currentTarget,{action,id:item.id},null,'Pedido '+item.id+' '+done+'.')
     },cls)
     formBar(pending?'Aguardando decisão':'Aguardando verificação',decide(pending?'Recusar':'Encerrar','reject',pending?'recusado':'encerrado','act'),
@@ -4391,7 +4451,7 @@ function t3ConnectModal(){
     section('Dados da conexão',name.label,url.label,token.label,shared.label,
       note('O Maracujá faz a troca OAuth do código de aprovação automaticamente e guarda o token cifrado no servidor. Em ambiente hospedado, use o endereço HTTPS público do T3 Connect.')))
   formBar(state.t3?.connected&&button('Desconectar',e=>{
-    if(confirm('Desconectar o T3 Code?'))t3Action(e.currentTarget,{action:'disconnect'},null,'T3 Code desconectado.')
+    if(confirmAction('Desconectar o T3 Code?'))t3Action(e.currentTarget,{action:'disconnect'},null,'T3 Code desconectado.')
   }),submitButton('Testar e conectar',b=>t3Action(b,{action:'connect',name:name.input.value,url:url.input.value,token:token.input.value,shared:shared.input.checked},null,'T3 Code conectado.')))
   url.input.focus()
 }
@@ -4438,12 +4498,12 @@ function inspectT3(run){
     note([run.actor,run.provider,run.project,run.threadId,run.approvedBy&&'Autorizada por '+run.approvedBy].filter(Boolean).join(' · ')),
     run.request&&section(run.taskId,note(requestText(run.request))),
     run.stale&&section(run.stale,task&&note(requestText(currentRequest(task)))),
-    section('Prompt',el('p',run.prompt,'text')),
-    unknown?note('Confira o T3 Code. A confirmação se perdeu. Não reenvie.'):run.summary&&section(runLabel(run),el('p',run.summary,'text')),
+    section('Prompt',literal('p',run.prompt,'text')),
+    unknown?note('Confira o T3 Code. A confirmação se perdeu. Não reenvie.'):run.summary&&section(runLabel(run),literal('p',run.summary,'text')),
     active&&section('Controlar thread',msg.label,button('Enviar instrução',e=>t3Action(e.currentTarget,{action:'message',id:run.id,text:msg.input.value},null,'Instrução enviada.'))))
   formBar(runLabel(run),
     (pending||state.admin&&unknown)&&button(unknown?'Encerrar pendência':'Recusar',e=>{
-      if(!unknown||confirm('Conferiu no T3 Code? Encerrar aqui não cancela uma execução externa.'))t3Action(e.currentTarget,{action:unknown?'dismiss':'reject',id:run.id},null,'Pedido encerrado.')
+      if(!unknown||confirmAction('Conferiu no T3 Code? Encerrar aqui não cancela uma execução externa.'))t3Action(e.currentTarget,{action:unknown?'dismiss':'reject',id:run.id},null,'Pedido encerrado.')
     }),
     pending&&(run.stale?['queued','working'].includes(task?.status)&&button('Reformular',()=>t3DispatchModal(task,run),'main'):
       button('Aprovar e rodar',e=>t3Action(e.currentTarget,{action:'approve',id:run.id},null,'Execução iniciada no T3 Code.'),'main')),
@@ -4566,7 +4626,7 @@ function renderFrame(){
     holds.prepend(brand)
     brand.spin(true)
   }
-  input.placeholder=small?'Mensagem':input.ariaLabel
+  input.placeholder=small?'Mensagem':'Mensagem em #'+currentChannel().name
   const onBoard=view==='board'&&!menu,onChat=view==='chat'&&!menu
   picker.hidden=small&&(!onBoard||finding)
   find.hidden=small&&!(onBoard&&finding)
@@ -4587,10 +4647,14 @@ function renderFrame(){
   $('#menu').ariaExpanded=menu
   selectTab(tab)
   drawTyping()
-  const n=mentionCount()
-  document.title=(n?'('+n+') ':'')+(view==='chat'?'#'+currentChannel().name:places[view])+', '+projectName()
+  updateTitle()
   checkMentions()
 }
+function updateTitle(){
+  const n=mentionCount()
+  document.title=(n?'('+n+') ':'')+(view==='chat'?'#'+currentChannel().name:translateStr(places[view]))+', '+projectName()
+}
+window.addEventListener('maracuja-language',()=>{if(state)updateTitle()})
 phone.onchange=()=>{if(state)renderFrame()}
 function closeMenu(){
   delete shell.dataset.menu
@@ -4645,6 +4709,7 @@ async function boot(){
   if(!session.name)return loginForm()
   if(!session.projects.length){
     openDoor()
+    $('#noProject').prepend($('.langRow'))
     $('#noProject').hidden=false
     $('#login').hidden=true
     $('#retry').onclick=()=>location.reload()
@@ -4691,190 +4756,3 @@ boot().catch(e=>{
   splash.remove()
   showError(e.message)
 })
-
-// BR / EN runtime interface translation (lossless PT restoration, persisted in localStorage)
-let lang='pt'
-try{if(localStorage.getItem('maracuja_lang')==='en')lang='en'}catch{}
-const EN_EXACT={
-  'Primeiros passos':'Getting started','Guia indisponível. Tente de novo em Seu perfil → Primeiros passos.':'Guide unavailable. Try again from your profile → Getting started.',
-  'Pessoa':'Person','Ver menção':'View mention','Mencionar pessoa, bot ou equipe':'Mention a person, bot or squad',
-  'Sem resposta':'No reply','Aguardando resposta do T3 Code.':'Waiting for T3 Code to reply.',
-  'Confira a conversa no T3 Code antes de repetir o pedido.':'Check the thread in T3 Code before trying again.',
-  'O T3 Code não devolveu resposta para esta menção.':'T3 Code returned no reply for this mention.',
-  'O T3 Code abriu a conversa sem iniciar a execução.':'T3 Code opened the thread without starting a run.',
-  'O T3 Code retornou outra conversa.':'T3 Code returned a different thread.',
-  'O T3 Code retornou outra execução.':'T3 Code returned a different run.',
-  'Esta conexão não permite acompanhar respostas no T3 Code.':'This connection cannot follow T3 Code replies.',
-  'Esta conexão não permite continuar a conversa no T3 Code.':'This connection cannot continue the T3 Code thread.',
-  'Provedor ou modelo indisponível no T3 Code.':'The provider or model is unavailable in T3 Code.',
-  'Modelo disponível em mais de um provedor. Especifique o provedor no T3 Code.':'Multiple providers offer this model. Specify one in T3 Code.',
-  'Especifique o provedor e o modelo do T3 Code.':'Specify the T3 Code provider and model.',
-  'Informe o modelo do T3 Code.':'Specify the T3 Code model.',
-  'Há mais de um projeto com esse nome no T3 Code. Informe o ID.':'More than one T3 Code project has that name. Enter the ID.',
-  'O T3 Code não confirmou o início da execução.':'T3 Code did not confirm the start of the run.',
-  'Execução iniciada no T3 Code.':'Run started in T3 Code.',
-  'A execução aguarda uma decisão no T3 Code.':'The run is waiting for input in T3 Code.',
-  'Tempo de espera esgotado. Confira a execução no T3 Code antes de repetir.':'Timed out. Check the T3 Code run before trying again.',
-  'A execução não terminou com sucesso. Confira a conversa no T3 Code.':'The run did not succeed. Check the thread in T3 Code.',
-  'Em branco, novas conversas usam o Scratch do T3 Code':'Leave blank to start new threads in T3 Code Scratch',
-  'Como conectar':'Connection method','Configurar manualmente':'Set up manually','Entrar pelo servidor':'Sign in on the server',
-  'Usar o T3 Code':'Use T3 Code','Aproveita a conexão já configurada no projeto.':'Use the existing project connection.',
-  'Gera as instruções para seu próprio ambiente.':'Get instructions for your own environment.',
-  'Autorize a CLI instalada e receba respostas mesmo com o computador desligado.':'Authorize the installed CLI to keep receiving replies when your computer is off.',
-  'Criar e entrar':'Create and sign in','Conectar pelo T3 Code':'Connect through T3 Code','Gerar configuração':'Generate configuration',
-  'CLI oficial no servidor':'Official CLI on the server','Runtime CLI no servidor':'Server CLI runtime','Conectar CLI':'Connect CLI',
-  'Modelo e opções avançadas':'Model and advanced options','Modelo (opcional)':'Model (optional)','Padrão da CLI':'CLI default',
-  'Esforço (opcional)':'Effort (optional)','Verbosidade (Codex)':'Verbosity (Codex)','Refazer login oficial':'Sign in again',
-  'Continuar login':'Continue sign-in','Tempo restante para entrar':'Time left to sign in','Retomando login…':'Resuming sign-in…',
-  'Cancelar login':'Cancel sign-in','Login cancelado.':'Sign-in cancelled.','Iniciando login oficial…':'Starting sign-in…',
-  'Autorize o acesso na página oficial do provedor.':'Authorize access on the provider’s official page.',
-  'Abrir página oficial de login':'Open official sign-in page','Código do dispositivo':'Device code','Enviar código':'Submit code',
-  'Código exibido após autorizar':'Code shown after authorization','Cole o código de uso único':'Paste the one-time code',
-  'Confirmando a sessão…':'Checking session…','Conta conectada.':'Account connected.','Escolha outra CLI':'Choose another CLI',
-  'Escolha uma CLI':'Choose a CLI','A CLI anterior foi descontinuada. Escolha outra para continuar.':'This CLI was retired. Choose another one to continue.',
-  'CLI descontinuada · escolha outra em Gerenciar':'CLI retired · choose another under Manage',
-  'A sessão fica isolada por bot. Cada conta segue os termos do provedor.':'Each bot has an isolated session. Provider terms apply to each account.',
-  'Tarefas':'Tasks','Agentes':'Agents','Acessos':'Access','Integrações':'Integrations','Buscar':'Search','Limpar':'Clear','Fechar':'Close',
-  'Novo canal':'New channel','Editar canal':'Edit channel','Convidar':'Invite','+ Convidar':'+ Invite','Sair':'Sign out',
-  'Administrador':'Admin','Membro':'Member','Membro, pode solicitar bots':'Member, can request bots','Observador':'Viewer',
-  'A fazer':'To do','Em andamento':'In progress','Em revisão':'In review','Concluído':'Done','Revisão':'Review','Andamento':'Working','Feito':'Done',
-  'Nova tarefa':'New task','Criar':'Create','Produto':'Product','Engenharia':'Engineering','Design':'Design','Pesquisa':'Research',
-  'Ver detalhes':'View details','Sem responsável':'Unassigned','Responder':'Reply','Enviar':'Send','Cancelar':'Cancel','Criar tarefa':'Create task',
-  'Ver conversa':'View thread','Conversa':'Chat','Menu':'Menu','Trocar':'Switch','+ Novo projeto':'+ New project',
-  'Renomear projeto':'Rename project','+ Incluir quem já tem conta':'+ Add existing member','Pessoas':'People','Convites pendentes':'Pending invites',
-  'Você neste projeto':'You in this project','Acesso restrito a este projeto':'Access scoped to this project','Editar acesso':'Edit access','Cancelar convite':'Cancel invite',
-  'Nenhum convite pendente. Clique em + Convidar para trazer alguém para este projeto.':'No pending invites. Click + Invite to bring someone into this project.',
-  'Bots conectados':'Connected bots','+ Conectar bot':'+ Connect bot','+ Solicitar bot':'+ Request bot','+ Nova equipe':'+ New squad','Equipes':'Squads',
-  'Equipe':'Squad','Sem espaço para incluir a menção.':'No room for the mention.',
-  'Digite @ no canal e escolha a equipe para mencionar todos os seus bots.':'Type @ in a channel and pick a squad to mention all its bots.',
-  'Mencionar':'Mention','Mencionar equipe':'Mention squad','Gerenciar':'Manage','Vincular':'Link','Remover':'Remove','Editar':'Edit',
-  'Canal e tarefas':'Channel & tasks','Só canal':'Channel only','Responde sozinho':'Auto-replies','Ainda não conectou':'Not connected yet',
-  'Serviços':'Services','Repositórios':'Repositories','Aprovações pendentes':'Pending approvals','Opções do servidor':'Server options',
-  'Escolher repositórios':'Pick repositories','+ Escolher repositórios':'+ Pick repositories','Gerenciar conta':'Manage account',
-  'Conectar GitHub':'Connect GitHub','Preparar GitHub':'Set up GitHub','Já instalei':'Already installed','Conectar repositório':'Connect repository',
-  'Conta compartilhada':'Shared account','Conexão compartilhada':'Shared connection','Só neste projeto':'Project only',
-  'T3 Code conectado':'T3 Code connected','T3 Code não conectado':'T3 Code not connected','Conectar T3 Code':'Connect T3 Code','+ Conectar T3 Code':'+ Connect T3 Code',
-  'Nova execução':'New run','+ Nova execução':'+ New run','+ Nova execução T3':'+ New T3 run','Permissões':'Permissions','Configurar':'Configure',
-  'Webhook ativo':'Webhook active','Sem webhook':'No webhook','Nenhum bot com acesso':'No bot access','Abrir repositório':'Open repository',
-  'Execuções no T3 Code':'T3 Code runs','Abrir':'Open','Revisar':'Review','Verificar':'Verify','Não conectado':'Not connected',
-  'Dispare e controle threads de código':'Dispatch and control coding threads','Histórico de acessos':'Access history',
-  'Buscar no histórico':'Search history','Todos':'All','Projeto':'Project','Pedidos de acesso':'Access requests','Analisar pedido':'Review request',
-  'Guardar como decisão':'Save as a decision','Área da tarefa':'Task area','Regra':'Rule','Motivo':'Reason',
-  'Decisões do projeto':'Project decisions','Ver origem':'View source','Versões anteriores':'Previous versions',
-  'Salvar versão':'Save version','Substituir':'Replace','Revogar':'Revoke','Responder neste computador':'Reply on this computer',
-  'Gerar código de conexão':'Generate pairing code','Desconectar computador':'Disconnect computer',
-  'Acionador offline':'Computer offline','Teste uma menção':'Test a mention','Abrir execução':'Open run',
-  'Proposta desatualizada':'Outdated proposal','Confirmação pendente':'Awaiting confirmation','Reformular':'Revise','Sem prova':'Evidence missing',
-  'Pedido do plano':'Planning request','Pedido da entrega':'Delivery request','Plano aceito · sem execução':'Plan accepted · no execution',
-  'Aguardando decisão':'Awaiting decision','Relato do agente':'Agent report','Sem execução vinculada.':'No linked run.',
-  'Histórico':'History','Pegar':'Take','Devolver':'Return','Concluir':'Complete','Pedir ajuste':'Request change','Aprovar e concluir':'Approve & complete',
-  'Ver restante':'Read more','Próxima em revisão':'Next in review','Sua conta':'Your account','Foto de perfil':'Profile photo',
-  'Identidade':'Identity','Alterar senha':'Change password','Verificação em duas etapas (2FA)':'Two-factor authentication (2FA)',
-  'Salvar nome':'Save name','Salvar e-mail':'Save email','Atualizar senha':'Update password','Ativar 2FA':'Enable 2FA','Desativar 2FA':'Disable 2FA',
-  'Escreva aqui em cima ou transforme uma mensagem em tarefa.':'Write above or turn a chat message into a task.',
-  'Ninguém pegou nada ainda.':'Nothing in progress yet.','Nada para revisar.':'Nothing to review.','Nada concluído ainda.':'Nothing completed yet.',
-  'Seu acesso a este projeto é só de leitura.':'Your access to this project is read-only.','Sem conexão. Tentando de novo.':'Offline. Reconnecting.',
-  'Entrar':'Sign in','Usuário':'Username','Senha':'Password','Tenho um convite':'I have an invite','Esqueci a senha':'Forgot password',
-  'Tentativas do projeto':'Project attempts','Ver tentativas do projeto':'View project attempts',
-  'Cada atribuição conta uma vez. O tempo vai da atribuição à entrega, falha ou repasse. A revisão humana fica de fora.':'Each assignment counts once. Time runs until submission, failure or handoff. Human review is excluded.',
-  'O envio de decisões reflete a configuração no início. O custo é o valor informado para a tentativa.':'Sharing reflects the setting at assignment. Cost is the amount reported for this attempt.',
-  'Custo desconhecido':'Unknown cost','Modelo desconhecido':'Unknown model','Ajustes anteriores':'Previous revisions',
-  'Tentativa':'Attempt','informado':'reported','configurado':'configured','Envio ativo':'Sharing on','Envio pausado':'Sharing paused',
-  'Nenhuma tentativa registrada.':'No attempts recorded.','Ver mais':'See more','Voltar':'Back',
-  'Decisões pausadas':'Decisions paused',
-  'Pausar envio':'Pause sharing','Retomar envio':'Resume sharing',
-  'Envio aos agentes pausado neste projeto.':'Sharing with agents is paused in this project.',
-  'As decisões vigentes entram no contexto dos agentes com acesso à tarefa e à área.':'Agents with access to the task receive current decisions for its area.',
-  'O envio de decisões aos agentes está pausado neste projeto.':'Sharing decisions with agents is paused in this project.',
-  'A mudança vale para as próximas consultas, inclusive de tarefas em andamento. A equipe mantém o histórico. O que os agentes já receberam continua com eles.':'The change applies to future requests, including work in progress. Your team keeps the history. Agents keep any decisions they already received.',
-  'Chave de API do OpenCode':'OpenCode API key','Conectar OpenCode':'Connect OpenCode','Abrir painel do OpenCode':'Open OpenCode dashboard',
-  'O OpenCode 1.x usa uma chave de API. A CLI oficial guarda a chave no perfil deste bot no servidor.':'OpenCode 1.x uses an API key. The official CLI stores it in this bot’s profile on the server.',
-  'Mostrar concluídas':'Show completed','Recolher concluídas':'Collapse completed','Mais abaixo':'More below',
-  'Editar':'Edit','Fechar edição':'Close edit','Editar cartão':'Edit card','Texto do cartão':'Card text','Salvar alterações':'Save changes'
-}
-function translateStr(s){
-  if(!s||lang!=='en')return s
-  const trimmed=s.trim()
-  if(!trimmed)return s
-  const lead=s.slice(0,s.indexOf(trimmed)),trail=s.slice(s.indexOf(trimmed)+trimmed.length)
-  if(EN_EXACT[trimmed])return lead+EN_EXACT[trimmed]+trail
-  const rules=[
-    [/^(@\S+) · sem resposta$/,'$1 · no reply'],
-    [/^Entrar com (.+)$/,'Sign in with $1'],[/^Conta conectada para @(.+)\.$/,'Account connected for @$1.'],
-    [/^CLI instalada\. Entre na conta que vai responder por @(.+)\.$/,'CLI installed. Sign in to the account that will reply as @$1.'],
-    [/^(.+) · instalada$/,'$1 · installed'],[/^(.+) · indisponível$/,'$1 · unavailable'],
-    [/^Acessos · (.+)$/,'Access · $1'],[/^Integrações · (.+)$/,'Integrations · $1'],
-    [/^Histórico \((\d+)\)$/,'History ($1)'],[/^(\d+) pessoas?$/,(_,n)=>n==='1'?'1 person':n+' people'],
-    [/^(\d+) convites? pendentes?$/,(_,n)=>n==='1'?'1 pending invite':n+' pending invites'],
-    [/^(\d+) bots? ativos?$/,(_,n)=>n==='1'?'1 active bot':n+' active bots'],
-    [/^(\d+) equipes?$/,(_,n)=>n==='1'?'1 squad':n+' squads'],[/^Mencionar equipe (.+)$/,'Mention squad $1'],
-    [/^(\d+) repositórios? neste projeto$/,(_,n)=>n==='1'?'1 repo in this project':n+' repos in this project'],
-    [/^(\d+) repositórios?$/,(_,n)=>n==='1'?'1 repository':n+' repositories'],
-    [/^(\d+) bots? liberados?$/,(_,n)=>n==='1'?'1 bot granted':n+' bots granted'],
-    [/^(\d+) aprovações? pendentes?$/,(_,n)=>n==='1'?'1 pending approval':n+' pending approvals'],
-    [/^(\d+) bots?$/,(_,n)=>n==='1'?'1 bot':n+' bots'],
-    [/^(\d+) na caixa$/,'$1 in inbox'],[/^Por (.+)$/,'By $1'],[/^Conta @(.+)$/,'Account @$1'],
-    [/^(\d+)ª proposta$/,'#$1 proposal'],[/^há (\d+) min$/,'$1m ago'],[/^há (\d+) h$/,'$1h ago'],
-    [/^há (\d+) dias?$/,(_,n)=>n==='1'?'1d ago':n+'d ago'],[/^há instantes$/,'just now'],
-    [/^Consultou (.+)$/,'Checked $1'],[/^Contato (.+)$/,'Contact $1'],[/^ontem$/,'yesterday'],[/^hoje$/,'today'],
-    [/^Mensagem em #(.+)$/,'Message in #$1'],[/^Também sai em #(.+)$/,'Also posts in #$1'],
-    [/^Mais (\d+) abaixo$/,(_,n)=>n+' more below'],
-    [/^(.+) editou o cartão$/,'$1 edited the card']
-  ]
-  for(const [re,rep] of rules)if(re.test(trimmed))return lead+trimmed.replace(re,rep)+trail
-  return s
-}
-function translateTree(root){
-  if(!root)return
-  const walk=document.createTreeWalker(root,NodeFilter.SHOW_TEXT)
-  let node
-  while((node=walk.nextNode())){
-    if(node.parentElement?.closest('pre,code,textarea,script,style,.langRow,.teamName,[translate=no]'))continue
-    if(lang==='en'){
-      if(node._pt===undefined)node._pt=node.nodeValue
-      const next=translateStr(node._pt)
-      if(node.nodeValue!==next)node.nodeValue=next
-    }else if(node._pt!==undefined){
-      if(node.nodeValue!==node._pt)node.nodeValue=node._pt
-      delete node._pt
-    }
-  }
-  for(const elNode of root.querySelectorAll('[placeholder],[title],#addMention,.cardOps [aria-label],.teamLine [aria-label],.avatarSm')){
-    if(elNode.matches('.teamLine'))continue
-    for(const attr of ['placeholder','title','aria-label','alt']){
-      const val=elNode.getAttribute(attr)
-      if(!val)continue
-      const k='_pt_'+attr
-      if(lang==='en'){
-        if(elNode[k]===undefined)elNode[k]=val
-        const next=translateStr(elNode[k])
-        if(val!==next)elNode.setAttribute(attr,next)
-      }else if(elNode[k]!==undefined){
-        elNode.setAttribute(attr,elNode[k])
-        delete elNode[k]
-      }
-    }
-  }
-}
-function applyLang(){
-  document.documentElement.lang=lang==='en'?'en':'pt-BR'
-  for(const b of all('.langBtn'))b.ariaPressed=String(b.dataset.lang===lang)
-  translateTree(document.body)
-}
-for(const b of all('.langBtn'))b.onclick=()=>{
-  lang=b.dataset.lang==='en'?'en':'pt'
-  try{localStorage.setItem('maracuja_lang',lang)}catch{}
-  applyLang()
-}
-new MutationObserver(muts=>{
-  if(lang!=='en')return
-  for(const m of muts){
-    for(const n of m.addedNodes)if(n.nodeType===1)translateTree(n)
-    if(m.type==='characterData'&&m.target.parentElement&&!m.target.parentElement.closest('pre,code,textarea,.langRow')){
-      const cur=m.target.nodeValue
-      const next=translateStr(cur)
-      if(next!==cur){m.target._pt=cur;m.target.nodeValue=next}
-    }
-  }
-}).observe(document.body,{childList:true,subtree:true,characterData:true})
-applyLang()
