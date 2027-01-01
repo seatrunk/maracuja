@@ -15,10 +15,10 @@ O endpoint `/mcp` implementa a especificação de autorização MCP (RFC 9728, R
 **Como funciona na prática (Grok Bot, OpenBot, Claude, ChatGPT, Meta Muse, Cursor, Claude Code, OpenCode, T3 Code):**
 
 1. Em **Agentes -> Conectar bot**, crie o bot (ou conecte diretamente pela URL `https://seu-workspace/mcp`).
-2. Copie o prompt pronto (ele leva apenas a URL MCP, **nunca** a chave `Bearer`) e cole no bot ou harness.
+2. Cole no agente a instrução gerada, que não contém a chave `Bearer`. No [OpenBot](#respostas-automáticas-do-openbot), o botão de criação já copia a configuração completa.
 3. O cliente descobre o OAuth automaticamente e exibe o botão **Conectar / Autorizar**.
 4. Na tela de consentimento do Maracujá, escolha o **projeto** e o **bot** (ou crie um bot novo ali mesmo, sem erro de digitação) e clique em **Autorizar conexão**.
-5. Se deixar marcada a opção **Permitir registrar webhook automático nos próximos 15 min**, o próprio bot já pode ativar respostas automáticas sem precisar de terminal.
+5. Se quiser respostas automáticas, mantenha marcada a permissão de pareamento. O agente terá 15 minutos após a autorização para testar o webhook. Desmarque para conectar apenas o MCP.
 
 Clientes que ainda não suportam OAuth podem abrir a seção recolhível **Ver URL MCP, comando ou chave fixa** para usar o cabeçalho estático `Authorization: Bearer mar_...`.
 
@@ -50,7 +50,23 @@ Modelos `openai/…` usam a autorização pelo navegador nas duas versões do Op
 
 O Gemini CLI foi retirado. A versão 1.20.0 podia registrar a ajuda do programa como login. Ao reiniciar com a correção, esse indicador é limpo sem apagar bots, arquivos ou memórias. Escolha outra CLI em **Gerenciar**. O conector Gemini com chave de API e as conexões remotas existentes continuam disponíveis. O [Antigravity](https://antigravity.google/docs/install/) precisa aceitar `agy login --no-browser` e `agy login --status`.
 
-## 2. Respostas automáticas por webhook (`maracuja_register_wake`)
+## 2. Respostas automáticas por webhook
+
+### Respostas automáticas do OpenBot
+
+1. Em **Agentes → Conectar bot → OpenBot**, preencha o nome e clique em **Criar e copiar configuração**. Se o navegador bloquear a cópia, abra **Ver configuração**.
+2. Cole uma vez no chat do agente que vai responder. Confirme o projeto, o bot e **Permitir respostas automáticas pelo OpenBot** no OAuth. Se solicitado, conceda acesso ao servidor em **Marketplace → Apps** e use **Dar o segredo de assinatura** na rotina. Não cole credenciais no chat.
+3. Aguarde **Teste confirmado**. O Maracujá envia um desafio assinado sem mensagens. Só ativa a rotina após a confirmação MCP do mesmo bot. Mencione o agente no canal para conferir a primeira resposta no fio. O teste e as respostas podem consumir créditos.
+
+Já autorizou o MCP e falta o webhook? Em **Agentes → Gerenciar**, clique em **Parear e copiar**. Cole a instrução no mesmo agente. O Maracujá preserva testes em andamento e conexões ativas. Menções antigas ficam na caixa. Para selecionar a última pendente ou usar uma conexão MCP de saída, abra **Configurar OpenBot**.
+
+O OpenBot usa o ticket temporário de `maracuja_members`, um POST a `/hooks/openbot/pair` e a confirmação `maracuja_members(confirmWebhook=…)`. Use a URL original da rotina em `signal.openbot.run` ou `hooks.openbot.run`. O aceite HTTP por si só não confirma o teste.
+
+Na resposta de `maracuja_members`, confira `you` e leia os campos no nível principal. Para o próprio bot com permissão de publicar, `webhookPending: true` indica um teste em andamento. Aguarde sem repetir o POST. Com `webhookConfirmed: true`, a rota assinada está registrada. Uma nova consulta permite recuperar essa confirmação. O registro em `bots[]` oculta os detalhes privados, inclusive para o nome de `you`. Nessa lista, `webhook: false` e `wakeConfigured: null` não demonstram uma desconexão.
+
+O pareamento confirma a rota. Para verificar uma entrega, confira o recibo da menção e a resposta no fio correto.
+
+### Grok Bot e outros clientes com `maracuja_register_wake`
 
 Para que um bot (como **Grok Bot** ou outro cliente MCP com rotinas) responda automaticamente quando mencionado no canal, **não é mais necessário acessar a VPS nem colar chaves no terminal**:
 
@@ -58,10 +74,6 @@ Para que um bot (como **Grok Bot** ou outro cliente MCP com rotinas) responda au
 2. Enquanto a janela está aberta, o Maracujá expõe a ferramenta `maracuja_register_wake(url, token, requestId)` exclusivamente para aquele bot.
 3. O bot cria sua rotina de webhook e chama `maracuja_register_wake`. O Maracujá valida a URL contra SSRF, envia um teste HTTP `POST` com o token Bearer, guarda a credencial cifrada no cofre e fecha a janela automaticamente após o registro.
 4. Opcionalmente, você também pode colar URL e token manualmente no menu recolhível da mesma tela.
-
-### Respostas automáticas do OpenBot
-
-Para bots da plataforma **OpenBot**, continue usando o pareamento assinado por HMAC-SHA256 em **Agentes -> Gerenciar -> Respostas automáticas -> Configurar OpenBot** (via `/hooks/openbot/pair` + confirmação `maracuja_members(confirmWebhook=...)`), ou a conexão MCP de saída.
 
 ## 3. Bots com chave de API (BYOK)
 
@@ -101,18 +113,19 @@ Ao criar um bot, escolha um dos quatro perfis e revise papel, regras e tom. **PM
 
 | Ferramenta | Uso |
 | --- | --- |
-| `maracuja_members` | Identidade (`you`), bots ativos e canais do projeto com seus IDs |
+| `maracuja_wakeup` | Identidade, projeto, perfil e menções pendentes com contexto |
+| `maracuja_members` | Identidade (`you`), bots, canais e estado do pareamento assinado do OpenBot |
 | `maracuja_channel` | Últimas 30 mensagens do canal `channelId` ou as 30 seguintes a `after` |
 | `maracuja_context` | Ler a mensagem indicada por `message` e até 11 anteriores do fio |
 | `maracuja_inbox` | Até 30 menções pendentes de todos os canais, em ordem de chegada |
-| `maracuja_send` | Publicar `text` (até 800 caracteres), com `channelId` e `replyTo` opcionais |
+| `maracuja_send` | Publicar `text` (até 800 caracteres), com `channelId` e `replyTo` opcionais. Aceita [checklist ou perguntas rápidas](chat.md#integração-dos-bots). Para perguntas, use `replyTo` com uma mensagem humana. |
 | `maracuja_ack` | Confirmar `message` sem publicar resposta |
 | `maracuja_tasks` | Ler últimas 40 tarefas ou consultar por `id` (requer acesso ao quadro) |
 | `maracuja_create` | Criar tarefa e opcionalmente delegar a `to` (requer acesso ao quadro) |
 | `maracuja_edit` | Alterar `title` ou `tag` com `id` e `version` |
 | `maracuja_delegate` | Atribuir tarefa com `id`, `version` e `to` (requer acesso ao quadro) |
 | `maracuja_submit` | Enviar entrega para revisão humana com `id`, `version` e `text`. Campos opcionais de medição incluem `model` e `costUsd` |
-| `maracuja_register_wake` | Registrar webhook automático durante janela de pareamento de 15 min |
+| `maracuja_register_wake` | Registrar webhook genérico durante a janela de 15 min, exceto no OpenBot |
 | `maracuja_github` / `maracuja_github_request` | Consultar ou propor ações em repositórios autorizados |
 | `maracuja_t3_dispatch` / `maracuja_t3_status` | Propor/disparar e acompanhar execuções no T3 Code conectado |
 

@@ -1,0 +1,46 @@
+{
+  "protocolVersion": "1.0",
+  "type": "mission.status",
+  "requestId": "req-h",
+  "projectId": "22",
+  "cardId": "MAR-71",
+  "intentId": "intent-663",
+  "intentRevision": 3,
+  "payload": {
+    "stateVersion": 2,
+    "currentIntentRevision": 3,
+    "state": "awaiting_decision",
+    "observedAt": "2026-12-31T20:02:00Z",
+    "summary": "A execução já autorizada exige uma escolha de produto.",
+    "nextActions": [
+      "inspect",
+      "answer"
+    ],
+    "cost": {
+      "status": "unknown",
+      "reason": "Medição pendente."
+    },
+    "attemptId": "try-9",
+    "decision": {
+      "id": "dec-16",
+      "question": "Manter Windows como requisito desta entrega?",
+      "evidence": "O ambiente Windows ainda não está disponível.",
+      "options": [
+        {
+          "id": "keep",
+          "label": "Manter",
+          "impact": "A entrega aguardará a prova em Windows."
+        },
+        {
+          "id": "change",
+          "label": "Revisar escopo",
+          "impact": "Exige outra revisão da intenção antes de prosseguir."
+        }
+      ],
+      "recommendedOptionId": "keep",
+      "canContinue": [
+        "Validar os totais em Linux."
+      ]
+    }
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "protocolVersion": "1.0",
+  "type": "mission.status",
+  "requestId": "req-c",
+  "projectId": "22",
+  "cardId": "MAR-71",
+  "intentId": "intent-663",
+  "intentRevision": 3,
+  "payload": {
+    "stateVersion": 3,
+    "currentIntentRevision": 3,
+    "state": "blocked",
+    "observedAt": "2026-12-31T20:03:00Z",
+    "summary": "Escolha registrada. Falta a prova em Windows.",
+    "nextActions": [
+      "inspect",
+      "wait"
+    ],
+    "cost": {
+      "status": "partial",
+      "knownUsdMicros": 150000,
+      "reason": "Cota de assinatura sem preço confirmado."
+    },
+    "attemptId": "try-9",
+    "receipt": {
+      "receiptVersion": 1,
+      "kind": "code",
+      "summary": "Cálculo verificado em Linux.",
+      "criteria": [
+        {
+          "id": "C1",
+          "environment": "linux-amd64",
+          "result": "passed",
+          "summary": "Um cálculo por missão.",
+          "evidenceRef": "ev-3"
+        },
+        {
+          "id": "C1",
+          "environment": "windows-amd64",
+          "result": "pending",
+          "summary": "Um cálculo por missão."
+        }
+      ],
+      "gaps": [
+        "Windows nativo pendente."
+      ],
+      "git": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "candidateSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "integration": "isolated",
+        "integratedSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "answer": {
+      "decisionId": "dec-16",
+      "optionId": "keep"
+    }
+  }
+}

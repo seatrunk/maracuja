@@ -78,7 +78,7 @@ pub async fn configure(
         .await?;
     let pid = u.pid;
     let handle = p.handle;
-    if matches!(p.action.as_str(), "pair" | "cancel" | "webhook") {
+    if matches!(p.action.as_str(), "prepare" | "pair" | "cancel" | "webhook") {
         let ticket = webhook::begin(&app, h, u, handle, &p.action, p.pending).await?;
         if p.action == "webhook" {
             return webhook::manual(
@@ -89,7 +89,7 @@ pub async fn configure(
             )
             .await;
         }
-        return Ok(Json(json!({"pending":ticket.is_some()})));
+        return Ok(Json(json!({"pending":p.action!="cancel"})));
     }
     if p.action == "check" {
         let id = handle.clone();

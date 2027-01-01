@@ -1,0 +1,78 @@
+{
+  "protocolVersion": "1.0",
+  "type": "mission.status",
+  "requestId": "req-f",
+  "projectId": "22",
+  "cardId": "MAR-71",
+  "intentId": "intent-663",
+  "intentRevision": 3,
+  "payload": {
+    "stateVersion": 5,
+    "currentIntentRevision": 3,
+    "state": "awaiting_decision",
+    "observedAt": "2026-12-31T20:05:00Z",
+    "summary": "Confirmação anterior disponível. Existe outra pergunta.",
+    "nextActions": [
+      "inspect",
+      "answer"
+    ],
+    "cost": {
+      "status": "partial",
+      "knownUsdMicros": 150000,
+      "reason": "Cota de assinatura sem preço confirmado."
+    },
+    "attemptId": "try-9",
+    "receipt": {
+      "receiptVersion": 1,
+      "kind": "code",
+      "summary": "Cálculo verificado em Linux.",
+      "criteria": [
+        {
+          "id": "C1",
+          "environment": "linux-amd64",
+          "result": "passed",
+          "summary": "Um cálculo por missão.",
+          "evidenceRef": "ev-3"
+        },
+        {
+          "id": "C1",
+          "environment": "windows-amd64",
+          "result": "pending",
+          "summary": "Um cálculo por missão."
+        }
+      ],
+      "gaps": [
+        "Windows nativo pendente."
+      ],
+      "git": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "candidateSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "integration": "isolated",
+        "integratedSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "answer": {
+      "decisionId": "dec-16",
+      "optionId": "keep"
+    },
+    "decision": {
+      "id": "dec-17",
+      "question": "Exibir o relatório em português ou inglês?",
+      "evidence": "Os dois formatos foram validados.",
+      "options": [
+        {
+          "id": "pt",
+          "label": "Português",
+          "impact": "Usar pt-BR na visualização."
+        },
+        {
+          "id": "en",
+          "label": "Inglês",
+          "impact": "Usar en na visualização."
+        }
+      ],
+      "recommendedOptionId": "pt",
+      "canContinue": []
+    }
+  }
+}

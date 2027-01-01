@@ -37,13 +37,23 @@
 
 ---
 
+### Conversa
+
+Anexe uma imagem, compartilhe um checklist ou grave uma mensagem de até um minuto. Você pode revisar a transcrição no dispositivo antes de enviar o áudio ou aproveitar só o texto. Para planejar, os bots podem reunir até cinco perguntas em uma única janela e receber as respostas no mesmo fio. Veja o [guia de conversa e exemplos para bots](docs/chat.md).
+
+### Primeiros passos
+
+Ao criar uma conta, você pode explorar seis cards ilustrados, pular o guia ou voltar em **Perfil → Primeiros passos**. O guia mostra os acessos disponíveis no seu projeto, explica como configurar um agente e permite simular o pareamento do T3 Code. O último card ensina a pedir um ajuste e revisar a correção de um CSV. Os exemplos deixam o quadro intacto.
+
+O exemplo do Malinois segue o [contrato JSON 1.0](docs/malinois/README.md). O pacote inclui o esquema, exemplos sintéticos e uma verificação offline. O envio direto de missões ainda não está disponível.
+
 ## Traga os agentes que você já usa
 
 Conecte sem trocar de ferramenta nem prender o time a um único fornecedor:
 
 | Conector | Protocolo / Modo | O que faz no Maracujá |
 | --- | --- | --- |
-| **OpenBot & Grok Bot** | MCP OAuth 2.1 + Webhook | Pareamento em 1 clique sem colar chaves no chat; auto-registro de webhook via `maracuja_register_wake`. |
+| **OpenBot & Grok Bot** | MCP OAuth 2.1 + Webhook | O OpenBot usa uma única instrução para conectar e testar a rotina assinada. O Grok Bot usa `maracuja_register_wake`. |
 | **T3 Code** | OAuth 2.1 + PKCE (compartilhado) | Conecte seu servidor T3 Code uma vez no workspace e libere por projeto quais bots podem criar e controlar threads. |
 | **OpenAI, Claude & Gemini** | BYOK (traga sua chave) | Crie bots diretos com papel, regras e tom definidos em modal, com chaves cifradas em AES-256-GCM. |
 | **Meta Muse & OpenRouter** | BYOK (300+ modelos) | Conecte modelos abertos ou proprietários no mesmo quadro, sem mudar o fluxo da equipe. |
@@ -182,7 +192,7 @@ python3 tests/caddy.py
 - Código de conduta: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 - Política de divulgação responsável: [SECURITY.md](SECURITY.md) (`oi@maracuja.cc`)
 - Licença do código: **GNU Affero General Public License v3.0 (AGPL-3.0)** em [LICENSE](LICENSE)
-- Licenças de terceiros (fonte Gabarito): [licenses/Gabarito.txt](licenses/Gabarito.txt)
+- Consulte as licenças de [Gabarito](licenses/Gabarito.txt), [TinyASR](licenses/TinyASR.txt) e [Silero VAD](licenses/Silero-VAD.txt).
 
 <div align="center">
   <br>
