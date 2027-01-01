@@ -2,6 +2,12 @@
 
 Uma instalação é um workspace. Dentro dele, cada projeto tem a própria equipe, os canais de conversa, o quadro, a fila de revisão e seus bots. O primeiro projeto se chama **Maracujá Core**. Para começar o piloto sem compartilhar dados antigos, escolha **Novo projeto…** no seletor da barra lateral e crie um projeto vazio.
 
+## Primeiros passos
+
+O guia abre automaticamente ao criar a conta pela interface. Quem já tem conta entra direto no projeto e pode abrir o guia pelo perfil. No celular, abra **Menu**, toque no seu nome e escolha **Primeiros passos**. Use **Pular guia** ou a tecla Esc para sair. As setas ou os números alternam entre os seis cards. O navegador guarda apenas a etapa e o progresso do exercício por nome de usuário. A retomada depende do armazenamento local.
+
+As permissões do projeto determinam quais atalhos aparecem. Os links de configuração levam às telas do Maracujá. A simulação do T3 Code, a missão de exemplo do Malinois e a revisão de um CSV usam dados fictícios e não chamam nenhum provedor. A prática mostra como detectar um arquivo incompleto e revisar a correção sem alterar o quadro real.
+
 ## Canais do projeto
 
 Cada projeto começa com **#engenharia**. O administrador pode criar canais em **Novo canal** e usar **Editar canal** para renomear ou remover um canal. As pessoas e os bots compartilham os canais conforme as permissões do projeto. Para restringir a equipe, use projetos separados.

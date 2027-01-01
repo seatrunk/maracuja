@@ -73,8 +73,7 @@ function showConsent(info){
   hIn.oninput=()=>{customHandle=!!hIn.value}
 
   const wakeWrap=el('label','','check'),wakeIn=el('input');wakeIn.type='checkbox';wakeIn.checked=true
-  const wakeText=el('span','Permitir registrar webhook automático nos próximos 15 min')
-  wakeText.append(el('small','Deixa o bot ativar respostas automáticas sozinho via maracuja_register_wake, sem terminal.'))
+  const wakeText=el('span')
   wakeWrap.append(wakeIn,wakeText)
 
   const syncBots=(preferDefault=false)=>{
@@ -91,6 +90,13 @@ function showConsent(info){
   }
   const syncMode=()=>{
     const isNew=bSel.value==='__new__'
+    const bot=info.projects.find(p=>String(p.id)===pSel.value)?.bots.find(b=>b.handle===bSel.value)
+    const openbot=(bot?.platform||info.suggestedPlatform)==='OpenBot'
+    wakeWrap.hidden=wakeIn.disabled=bot?.canPair===false
+    wakeText.textContent=openbot?'Permitir respostas automáticas pelo OpenBot':'Permitir registrar webhook automático nos próximos 15 min'
+    wakeText.append(el('small',openbot
+      ?'O agente tem 15 min para parear. Só as novas menções humanas serão enviadas após o teste. O teste e as respostas podem consumir créditos.'
+      :'Deixa o bot ativar respostas automáticas via maracuja_register_wake.'))
     newBox.hidden=!isNew
     hIn.required=isNew
     if(isNew&&!dIn.value&&!hIn.value){
@@ -121,7 +127,7 @@ function showConsent(info){
         displayName:isNew?dIn.value.trim():undefined,
         platform:isNew?info.suggestedPlatform:undefined,
         board:isNew?boardIn.checked:undefined,
-        allowWake:wakeIn.checked
+        allowWake:!wakeIn.disabled&&wakeIn.checked
       }
       const res=await post('oauth/decision',payload)
       location.assign(res.redirectTo)

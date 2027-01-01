@@ -1,0 +1,31 @@
+{
+  "protocolVersion": "1.0",
+  "type": "mission.submit",
+  "requestId": "req-a",
+  "projectId": "22",
+  "cardId": "MAR-71",
+  "intentId": "intent-663",
+  "intentRevision": 3,
+  "payload": {
+    "cardVersion": 7,
+    "goal": "Retomar o relatório após perda de confirmação.",
+    "audience": "Equipe do projeto",
+    "success": [
+      "Recuperar a mesma missão sem repetir o cálculo."
+    ],
+    "examples": [
+      "A primeira pessoa perde a conexão e outra continua."
+    ],
+    "excluded": [
+      "Publicar ou integrar na base"
+    ],
+    "decisions": [
+      {
+        "id": "dec-15",
+        "summary": "Preservar a base.",
+        "originRef": "ref-45"
+      }
+    ],
+    "requestedMode": "build"
+  }
+}

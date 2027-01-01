@@ -76,7 +76,8 @@ pub(super) fn init_tables(db: &Connection) -> rusqlite::Result<()> {
 
 pub(super) fn wake_pairing_active(db: &Connection, handle: &str) -> rusqlite::Result<bool> {
     db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM wake_pairing WHERE handle=? AND expires>?)",
+        "SELECT EXISTS(SELECT 1 FROM wake_pairing JOIN bots USING(handle)
+         WHERE handle=? AND expires>? AND platform<>'OpenBot')",
         params![handle, now()],
         |r| r.get(0),
     )
@@ -151,7 +152,8 @@ pub(super) async fn register_wake_mcp(app: &App, key: Vec<u8>, body: Value) -> R
             }
             let pending: Option<bool> = db
                 .query_row(
-                    "SELECT pending FROM wake_pairing WHERE handle=? AND expires>?",
+                    "SELECT pending FROM wake_pairing JOIN bots USING(handle)
+                     WHERE handle=? AND expires>? AND platform<>'OpenBot'",
                     params![row.0, now()],
                     |r| r.get(0),
                 )
@@ -220,12 +222,7 @@ pub(super) async fn register_wake_mcp(app: &App, key: Vec<u8>, body: Value) -> R
     let handle_copy = handle.clone();
     app.sql(move |db| {
         let tx = db.transaction()?;
-        let still_open: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM wake_pairing WHERE handle=? AND expires>?)",
-            params![handle_copy, now()],
-            |r| r.get(0),
-        )?;
-        if !still_open {
+        if !wake_pairing_active(&tx, &handle_copy)? {
             return Err(Error(409, "A janela de pareamento expirou antes da confirmação."));
         }
         watch::require_unpaired(&tx,&handle_copy)?;
@@ -1666,6 +1663,7 @@ fn build_context_and_tools(db: &Connection, job: &ModelJob) -> Result<BuiltConte
         job.display_name.as_deref().unwrap_or(&job.handle),
         project_name
     );
+    sys.push_str(chat::BOT_HINT);
     if !profile.1.is_empty() {
         sys.push_str(&format!("\nPapel: {}\n", profile.1));
     }
@@ -1710,6 +1708,9 @@ fn build_context_and_tools(db: &Connection, job: &ModelJob) -> Result<BuiltConte
                     m["author"].as_str().unwrap_or(""),
                     m["text"].as_str().unwrap_or("")
                 ));
+                if let Some(part) = m.get("part") {
+                    user_prompt.push_str(&format!("Dados da mensagem: {part}\n"));
+                }
             }
         }
     }
@@ -2253,11 +2254,8 @@ async fn finish_model(
             match outcome {
                 Ok(reply) => {
                     if pending_turn(&tx,&handle,mid,at)? {
-                        let actor=format!("@{handle}");
-                        let posted=board::post_in(&tx,pid,channel_id,&actor,&reply,true,None)?;
-                        board::link_reply(&tx,posted,mid)?;
+                        chat::bot_reply(&tx, pid, channel_id, &handle, mid, &reply)?;
                         tx.execute("UPDATE bot_inbox SET pending=0,wake=0 WHERE handle=? AND message=?",params![handle,mid])?;
-                        address(&tx,posted,&reply,Some(&handle),false)?;
                     }
                     tx.execute(
                         "UPDATE bots SET wake_status='accepted',seen=? WHERE handle=? AND last_wake=?",
@@ -2514,15 +2512,11 @@ async fn finish_t3_bot(
             match outcome {
                 Ok(reply) => {
                     if pending_turn(&tx,&handle,mid,at)? {
-                        let actor = format!("@{handle}");
-                        let posted =
-                            board::post_in(&tx, pid, channel_id, &actor, &reply, true, None)?;
-                        board::link_reply(&tx, posted, mid)?;
+                        chat::bot_reply(&tx, pid, channel_id, &handle, mid, &reply)?;
                         tx.execute(
                             "UPDATE bot_inbox SET pending=0,wake=0 WHERE handle=? AND message=?",
                             params![handle, mid],
                         )?;
-                        address(&tx, posted, &reply, Some(&handle), false)?;
                     }
                     tx.execute(
                         "UPDATE bots SET wake_status='accepted',seen=? WHERE handle=? AND last_wake=?",

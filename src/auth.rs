@@ -323,7 +323,7 @@ pub async fn enter(State(app): State<App>, Json(data): Json<Login>) -> Result<Re
     }
     Ok((
         [(header::SET_COOKIE, app.site.cookie(&key, 604800))],
-        Json(json!({"project":project})),
+        Json(json!({"project":project, "created":new})),
     )
         .into_response())
 }

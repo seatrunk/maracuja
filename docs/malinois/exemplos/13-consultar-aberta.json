@@ -1,0 +1,12 @@
+{
+  "protocolVersion": "1.0",
+  "type": "mission.get",
+  "requestId": "req-h",
+  "projectId": "22",
+  "cardId": "MAR-71",
+  "intentId": "intent-663",
+  "intentRevision": 3,
+  "payload": {
+    "decisionId": "dec-16"
+  }
+}

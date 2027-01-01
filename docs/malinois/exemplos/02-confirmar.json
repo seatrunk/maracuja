@@ -1,0 +1,24 @@
+{
+  "protocolVersion": "1.0",
+  "type": "mission.status",
+  "requestId": "req-a",
+  "projectId": "22",
+  "cardId": "MAR-71",
+  "intentId": "intent-663",
+  "intentRevision": 3,
+  "payload": {
+    "stateVersion": 1,
+    "currentIntentRevision": 3,
+    "state": "received",
+    "observedAt": "2026-12-31T20:01:00Z",
+    "summary": "Pedido registrado. Aguardando autorização no motor.",
+    "nextActions": [
+      "inspect",
+      "request_authorization"
+    ],
+    "cost": {
+      "status": "known",
+      "usdMicros": 0
+    }
+  }
+}

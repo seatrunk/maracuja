@@ -1,0 +1,53 @@
+{
+  "protocolVersion": "1.0",
+  "type": "mission.status",
+  "requestId": "req-g",
+  "projectId": "22",
+  "cardId": "MAR-71",
+  "intentId": "intent-663",
+  "intentRevision": 3,
+  "payload": {
+    "stateVersion": 7,
+    "currentIntentRevision": 3,
+    "state": "completed",
+    "observedAt": "2026-12-31T20:07:00Z",
+    "summary": "Candidato verificado em branch isolada. Aguardando revisão humana.",
+    "nextActions": [
+      "inspect",
+      "review_delivery"
+    ],
+    "cost": {
+      "status": "known",
+      "usdMicros": 320000
+    },
+    "attemptId": "try-9",
+    "receipt": {
+      "receiptVersion": 2,
+      "kind": "code",
+      "summary": "Um cálculo por missão confirmado em Linux e Windows.",
+      "criteria": [
+        {
+          "id": "C1",
+          "environment": "linux-amd64",
+          "result": "passed",
+          "summary": "Um cálculo por missão.",
+          "evidenceRef": "ev-3"
+        },
+        {
+          "id": "C1",
+          "environment": "windows-amd64",
+          "result": "passed",
+          "summary": "Um cálculo por missão.",
+          "evidenceRef": "ev-4"
+        }
+      ],
+      "gaps": [],
+      "git": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "candidateSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "integration": "isolated",
+        "integratedSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    }
+  }
+}

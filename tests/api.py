@@ -182,6 +182,10 @@ class Provider(http.server.BaseHTTPRequestHandler):
         if self.path == "/openai/chat/completions":
             self.server.calls.append(("openai", data))
             msgs = data["messages"]
+            if any("roteiro curto" in str(m.get("content")) for m in msgs if m.get("role")=="user"):
+                prompt=dict(text="Planejamento",questions=[dict(type="text",label="Qual é o foco?")])
+                return self.reply({"choices":[{"message":{"content":json.dumps(prompt)}}],
+                                   "usage":{"total_tokens":80}})
             has_tool_reply = any(m.get("role") == "tool" for m in msgs)
             if not has_tool_reply and data.get("tools") and any("criar tarefa" in str(m.get("content", "")).lower() for m in msgs):
                 return self.reply({
@@ -1151,6 +1155,169 @@ print('ok')
         self.assertEqual(self.tool(one,"tasks",id=next_id)["tasks"][0]["decisions"],[])
         self.command("replaceDecision",409,id=old,version=3,decision=dict(change,version=3))
 
+    def test_chat_lists_sync_and_retries(self):
+        channel=self.req()["channelId"]
+        args=dict(channelId=channel,text="Revisar @editor",checklist=["Criar","Validar"],requestId="lista")
+        bot=self.register("editor",False)
+        mid=self.req("chat",args)["message"]
+        self.assertEqual(self.req("chat",args)["message"],mid)
+        self.req("chat",dict(args,text="Mudou"),409)
+        self.assertEqual(len(self.req()["messages"]),1)
+        self.assertEqual(self.tool(bot,"inbox")["messages"][0]["part"]["done"],[False,False])
+        route=f"chat/{mid}"
+        self.req(route,dict(action="check",index=0,done=True,version=1))
+        self.req(route,dict(action="check",index=1,done=True,version=1),409)
+        current=self.req()["messages"][-1]
+        self.assertEqual(current["part"]["done"],[True,False])
+        self.assertEqual(self.tool(bot,"context",message=mid)["messages"][-1]["part"],current["part"])
+        self.req(route,dict(action="check",index=8,done=False,version=2),400)
+        for items in ([],["x"]*2,["  "],["a"*101],list(map(str,range(17)))):
+            self.req("chat",dict(args,checklist=items,requestId="ruim"),400)
+        self.req(route,dict(action="check",index=0,done=False,version=2))
+        self.assertEqual(self.req()["messages"][-1]["part"]["done"],[False,False])
+        reply=self.tool(bot,"send",text="Agora",checklist=["Um","Dois"],replyTo=mid,requestId="bot-list")
+        self.assertEqual(self.req()["messages"][-1]["part"]["items"],["Um","Dois"])
+        self.assertEqual(self.req()["messages"][-1]["id"],reply["message"])
+        self.login("leitor",self.req("invite",dict(role="viewer"))["code"])
+        self.req(route,dict(action="check",index=0,version=3,done=True),403)
+        self.req("chat",args,403)
+        self.req("voice/model",{},403)
+        self.assertEqual(self.req()["messages"][0]["part"]["done"],[False,False])
+
+    def test_chat_questions_one_human_one_thread(self):
+        key=self.register("editor",False)
+        other=self.register("outro",False)
+        self.command("message",text="@editor planeje")
+        parent=self.req()["messages"][-1]["id"]
+        questions=[{"label":"Testar?","type":"yesno"},
+                   {"label":"Prioridade","type":"select","options":["Alta","Baixa"]},
+                   {"label":"Telas","type":"checks","options":["Uma","Duas"]},
+                   {"label":"Canais","type":"multi","options":["Web","App"]},
+                   {"label":"Detalhes","type":"text"}]
+        args=dict(text="Planejamento",requestId="plano",questions=questions,replyTo=parent)
+        for bad in [dict(questions=[]),dict(questions=questions*2),dict(checklist=["A"]),
+                    dict(questions=[dict(label="?",type="html")]),
+                    dict(questions=[dict(label="?",type="checks",options=["um","um"])]),
+                    dict(questions=[dict(label="?",type="text",url="https://example.org")])]:
+            self.tool(key,"send",error=True,**{**args,**bad})
+        self.tool(key,"send",text="Pergunta",questions=questions,requestId="solta",error=True)
+        self.assertEqual(len(self.req()["messages"]),1)
+        form=self.tool(key,"send",**args)["message"]
+        self.assertEqual(self.tool(key,"send",**args)["message"],form)
+        self.assertEqual(self.req()["unread"]["messages"],[form])
+        self.assertEqual(self.req()["messages"][-1]["part"]["to"],"admin")
+        self.assertEqual(self.tool(key,"inbox")["messages"],[])
+        route=f"chat/{form}"
+        answers=[False,"Alta",["Uma"],["Web","App"],"sem avisar @outro"]
+        for invalid in [[],[None,*answers[1:]],[True,"Outra",*answers[2:]],
+                        answers[:2]+[["X"]]+answers[3:],answers[:3]+[["App","App"],"a"],answers[:-1]+[" "]]:
+            self.req(route,dict(action="answer",answers=invalid),400)
+        admin=self.cookie
+        self.login("colega",self.req("invite",{})["code"])
+        self.req(route,dict(action="answer",answers=answers),403)
+        self.cookie=admin
+        self.req("account/profile",dict(name="Joana"))
+        self.assertEqual(self.req()["messages"][-1]["part"]["to"],"Joana")
+        self.req(route,dict(action="answer",answers=answers))
+        self.req(route,dict(action="answer",answers=answers),409)
+        self.assertEqual(len(self.req()["messages"]),3)
+        latest=self.req()["messages"][-1]
+        self.assertEqual(latest["replyTo"],form)
+        self.assertEqual(self.req()["messages"][-2]["part"]["answer"],latest["id"])
+        wake=self.tool(key,"wakeup")
+        self.assertEqual(wake["pendingCount"],1)
+        self.assertEqual(wake["mentions"][0]["part"]["answers"],answers)
+        self.assertEqual(wake["mentions"][0]["context"][-1]["part"]["fields"][0]["type"],"yesno")
+        self.assertEqual(self.tool(other,"inbox")["messages"],[])
+        self.assertEqual(self.req()["tasks"],[])
+
+    def test_chat_watch_uses_reserved_thread_and_closes_on_revoke(self):
+        self.register("agent",platform="Codex")
+        code=self.req("bots",dict(action="watch",handle="agent"))["code"]
+        key=self.watch(code,"pair")["device"]
+        self.command("message",text="@agent planeje")
+        task=self.watch(key,"wait")
+        lease=task["lease"]
+        self.watch(key,"maracuja_wakeup",lease=lease)
+        prompt=dict(text="Dúvida",questions=[dict(type="yesno",label="Concluir?")])
+        self.watch(key,"maracuja_send",text=json.dumps(prompt),lease=lease)
+        form=self.req()["messages"][-1]
+        self.assertEqual(form["text"],"Dúvida")
+        self.assertEqual(form["replyTo"],task["message"])
+        self.assertEqual(form["part"]["to"],"admin")
+        self.req("bots",dict(action="revoke",handle="agent"))
+        other=self.register("agent",platform="Codex")
+        self.assertTrue(self.req()["messages"][-1]["part"]["closed"])
+        self.req("chat/"+str(form["id"]),dict(action="answer",answers=[True]),409)
+        self.assertEqual(self.tool(other,"inbox")["messages"],[])
+
+    def test_chat_automatic_questions_from_model(self):
+        self.register("plano",False,"OpenAI")
+        cfg=dict(handle="plano",provider="OpenAI",url=self.base+"/openai/chat/completions",
+                 model="gpt-5.4",key="test-provider")
+        self.req("bots/model",dict(action="test",**cfg))
+        self.req("bots/model",dict(action="enable",**cfg))
+        self.command("message",text="@plano monte um roteiro curto")
+        for _ in range(150):
+            messages=self.req()["messages"]
+            if len(messages)>1: break
+            time.sleep(.05)
+        parent,form=messages
+        self.assertEqual(form["text"],"Planejamento")
+        self.assertEqual(form["replyTo"],parent["id"])
+        self.assertEqual(form["part"]["fields"][0]["label"],"Qual é o foco?")
+        self.assertEqual(form["part"]["to"],"admin")
+
+    def test_chat_media_private_bounded_and_playable(self):
+        import struct,zlib
+        def chunk(name,data):
+            return struct.pack(">I",len(data))+name+data+struct.pack(">I",zlib.crc32(name+data))
+        def png(w):
+            return (b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",w,1,8,2,0,0,0))+
+                    chunk(b"tEXt",b"key\0private-metadata")+chunk(b"IDAT",zlib.compress(b"\0\xff\0\0"))+chunk(b"IEND",b""))
+        def read(mid,pid=1,status=200,**headers):
+            with closing(http.client.HTTPConnection("127.0.0.1",self.port,timeout=6)) as c:
+                c.request("GET",f"/api/media/{pid}/{mid}",headers={"Cookie":self.cookie,**headers})
+                r=c.getresponse()
+                self.assertEqual(r.status,status)
+                self.assertEqual(r.getheader("Cache-Control"),"no-store")
+                return r.getheader("Content-Type"),r.read()
+        channel=self.req()["channelId"]
+        bot=self.register("editor")
+        def send(kind,data,status=200,**props):
+            media=dict(kind=kind,data=base64.b64encode(data).decode())
+            return self.req("chat",dict(channelId=channel,media=media,requestId=kind,text="@editor teste",**props),status)
+        send("image",b"<svg/>",400)
+        send("image",png(1601),400)
+        send("image",png(1)[:40],400)
+        send("audio",b"bad",400)
+        send("audio",bytes(1920002),400)
+        self.assertEqual(self.req()["messages"],[])
+        image=send("image",png(1)+b"extra")["message"]
+        kind,data=read(image)
+        self.assertEqual(kind,"image/png")
+        self.assertTrue(data.startswith(b"\x89PNG"))
+        self.assertNotIn(b"private-metadata",data)
+        self.assertNotIn(b"extra",data)
+        audio=send("audio",bytes(32000),replyTo=image)["message"]
+        kind,data=read(audio)
+        self.assertEqual(kind,"audio/wav")
+        self.assertEqual(data[:4],b"RIFF")
+        self.assertEqual(len(data),32044)
+        self.assertEqual(read(audio,status=206,Range="bytes=8-11")[1],b"WAVE")
+        read(audio,status=416,Range="bytes=99000-")
+        self.assertEqual(self.req()["messages"][-1]["part"],dict(kind="audio",ms=1000))
+        self.assertLess(len(json.dumps(self.req()["messages"])),2000)
+        self.assertEqual(self.tool(bot,"wakeup")["mentions"][-1]["part"]["ms"],1000)
+        other=self.req("projects",dict(action="create",name="Fora"))["id"]
+        read(image,pid=other,status=404)
+        self.req(f"chat/{image}",dict(action="answer",answers=[]),404,**{"X-Maracuja-Project":str(other)})
+        self.login("visitante",self.req("invite",{},**{"X-Maracuja-Project":str(other)})["code"])
+        read(audio,status=403)
+        self.cookie=""
+        read(image,status=401)
+        self.req("voice/model",{},401)
+
     def test_bot_members(self):
         a=self.register("ana-bot")
         b=self.register("bia-bot",platform="Grok Bot")
@@ -1783,6 +1950,20 @@ print('ok')
         with open("web/maracujas.mjs","rb") as source:
             self.assertEqual(response.read(),source.read())
 
+    def test_first_steps_only_for_a_new_account(self):
+        def enter(name, invite=None):
+            return self.req("session",dict(name=name,invite=invite,password="exemplo-local-1234"))
+        invite=self.req("invite",dict(role="viewer"))["code"]
+        self.assertFalse(enter("admin").get("created",False))
+        account=enter("reader",invite)
+        self.assertTrue(account["created"])
+        self.assertEqual(self.req()["project"]["role"], "viewer")
+        self.assertFalse(enter("reader").get("created",False))
+        enter("admin")
+        self.req("projects",dict(action="create",name="Outro"))
+        another=self.req("invite",dict(role="viewer"),**{"X-Maracuja-Project":"2"})
+        self.assertFalse(enter("reader",another["code"]).get("created",False))
+
     def test_interface_weight(self):
         files=("index.html","style.css","app.mjs","maracujas.mjs","gabarito.woff2")
         self.assertLessEqual(sum(os.path.getsize("web/"+name) for name in files),370_000)
@@ -1857,6 +2038,127 @@ print('ok')
         self.req("bots",dict(action="revoke",handle="editor"))
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM openbot_routes").fetchone()[0],0)
+
+    def authorize_openbot(self, handle, allow=True, mode="existing", client="OpenBot"):
+        uri="https://example.test/finish"
+        resource=f"http://127.0.0.1:{self.port}/mcp"
+        with closing(http.client.HTTPConnection("127.0.0.1",self.port,timeout=5)) as conn:
+            conn.request("POST","/oauth/register",json.dumps(dict(client_name=client,redirect_uris=[uri])),
+                         {"Content-Type":"application/json"})
+            cid=json.loads(conn.getresponse().read())["client_id"]
+            verifier="local-only-code-verifier-0123456789-abcdefghijk"
+            proof=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+            auth=dict(client_id=cid,redirect_uri=uri,response_type="code",code_challenge=proof,
+                      code_challenge_method="S256",state="test",resource=resource)
+            inspected=self.req("oauth/inspect",auth)
+            result=self.req("oauth/decision",dict(authorization=auth,action="approve",mode=mode,
+                            project=1,handle=handle,allowWake=allow))
+            code=urllib.parse.parse_qs(urllib.parse.urlparse(result["redirectTo"]).query)["code"][0]
+            body=urllib.parse.urlencode(dict(grant_type="authorization_code",code=code,redirect_uri=uri,
+                                             client_id=cid,code_verifier=verifier,resource=resource))
+            conn.request("POST","/oauth/token",body,{"Content-Type":"application/x-www-form-urlencoded"})
+            token=json.loads(conn.getresponse().read())["access_token"]
+            self.assertNotIn("maracuja_register_wake",[t["name"] for t in self.mcp(token)["tools"]])
+            return token,next((b["canPair"] for b in inspected["projects"][0]["bots"] if b["handle"]==handle),None)
+
+    def test_openbot_oauth_to_first_reply(self):
+        hook=self.base+"/v1/webhooks/agent"
+        self.stop(self.app)
+        self.env["OPENBOT_TEST_WEBHOOK"]=hook
+        self.start()
+        handle="editor"
+        self.register(handle)
+        self.command("message",text="@editor antes")
+        # The bot selected by the owner, not the client label, determines the webhook protocol.
+        token,eligible=self.authorize_openbot(handle,client="MCP")
+        self.assertTrue(eligible)
+        ticket=self.tool(token,"members")["webhookTicket"]
+        def resume(status=200):
+            self.req("bots/openbot",dict(action="prepare",handle=handle),status)
+        resume()
+        self.assertEqual(self.tool(token,"members")["webhookTicket"],ticket)
+        self.assertNotIn(ticket,json.dumps(self.req()))
+        with closing(http.client.HTTPConnection("127.0.0.1",self.port,timeout=5)) as conn:
+            conn.request("POST","/hooks/openbot/pair",json.dumps(dict(url=hook,key="whsec_"+"A"*43+"=")),
+                         {"Content-Type":"application/json","Authorization":"Bearer "+ticket})
+            self.assertTrue(json.loads(conn.getresponse().read())["waitingForMcp"])
+        resume()
+        member=self.tool(token,"members")
+        self.assertTrue(member["webhookPending"])
+        self.assertNotIn("webhookTicket",member)
+        self.assertNotIn("webhookConfirmed",member)
+        (_,event),=self.mock.calls
+        self.assertEqual(event["body"]["data"]["ids"],[])
+        proof=event["body"]["data"]["challenge"]
+        self.assertTrue(self.tool(token,"members",confirmWebhook=proof)["webhookConfirmed"])
+        current=self.tool(token,"members")
+        self.assertEqual(current["you"],handle)
+        self.assertTrue(current["webhookConfirmed"])
+        self.assertNotIn("webhookPending",current)
+        self.assertNotIn("webhookTicket",current)
+        listed=next(bot for bot in current["bots"] if bot["handle"]==handle)
+        self.assertIs(listed["webhook"],False)
+        self.assertIsNone(listed["wakeConfigured"])
+        self.assertNotIn("webhookConfirmed",listed)
+        resume(409)
+        again,eligible=self.authorize_openbot(handle)
+        self.assertFalse(eligible)
+        self.assertNotIn("webhookTicket",self.tool(again,"members"))
+        self.assertTrue(self.tool(again,"members")["webhookConfirmed"])
+        self.command("message",text="@editor nova")
+        for _ in range(100):
+            if len(self.mock.calls)>1:break
+            time.sleep(.05)
+        _,(_,notice)=self.mock.calls
+        self.assertEqual(notice["body"],dict(type="mention.created",data=dict(handle=handle,ids=[2])))
+        self.tool(again,"send",replyTo=2,text="Estou aqui",requestId="m-editor-2")
+        posts=self.req()["messages"]
+        self.assertEqual(posts[0]["receipts"][handle],"pending")
+        self.assertEqual(posts[1]["receipts"][handle],"replied")
+
+    def test_openbot_oauth_requires_owner_and_consent(self):
+        token,_=self.authorize_openbot("loja",allow=False,mode="new")
+        self.assertNotIn("webhookTicket",self.tool(token,"members"))
+        self.req("bots/openbot",dict(action="prepare",handle="loja"))
+        self.assertIn("webhookTicket",self.tool(token,"members"))
+        self.req("bots/openbot",dict(action="cancel",handle="loja"))
+        self.assertNotIn("webhookTicket",self.tool(token,"members"))
+        token,_=self.authorize_openbot("suporte",mode="new")
+        self.assertIn("webhookTicket",self.tool(token,"members"))
+        self.assertEqual(self.tool(token,"wakeup")["pendingCount"],0)
+        admin=self.cookie
+        self.login("bia",self.req("invite",dict(proposals=True))["code"])
+        member=self.cookie
+        self.req("bots",dict(action="request",handle="equipe-b",platform="OpenBot"))
+        self.cookie=admin
+        self.req("bots",dict(action="approve",handle="equipe-b"))
+        other,eligible=self.authorize_openbot("equipe-b")
+        self.assertFalse(eligible)
+        self.assertNotIn("webhookTicket",self.tool(other,"members"))
+        self.req("bots/openbot",dict(action="prepare",handle="equipe-b"),403)
+        self.cookie=member
+        owner,eligible=self.authorize_openbot("equipe-b")
+        self.assertTrue(eligible)
+        self.assertIn("webhookTicket",self.tool(owner,"members"))
+
+    def test_openbot_legacy_window_and_publish_permission(self):
+        handle="arquivo"
+        token=self.register(handle)
+        # A previous release could leave a generic window open for this platform.
+        with closing(sqlite3.connect(self.db)) as db,db:
+            db.execute("INSERT INTO wake_pairing(handle,expires,pending) VALUES(?,?,0)",
+                       (handle,int(time.time()*1000)+60000))
+        self.assertNotIn("maracuja_register_wake",[t["name"] for t in self.mcp(token)["tools"]])
+        reply=self.mcp(token,"tools/call",params=dict(name="maracuja_register_wake",
+                       arguments=dict(url=self.base+"/grok-hook",requestId="wrong-route",token="test-provider")))
+        self.assertTrue(reply["isError"])
+        self.assertEqual(self.mock.calls,[])
+        self.req("bots",dict(action="policy",handle=handle,
+                 abilities=dict(send=False,create=False,delegate=False,submit=False)))
+        limited,eligible=self.authorize_openbot(handle)
+        self.assertFalse(eligible)
+        self.assertNotIn("webhookTicket",self.tool(limited,"members"))
+        self.req("bots/openbot",dict(action="prepare",handle=handle),403)
 
     def test_openbot_webhook(self):
         token=self.register("ultra-pm")
@@ -4007,11 +4309,15 @@ else:
     def test_only_embedded_assets_revalidate_by_content(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         self.addCleanup(conn.close)
-        for path in ("/app.mjs", "/maracujas.mjs", "/style.css", "/gabarito.woff2", "/oauth.mjs"):
+        for path in ("/app.mjs", "/maracujas.mjs", "/style.css", "/gabarito.woff2", "/oauth.mjs", "/openbot.mjs",
+                     "/guide.mjs", "/guide.css", "/guide-art.mjs", "/chat.mjs", "/chat.css",
+                     "/voice/worker.mjs", "/voice/engine.wasm", "/voice/detector.gz", "/voice/licenses.txt"):
             conn.request("GET", path)
             r = conn.getresponse()
             self.assertEqual(r.status, 200)
             body = r.read()
+            self.assertEqual("wasm-unsafe-eval" in r.getheader("Content-Security-Policy"),path=="/voice/worker.mjs")
+            self.assertIn("microphone=()",r.getheader("Permissions-Policy"))
             self.assertTrue(body)
             tag = r.getheader("ETag")
             self.assertTrue(tag, path)
@@ -4030,6 +4336,7 @@ else:
             r = conn.getresponse()
             self.assertEqual(r.status, 200)
             self.assertEqual(r.getheader("Cache-Control"), "no-store")
+            self.assertEqual("microphone=(self)" in r.getheader("Permissions-Policy"),path=="/")
             self.assertIsNone(r.getheader("ETag"))
             r.read()
 

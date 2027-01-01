@@ -4,6 +4,7 @@ mod auth;
 mod board;
 mod bots;
 mod channels;
+mod chat;
 mod decisions;
 mod github;
 mod limits;
@@ -120,6 +121,8 @@ async fn guard(State(site): State<Arc<site::Site>>, req: Request, next: Next) ->
         return Error(403, "Origem inválida.").into_response();
     }
     let icon = matches!(req.uri().path(), "/favicon.svg" | "/favicon.ico");
+    let worker = req.uri().path() == "/voice/worker.mjs";
+    let home = req.uri().path() == "/";
     let mut response = next.run(req).await;
     let cache = if icon && response.status().is_success() {
         "public, max-age=86400"
@@ -135,7 +138,13 @@ async fn guard(State(site): State<Arc<site::Site>>, req: Request, next: Next) ->
     headers.insert(header::X_FRAME_OPTIONS, "DENY".parse().unwrap());
     headers.insert(
         axum::http::HeaderName::from_static("permissions-policy"),
-        "camera=(), microphone=(), geolocation=()".parse().unwrap(),
+        if home {
+            "camera=(), microphone=(self), geolocation=()"
+        } else {
+            "camera=(), microphone=(), geolocation=()"
+        }
+        .parse()
+        .unwrap(),
     );
     if site.public.is_some() {
         headers.insert(
@@ -145,7 +154,12 @@ async fn guard(State(site): State<Arc<site::Site>>, req: Request, next: Next) ->
                 .unwrap(),
         );
     }
-    headers.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://github.com".parse().unwrap());
+    let policy = if worker {
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; frame-ancestors 'none'"
+    } else {
+        "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://github.com"
+    };
+    headers.insert(header::CONTENT_SECURITY_POLICY, policy.parse().unwrap());
     response
 }
 #[derive(serde::Deserialize)]
@@ -320,6 +334,34 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             ),
         )
         .route(
+            "/guide.mjs",
+            asset(
+                "text/javascript; charset=utf-8",
+                include_bytes!("../web/guide.mjs"),
+            ),
+        )
+        .route(
+            "/guide-art.mjs",
+            asset(
+                "text/javascript; charset=utf-8",
+                include_bytes!("../web/guide-art.mjs"),
+            ),
+        )
+        .route(
+            "/guide.css",
+            asset(
+                "text/css; charset=utf-8",
+                include_bytes!("../web/guide.css"),
+            ),
+        )
+        .route(
+            "/openbot.mjs",
+            asset(
+                "text/javascript; charset=utf-8",
+                include_bytes!("../web/openbot.mjs"),
+            ),
+        )
+        .route(
             "/maracujas.mjs",
             asset(
                 "text/javascript; charset=utf-8",
@@ -355,6 +397,55 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/api/state", get(board::state))
         .route("/api/mentions/read", post(mentions::read))
         .route("/api/messages/{id}/context", get(board::context))
+        .route("/api/chat", post(chat::send))
+        .route("/api/chat/{id}", post(chat::change))
+        .route("/api/media/{pid}/{id}", get(chat::media::read))
+        .route("/api/voice/model", post(chat::voice::model))
+        .route(
+            "/voice/licenses.txt",
+            asset(
+                "text/plain; charset=utf-8",
+                concat!(
+                    "TinyASR — https://github.com/dkaraush/tinyasr\n",
+                    include_str!("../licenses/TinyASR.txt"),
+                    "\nSilero VAD — https://github.com/snakers4/silero-vad\n",
+                    include_str!("../licenses/Silero-VAD.txt")
+                )
+                .as_bytes(),
+            ),
+        )
+        .route(
+            "/voice/engine.wasm",
+            asset(
+                "application/wasm",
+                include_bytes!("../web/voice/engine.wasm"),
+            ),
+        )
+        .route(
+            "/voice/detector.gz",
+            asset(
+                "application/gzip",
+                include_bytes!("../web/voice/detector.gz"),
+            ),
+        )
+        .route(
+            "/voice/worker.mjs",
+            asset(
+                "text/javascript; charset=utf-8",
+                include_bytes!("../web/voice/worker.mjs"),
+            ),
+        )
+        .route(
+            "/chat.mjs",
+            asset(
+                "text/javascript; charset=utf-8",
+                include_bytes!("../web/chat.mjs"),
+            ),
+        )
+        .route(
+            "/chat.css",
+            asset("text/css; charset=utf-8", include_bytes!("../web/chat.css")),
+        )
         .route("/api/commands", post(board::command))
         .route("/api/agents/check", post(agents::test_connection))
         .route("/api/github", post(agents::github))

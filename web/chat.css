@@ -1,0 +1,103 @@
+#commandResult .bar{display:flex;gap:14px;align-items:baseline;margin-bottom:12px}
+#commandResult .shortcutRow{padding:7px 0 8px;border-top:1px solid var(--linha)}
+#commandResult .shortcutRow small:last-child{margin-left:auto}
+/* Conversation controls share the existing channel composer and dialog. */
+#send .line{align-items:center;gap:12px;padding-block:8px}
+#send .chat-icon{flex:none;color:var(--meio);width:38px;min-height:44px;display:grid;place-items:center}
+#send .chat-icon:hover,#send .chat-icon[aria-expanded=true]{color:var(--maracuja)}
+#addPart svg{border-radius:50%;border:1.6px solid currentColor}
+.add-menu{position:absolute;left:0;bottom:calc(100% + 6px);display:grid;padding:6px;gap:2px;box-shadow:0 12px 32px #0005;background:var(--r3);border:1px solid var(--linha2);border-radius:16px;z-index:5}
+.part-action{display:flex;align-items:center;gap:14px;min-width:190px;height:48px;padding-inline:14px;border-radius:10px;font-weight:600}
+.part-action:hover,.part-action:focus-visible{background:var(--r2)}
+.part-action svg{color:var(--maracuja)}
+.chat-image{display:block;max-width:min(100%,380px);margin-top:8px;cursor:zoom-in}
+.chat-image img,.preview-picture,.zoom-picture{display:block;max-width:100%;height:auto;object-fit:contain;object-position:left;border-radius:10px}
+.chat-image img{max-height:280px;background:var(--linha)}
+.chat-audio{display:block;width:min(100%,352px);min-width:0;height:46px;margin:8px 0}
+.questions-card,.checklist{border:1px solid var(--linha2);border-radius:12px;margin:9px 0 4px;max-width:410px;background:var(--chao);color:var(--texto)}
+.questions-card{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:8px 10px 8px 16px}
+.questions-card svg{color:var(--maracuja)}
+.questions-card span,.questions-card small{font-weight:550}
+.questions-card small,.part-button{margin-left:auto}
+.part-button{padding:10px 16px;min-height:44px;border-radius:22px;background:var(--maracuja);color:var(--semente);font-weight:650}
+.part-button:hover{background:#ffde62}
+.checklist{display:grid;gap:2px;padding:10px 16px}
+.checklist label,.rich-choices label,.rich-binary label{display:flex;align-items:center;gap:12px;min-height:44px;overflow-wrap:anywhere}
+.checklist label+label{border-top:1px solid var(--linha)}
+.checklist input,.rich-question input:is([type=checkbox],[type=radio]){width:20px;height:20px;flex:none;accent-color:var(--maracuja);cursor:pointer}
+.checklist input:checked+span{text-decoration:line-through;color:var(--meio)}
+.checklist label:has(:disabled),.checklist input:disabled{cursor:default}
+.part-count{display:flex;align-items:center;gap:12px;font-size:14px;font-variant-numeric:tabular-nums;color:var(--meio)}
+.part-count progress{height:8px;flex:1;min-width:0;accent-color:var(--maracuja)}
+dialog :is(.checklist,.questions-card){background:var(--sombra);border-color:var(--linha)}
+dialog .questions-card svg,dialog .checklist input{color:var(--semente);accent-color:var(--semente)}
+dialog.rich[open]{inset:0;margin:auto;width:min(520px,calc(100vw - 32px));height:fit-content;max-height:calc(100dvh - 40px);border-radius:20px;box-shadow:0 20px 70px #0008;grid-template-rows:auto minmax(0,1fr) auto auto}
+dialog.rich .head{padding:8px 28px 0;min-height:56px;display:flex;background:var(--papel);color:var(--meio);border:0}
+dialog.rich .head .act{min-height:44px}
+dialog.rich .body{padding:0 28px 26px}
+dialog.rich #detail-title{font-size:28px;line-height:1.1;margin:4px 0 20px}
+dialog.rich .decide{min-height:0;padding:16px 28px;gap:14px;flex-wrap:wrap}
+dialog.rich .decide button{min-height:48px}
+dialog.rich #problem{padding:10px 28px}
+.rich-form,.rich-items{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;overflow-wrap:anywhere}
+.rich-form>.act{justify-self:start;min-height:44px}
+.rich-items{gap:10px}
+.rich-question,.rich-caption,.rich-item{display:block;min-width:0}
+.rich-form :is(legend,label>span:first-child){display:block;font-weight:600;line-height:1.35;margin-bottom:6px}
+.rich-form legend{padding:0}
+.rich-form :is(input:not([type=checkbox],[type=radio]),select,textarea,summary){display:block;width:100%;border:1.5px solid #878374;background:#fff;border-radius:10px;padding:11px 12px;min-height:48px;font-size:16px;line-height:22px;text-decoration:none}
+.rich-form :is(select,summary){padding-right:28px;overflow:hidden;text-overflow:ellipsis}
+.rich-form summary{position:relative;margin:0}
+.rich-form summary::after{content:"";position:absolute;right:15px;top:17px;width:7px;height:7px;border:solid;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.rich-form details[open] summary::after{transform:rotate(225deg);top:20px}
+.rich-form small{display:block;text-align:right;font-size:13px;font-variant-numeric:tabular-nums;color:var(--meio)}
+.rich-form:has(.rich-question){gap:12px}
+.rich-form .ask-title{font-size:18px;line-height:24px;font-weight:550}
+.rich-form .ask-hint{color:var(--meio);font-size:15px;line-height:20px}
+.rich-form .ask-title+.ask-hint{margin-top:-10px}
+.rich-form .field-error{display:block;color:var(--erro);font-size:14px}
+.rich-form .field-error:not(:empty){margin-top:6px}
+.rich-binary,.rich-choices{display:grid;gap:8px}
+.rich-binary{grid-template-columns:repeat(2,minmax(0,1fr))}
+.rich-binary label,.rich-choices label{padding:8px 12px;border:1px solid #aaa596;border-radius:10px;min-height:48px}
+.rich-form label:has(input:checked){background:#ffec9e;border-color:var(--semente)}
+.rich-question input:is([type=checkbox],[type=radio]){accent-color:var(--semente)}
+.preview-picture{max-height:34dvh;justify-self:center}
+dialog.media-view[open]{width:min(980px,calc(100vw - 32px))}
+.media-view .fields{max-width:none}
+.zoom-picture{max-height:58dvh;justify-self:center}
+.voice-status{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.voice-clock{font-variant-numeric:tabular-nums;margin-left:auto}
+.record-dot{width:12px;height:12px;border-radius:50%;background:#c73319}
+.voice-lang{display:flex;align-items:center;gap:16px}
+.rich-form .voice-lang select{width:auto;margin-left:auto;max-width:55%}
+.rich-form .chat-audio{width:100%;margin:0}
+@media(max-width:860px){
+  .top #channelPicker:not([hidden]){display:flex;align-items:center;gap:12px}
+  #send .line{padding-block:0;gap:4px}
+  #send .line>.fruit{display:none}
+  #send .chat-icon{width:44px}
+  #send .keys button{width:36px}
+  #send .send{min-width:48px;text-align:right}
+  .add-menu{left:12px}
+  .checklist label,.part-button{min-height:48px}
+  .part-button{padding-inline:12px}
+}
+@media(max-width:560px){
+  dialog.rich[open]{width:calc(100vw - 16px);max-height:calc(100dvh - 16px);border-radius:16px}
+  dialog.rich .body{padding:0 18px 22px}
+  dialog.rich .head,dialog.rich #problem{padding-inline:18px}
+  dialog.rich .decide{padding:12px 16px max(12px,env(safe-area-inset-bottom));gap:8px;display:flex;flex-direction:row;align-items:center;justify-content:space-between}
+  dialog.rich .decide .grow{display:none}
+  dialog.rich .decide button{width:auto;min-width:0;text-align:center}
+  dialog.rich .decide .main{padding:11px 16px}
+  dialog.rich #detail-title{font-size:25px;margin-bottom:16px}
+}
+@media(max-width:380px){
+  #send{padding-inline:8px}
+  #send .line{gap:2px}
+  #send .keys button{width:28px}
+  .questions-card{padding:8px;gap:6px}
+  dialog.rich .decide .main{padding-inline:10px}
+  dialog.rich .decide{font-size:15px}
+}

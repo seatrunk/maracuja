@@ -61,8 +61,8 @@ pub(super) async fn expire_idle(app: &App) -> Result<()> {
 
 const INTERRUPTED: &str = "Execução interrompida. Confira a menção antes de tentar novamente.";
 
-fn available(db: &Connection, handle: &str) -> Result<()> {
-    if db.query_row(
+pub(super) fn has_automatic_route(db: &Connection, handle: &str) -> rusqlite::Result<bool> {
+    db.query_row(
         "SELECT EXISTS(SELECT 1 FROM bot_models WHERE handle=?1 AND enabled=1)
             OR EXISTS(SELECT 1 FROM bot_cli_runtimes WHERE handle=?1 AND enabled=1 AND signed_in=1)
             OR EXISTS(SELECT 1 FROM bot_t3_routes WHERE handle=?1 AND enabled=1)
@@ -70,7 +70,11 @@ fn available(db: &Connection, handle: &str) -> Result<()> {
             OR EXISTS(SELECT 1 FROM grok_webhooks WHERE handle=?1)",
         [handle],
         |r| r.get::<_, bool>(0),
-    )? {
+    )
+}
+
+fn available(db: &Connection, handle: &str) -> Result<()> {
+    if has_automatic_route(db, handle)? {
         return Err(Error(
             409,
             "Desative a outra conexão automática antes de usar o acionador.",
@@ -310,14 +314,15 @@ fn step(db: &Connection, r: &Request, key: &[u8]) -> Result<(i64, bool, Value)> 
             Ok((pid, true, data))
         }
         "maracuja_send" if started.is_some() => {
-            let (reply, _) = tools::call(
-                db,
-                &bot,
-                "maracuja_send",
-                &json!({
-                    "replyTo":mid,"text":r.text,"requestId":format!("watch-{mid}")
-                }),
-            )?;
+            // A device can suggest questions but cannot set the recipient or thread.
+            let mut args = r
+                .text
+                .as_deref()
+                .and_then(chat::structured_reply)
+                .unwrap_or_else(|| json!({"text":r.text}));
+            args["replyTo"] = json!(mid);
+            args["requestId"] = json!(format!("watch-{mid}"));
+            let (reply, _) = tools::call(db, &bot, "maracuja_send", &args)?;
             finish(db, h, mid, None)?;
             Ok((pid, true, reply))
         }

@@ -1,0 +1,25 @@
+{
+  "protocolVersion": "1.0",
+  "type": "mission.status",
+  "requestId": "req-e",
+  "projectId": "22",
+  "cardId": "MAR-71",
+  "intentId": "intent-663",
+  "intentRevision": 3,
+  "payload": {
+    "stateVersion": 4,
+    "currentIntentRevision": 3,
+    "state": "reconcile_required",
+    "observedAt": "2026-12-31T20:04:00Z",
+    "summary": "A confirmação do provedor não chegou. Não reiniciar.",
+    "nextActions": [
+      "inspect",
+      "reconcile"
+    ],
+    "cost": {
+      "status": "unknown",
+      "reason": "Medição pendente."
+    },
+    "attemptId": "try-9"
+  }
+}

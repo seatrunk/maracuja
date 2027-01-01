@@ -1,5 +1,7 @@
 """Run with Python Playwright and Chromium after cargo build --release."""
 import os
+import base64
+import hashlib
 import re
 import json
 import urllib.request
@@ -53,6 +55,7 @@ def run(browser, url, width):
     p.fill('#username','Gabriel')
     p.fill('#password','test-account-only')
     p.click('#enter')
+    p.click('#guide #skip')
     expect(p.locator('#board .card')).to_have_count(8)
     assert not p.evaluate(OVERFLOW)
     def menu(selector):
@@ -96,6 +99,7 @@ def run(browser, url, width):
     q.fill('#username','Lia')
     q.fill('#password','test-member-only')
     q.click('#enter')
+    q.click('#guide #skip')
     expect(q.locator('#role')).to_have_text('Membro')
     assert not q.locator('#invite').is_visible()
     expect(p.locator('#team .teamLine')).to_have_count(2)
@@ -232,7 +236,7 @@ def run(browser, url, width):
     if os.environ.get('CHAT_SCREENSHOTS'):
         p.screenshot(path='/tmp/add-'+str(width)+'.png')
     p.get_by_role('checkbox').check()
-    click("Gerar conexão e prompt")
+    click("Criar e copiar configuração")
     expect(p.locator('#detail-title')).to_have_text('Conectar @especialista')
     key=p.locator('.copy input').last.input_value()
     assert key.startswith("Bearer mar_")
@@ -2018,6 +2022,123 @@ def squads(browser,url,width):
     p.context.close()
     assert not errors,errors
     print('OK equipes',width)
+
+
+def chat_parts(browser,url,width):
+    errors=[]
+    crew=Crew(url)
+    admin=crew.admin
+    p=admin.open(browser,width,errors)
+    p.goto(url)
+    p.click('.dock [data-view=chat]' if width<=860 else 'aside [data-channel]')
+    p.locator('#addPart').wait_for()
+    p.locator('#send textarea').fill('Revisão do pedido')
+    p.click('#addPart')
+    p.locator('#attachmentOptions').get_by_text('Checklist').click()
+    form=p.locator('dialog')
+    fields=form.locator('.rich-item input')
+    fields.first.fill('Conferir a imagem')
+    fields.last.fill('Marcar a reunião')
+    form.get_by_text('Enviar lista',exact=True).click()
+    tick=p.locator('#messages .checklist input').first
+    tick.check()
+    expect(p.locator('#messages .part-count')).to_have_text('1 / 2')
+    expect(p.locator('#send textarea')).to_have_value('')
+    viewer=crew.viewer.open(browser,width,errors)
+    viewer.goto(url)
+    viewer.click('.dock [data-view=chat]' if width<=860 else 'aside [data-channel]')
+    expect(viewer.locator('.checklist input').first).to_be_disabled()
+    expect(viewer.locator('#send')).to_be_hidden()
+    p.locator('#send textarea').fill('@editor Vamos planejar?')
+    p.locator('#send textarea').press('Enter')
+    expect(p.locator('#messages')).to_contain_text('Vamos planejar?')
+    mid=admin.send('state')['messages'][-1]['id']
+    questions=[dict(label="Incluir testes?",type="yesno"),
+               dict(label="Qual a prioridade?",type="select",options=["Alta","Normal"]),
+               dict(label="Quais telas?",type="checks",options=["Busca","Perfil"]),
+               dict(label="Onde testar?",type="multi",options=["Celular","Desktop"]),
+               dict(label="O que preservar?",type="text")]
+    ask=call(url,crew.token,'send',text='Vamos fechar o plano?',questions=questions,replyTo=mid,requestId="perguntas")["message"]
+    expect(form).to_be_visible()
+    expect(form.locator('legend')).to_have_count(5)
+    expect(viewer.locator('dialog')).not_to_be_visible()
+    assert not p.evaluate(OVERFLOW)
+    form.get_by_text("Enviar respostas").click()
+    expect(form.locator('.field-error:visible')).to_have_count(5)
+    form.get_by_text("Não",exact=True).click()
+    form.locator('select').select_option('Alta')
+    form.get_by_text("Busca",exact=True).click()
+    form.get_by_text('Celular',exact=True).click()
+    form.get_by_text('Desktop',exact=True).click()
+    form.locator('input[maxlength="120"]').fill("Manter a busca no topo")
+    form.get_by_text("Mais tarde").click()
+    expect(form).not_to_be_visible()
+    assert not call(url,crew.token,'inbox')['messages']
+    p.locator('#messages .part-button').click()
+    expect(form.locator('input[maxlength="120"]')).to_have_value("Manter a busca no topo")
+    expect(form.locator('select')).to_have_value("Alta")
+    expect(form.locator('input[type=radio]').last).to_be_checked()
+    assert not p.evaluate(OVERFLOW)
+    form.get_by_text("Enviar respostas").click()
+    expect(p.locator('#messages .part-button')).to_have_text("Respondido")
+    items=call(url,crew.token,'wakeup')['mentions']
+    assert len(items)==1 and items[0]["replyTo"]==ask and items[0]["part"]["answers"]==[False,'Alta',['Busca'],['Celular','Desktop'],'Manter a busca no topo']
+    expect(viewer.locator('#messages')).to_contain_text("Manter a busca no topo")
+    assert not p.evaluate(OVERFLOW)
+    p.locator('#send textarea').fill("Confira o anexo")
+    payload=p.evaluate("""()=>{const canvas=document.createElement('canvas');canvas.width=400;canvas.height=200;
+        const c=canvas.getContext('2d');c.fillStyle='#ffda47';c.fillRect(0,0,400,200);
+        c.fillStyle='#282720';c.font='28px sans-serif';c.fillText('Proposta',40,100);return canvas.toDataURL('image/jpeg').split(',')[1]}""")
+    p.locator('#chatImage').set_input_files(dict(name='tela.jpg',mimeType='image/jpeg',buffer=base64.b64decode(payload)))
+    expect(form.locator('.preview-picture')).to_be_visible()
+    form.locator('.decide .main').click()
+    thumb=p.locator('#messages .chat-image img')
+    expect(thumb).to_be_visible()
+    expect(thumb).to_have_js_property("naturalWidth",400)
+    thumb.click()
+    expect(form.locator('.zoom-picture')).to_be_visible()
+    assert not p.evaluate(OVERFLOW)
+    p.keyboard.press('Escape')
+    expect(form).not_to_be_visible()
+    p.evaluate("()=>{navigator.mediaDevices.getUserMedia=async()=>{throw new DOMException('Denied','NotAllowedError')}}")
+    p.click('#recordAudio')
+    expect(form.locator('.voice-status')).to_contain_text('Sem acesso')
+    p.click('#close')
+    # Synthetic local audio. Block model downloads in this offline scenario.
+    p.route("**/api/voice/model",lambda route:route.fulfill(status=503,body=""))
+    p.evaluate("""()=>{
+        window.tracks=[]
+        navigator.mediaDevices.getUserMedia=async()=>{
+          const ctx=new AudioContext(),dst=ctx.createMediaStreamDestination(),osc=ctx.createOscillator()
+          await ctx.resume()
+          osc.connect(dst)
+          osc.start()
+          tracks.push(...dst.stream.getTracks())
+          return dst.stream
+        }
+    }""")
+    p.click('#recordAudio')
+    expect(form.locator('#stopAudio')).to_be_visible()
+    p.keyboard.press('Escape')
+    expect(form).not_to_be_visible()
+    p.wait_for_function("()=>window.tracks.length>0 && window.tracks.every(t=>t.readyState==='ended')")
+    p.click('#recordAudio')
+    expect(form.locator('#stopAudio')).to_be_visible()
+    p.wait_for_timeout(600)
+    p.click('#stopAudio')
+    expect(form.locator('.voice-status')).to_contain_text('Transcrição indisponível',timeout=15000)
+    assert p.evaluate("tracks.every(t=>t.readyState==='ended')")
+    assert not p.evaluate(OVERFLOW)
+    form.locator('textarea').fill("Legenda após a gravação")
+    assert len(admin.send('state')['messages'])==5
+    form.get_by_text('Enviar áudio',exact=True).click()
+    expect(p.locator('#messages .chat-audio')).to_be_visible()
+    expect(viewer.locator('#messages')).to_contain_text('Legenda após a gravação')
+    assert len(admin.send('state')['messages'])==6
+    assert not errors,errors
+    p.context.close()
+    viewer.context.close()
+    print('OK chat',width,flush=True)
 
 
 def talk(browser,url,width):
@@ -3816,6 +3937,246 @@ def evidence(browser,url,width):
     print("OK evidence",width,"seconds",round(time.monotonic()-started,2))
 
 
+def guide(browser,url,width):
+    errors=[]
+    ctx=browser.new_context(viewport=dict(width=width,height=850),reduced_motion="reduce")
+    p=ctx.new_page()
+    p.set_default_timeout(5000)
+    p.on("pageerror",lambda e: errors.append(str(e)))
+    p.goto(url)
+    p.fill("#username","Ana")
+    p.fill("#password","test-account-only")
+    p.click("#enter")
+    g=p.locator("#guide")
+    def step(index):
+        btn=g.locator("nav button").nth(index)
+        btn.click()
+        expect(btn).to_have_attribute("aria-current","step")
+        assert g.locator("dialog").evaluate("d=>d.scrollWidth===d.clientWidth")
+    def click(text):
+        g.get_by_role("button",name=text,exact=True).click()
+    def state():
+        return ctx.request.get(url+"/api/state").json()
+    def reopen():
+        if width<=860:p.click("#menu")
+        p.click("#openProfile")
+        p.get_by_role("button",name="Primeiros passos").click()
+        expect(g.locator("dialog")).to_be_visible()
+    expect(g.locator("h1")).to_contain_text("Seu time")
+    assert "#guide" not in p.url
+    before=state()
+    writes=[]
+    p.on("request",lambda r:writes.append(r.method) if r.method!="GET" else None)
+    p.keyboard.press("ArrowRight")
+    expect(g.locator("h1")).to_contain_text("Escolha o projeto")
+    click("Ver agentes")
+    box=g.locator("select")
+    box.select_option("3")
+    expect(g.locator(".sample")).to_contain_text("conferir a lista")
+    click("Conexão e permissões")
+    expect(g.locator(".sample")).to_contain_text("Cole uma vez")
+    p.keyboard.press("Escape")
+    expect(g.locator("select")).to_have_value("3")
+    click("Ver T3 Code")
+    click("Simular conexão")
+    assert g.locator("input[readonly]").count()==2
+    g.locator("input[type=checkbox]").uncheck()
+    click("Simular teste")
+    expect(g.locator(".article")).to_contain_text("apenas neste projeto")
+    box.select_option("2")
+    expect(g.locator(".sample")).to_contain_text("custo")
+    click("Ver Malinois")
+    click("Ver a missão de exemplo")
+    g.locator("summary").click()
+    message=json.loads(g.locator("pre").text_content())
+    assert message["type"]=="mission.submit" and message["protocolVersion"]=="1.0"
+    assert message["payload"]["requestedMode"]=="plan"
+    assert "Ana" not in str(message)
+    click("Praticar")
+    click("Criar tarefa")
+    click("Simular entrega")
+    expect(g.locator(".sample")).to_contain_text("10 de 12")
+    expect(g.get_by_role("button",name="Aprovar e concluir")).to_have_count(0)
+    click("Pedir ajuste")
+    click("Ver quadro")
+    expect(g).to_have_count(0)
+    p.reload()
+    expect(p.locator("#shell")).to_be_visible()
+    expect(g).to_have_count(0)
+    reopen()
+    expect(g.locator(".sample")).to_contain_text("Faltaram dois")
+    click("Simular correção")
+    expect(g.locator(".sample")).to_contain_text("12 de 12")
+    click("Aprovar e concluir")
+    expect(g.locator(".sample")).to_contain_text("Concluído")
+    click("Ver o quadro")
+    expect(g).to_have_count(0)
+    expect(p.locator("#board")).to_be_visible()
+    assert not writes,writes
+    after=state()
+    for key in ["revision","tasks","bots","messages","t3"]:
+        assert before.get(key)==after.get(key),key
+    reopen()
+    expect(g.locator("h1")).to_contain_text("Seu time")
+    step(1)
+    click("Novo projeto")
+    expect(p.locator("#detail-title")).to_have_text("Novo projeto")
+    p.click("#close")
+    reopen()
+    click("Abrir Acessos")
+    expect(p.locator("#shell")).to_have_attribute("data-view","access")
+    reopen()
+    step(2)
+    click("Conexão e permissões")
+    click("Abrir Agentes")
+    expect(p.locator("#shell")).to_have_attribute("data-view","agents")
+    reopen()
+    step(3)
+    click("Abrir Integrações")
+    expect(p.locator("#detail-title")).to_have_text("Conectar T3 Code")
+    p.click("#close")
+    assert not writes,writes
+    # Exercise the already connected path with a loopback T3 endpoint.
+    assert ctx.request.post(url+"/api/t3",data=dict(action="connect",
+        url=f"http://127.0.0.1:{mock.server_port}/t3code/mcp",token=Provider.pairing_code)).ok
+    p.reload()
+    expect(p.locator("#shell")).to_be_visible()
+    reopen()
+    expect(g.locator("h1")).to_contain_text("T3 Code está conectado")
+    click("Abrir permissões do T3")
+    expect(p.locator("#detail-title")).to_have_text("Permissões de bots")
+    p.click("#close")
+    assert not writes,writes
+    for role,proposals in (("viewer",False),("member",False),("member",True)):
+        code=ctx.request.post(url+"/api/invite",data=dict(role=role,proposals=proposals)).json()["code"]
+        guest=browser.new_page(viewport=dict(width=width,height=850))
+        guest.set_default_timeout(5000)
+        guest.on("pageerror",lambda e:errors.append(str(e)))
+        guest.goto(url+"/#invite="+code)
+        guest.fill("#username",role+str(int(proposals)))
+        guest.fill("#password","test-guest-only")
+        guest.click("#enter")
+        tour=guest.locator("#guide")
+        expect(tour.locator("h1")).to_contain_text("Seu time")
+        tour.locator("nav button").nth(1).click()
+        expect(tour.locator(".micro")).to_contain_text("observador" if role=="viewer" else "membro")
+        expect(tour.get_by_text("Abrir Acessos")).to_have_count(0)
+        tour.locator("nav button").nth(2).click()
+        tour.get_by_text("Conexão e permissões").click()
+        expect(tour.locator(".desc")).to_contain_text("Solicitar bot" if proposals else "administrador")
+        tour.locator("nav button").nth(3).click()
+        expect(tour.get_by_text("Abrir Integrações")).to_have_count(0)
+        tour.locator("nav button").nth(5).click()
+        if role=="viewer":expect(tour.get_by_text("Ver tarefa",exact=True)).to_be_visible()
+        guest.keyboard.press("Escape")
+        expect(tour).to_have_count(0)
+        guest.close()
+    ctx.close()
+    assert not errors,errors
+    print("OK guia",width)
+
+
+def openbot(browser,url,width):
+    errors=[]
+    admin=Person(url,"Lia")
+    p=admin.open(browser,width,errors)
+    ctx=p.context
+    ctx.grant_permissions(["clipboard-read","clipboard-write"],origin=url)
+    p.goto(url)
+    visit(p,"agents")
+    def click(name):
+        p.get_by_role("button",name=name,exact=True).click()
+    click("+ Conectar bot")
+    provider(p,"OpenBot")
+    assert not p.evaluate(OVERFLOW)
+    p.get_by_label("Nome de exibição").fill("Editor")
+    click("Criar e copiar configuração")
+    status=p.locator("#botContact")
+    expect(p.locator("dialog")).to_contain_text("Configuração copiada")
+    expect(p.get_by_role("link",name="Abrir OpenBot",exact=True)).to_have_attribute("href","https://openbot.run/app")
+    text=p.evaluate("navigator.clipboard.readText()")
+    assert text==p.locator("dialog pre.promptBox").text_content()
+    for part in ["maracuja-editor",url+"/mcp","OAuth 2.1","maracuja_wakeup","contextLimit=6",
+                 "openbot.list_routines","openbot.create_webhook_routine","openbot.update_webhook_routine",
+                 "signal.openbot.run","hooks.openbot.run","webhookTicket","mention.created",
+                 url+"/hooks/openbot/pair","confirmWebhook","webhookConfirmed","m-editor-ID"]:
+        assert part in text,part
+    assert "mar_" not in text and "maracuja_register_wake" not in text
+    routine=text.split("\n\n")[-1]
+    assert "maracuja-editor" in routine and "m-editor-ID" in routine
+    assert routine.index("confirmWebhook")<routine.index("pendingCount")
+    assert "webhookTicket" not in routine and "openbot.create_webhook_routine" not in routine
+    assert "encerre sem responder" not in text
+    assert not p.evaluate(OVERFLOW)
+    p.get_by_text("Ver configuração",exact=True).click()
+    assert not p.evaluate(OVERFLOW)
+    assert not admin.send("state")["bots"][0]["pairing"]
+    # A real local consent page. Nothing is sent to OpenBot or a public callback.
+    uri=url+"/mock-return"
+    client=browser.new_context()
+    cid=client.request.post(url+"/oauth/register",data=dict(client_name="OpenBot",redirect_uris=[uri])).json()["client_id"]
+    verifier="local-only-code-verifier-0123456789-abcdefghijk"
+    challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    auth=dict(client_id=cid,redirect_uri=uri,response_type="code",code_challenge=challenge,
+              code_challenge_method="S256",state="from-test",resource=url+"/mcp")
+    oauth=ctx.new_page()
+    oauth.set_default_timeout(5000)
+    oauth.on("pageerror",lambda e:errors.append(str(e)))
+    oauth.route(uri+"*",lambda r:r.fulfill(status=200,body="ok"))
+    oauth.goto(url+"/oauth/authorize?"+urllib.parse.urlencode(auth))
+    expect(oauth.get_by_label("Qual bot autorizar?")).to_have_value("editor")
+    expect(oauth.get_by_label("Permitir respostas automáticas pelo OpenBot")).to_be_checked()
+    assert not oauth.evaluate(OVERFLOW)
+    box=oauth.locator(".oauthCard").bounding_box()
+    assert abs(box["x"]+box["width"]/2-width/2)<2
+    assert oauth.get_by_label("Qual bot autorizar?").bounding_box()["width"]>=box["width"]-66
+    expect(oauth.get_by_role("button",name="Autorizar conexão")).to_be_in_viewport(ratio=1)
+    oauth.get_by_role("button",name="Autorizar conexão").click()
+    oauth.wait_for_url(uri+"*")
+    code=parse_qs(urllib.parse.urlparse(oauth.url).query)["code"][0]
+    exchange=client.request.post(url+"/oauth/token",form=dict(grant_type="authorization_code",code=code,
+                               redirect_uri=uri,client_id=cid,code_verifier=verifier,resource=url+"/mcp"))
+    token=exchange.json()["access_token"]
+    client.close()
+    oauth.close()
+    assert call(url,token,"wakeup",contextLimit=6)["pendingCount"]==0
+    ticket=call(url,token,"members")["webhookTicket"]
+    expect(status).to_contain_text("Aguardando o pareamento")
+    assert ticket not in text and token not in text
+    req=urllib.request.Request(url+"/hooks/openbot/pair",json.dumps(dict(url=mock.hook,key="whsec_"+"A"*43+"=")).encode(),
+                               {"Authorization":"Bearer "+ticket,"Content-Type":"application/json"})
+    with urllib.request.urlopen(req,timeout=5) as response:
+        assert json.load(response)["waitingForMcp"]
+    expect(status).to_contain_text("aguardando confirmação pelo MCP")
+    name,packet=mock.calls[-1]
+    assert name=="webhook"
+    assert call(url,token,"members",confirmWebhook=packet["body"]["data"]["challenge"])["webhookConfirmed"]
+    expect(status).to_contain_text("Teste confirmado por @editor")
+    expect(p.get_by_text("Mencione @editor no canal para conferir a resposta no fio.")).to_be_visible()
+    expect(p.get_by_text("Configuração copiada.",exact=False)).not_to_be_visible()
+    assert not p.evaluate(OVERFLOW)
+    click("Concluir")
+    # Existing OAuth login without a route: one copy opens the signed window again.
+    admin.post("bots/openbot",action="disable",handle="editor")
+    click("Gerenciar")
+    click("Parear e copiar")
+    expect(status).to_contain_text("Aguardando o pareamento")
+    assert call(url,token,"members")["webhookTicket"]!=ticket
+    assert p.evaluate("navigator.clipboard.readText()")==text
+    # If the browser refuses clipboard access, expose the same text without reissuing a ticket.
+    active=call(url,token,"members")["webhookTicket"]
+    p.evaluate("Object.defineProperty(navigator,'clipboard',{value:undefined,configurable:true})")
+    click("Copiar novamente")
+    expect(p.locator("dialog")).to_contain_text("O navegador bloqueou a cópia")
+    expect(p.locator("dialog pre.promptBox")).to_be_visible()
+    assert p.evaluate("getSelection().toString()")==text
+    assert call(url,token,"members")["webhookTicket"]==active
+    assert not p.evaluate(OVERFLOW)
+    assert not errors,errors
+    ctx.close()
+    print("OK openbot",width)
+
+
 def requests(browser,url,width):
     errors=[]
     admin=Person(url,"Lia")
@@ -4205,7 +4566,7 @@ else:
             process.wait()
 
 
-scenes={scene.__name__:scene for scene in (requests,evidence,collective,native,strips,lanes,holders,window,sheet,decision,mentions,squads,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
+scenes={scene.__name__:scene for scene in (guide,openbot,requests,evidence,collective,native,strips,lanes,holders,window,sheet,decision,mentions,squads,chat_parts,talk,replies,tones,typing,elsewhere,working,motion,fruits,pages,details,github,entrance,run)}
 widths=[int(arg) for arg in sys.argv[1:] if arg.isdigit()] or [1440,820,390]
 chosen=[scenes[arg] for arg in sys.argv[1:] if not arg.isdigit()] or list(scenes.values())
 with http.server.ThreadingHTTPServer(("127.0.0.1",0),Provider) as mock, sync_playwright() as pw:

@@ -82,7 +82,6 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
     mentions::init(&tx)?;
     github::init(&tx)?;
     t3::init(&tx)?;
-    bots::purge_revoked(&tx)?;
     let has_author: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='author')",
         [],
@@ -91,6 +90,8 @@ pub fn init(db: &mut Connection) -> rusqlite::Result<()> {
     if !has_author {
         tx.execute_batch("ALTER TABLE messages ADD COLUMN author TEXT NOT NULL DEFAULT 'Local'; UPDATE messages SET author='Atlas' WHERE bot=1;")?;
     }
+    chat::init(&tx)?;
+    bots::purge_revoked(&tx)?;
     if revision(&tx, 1)? == 0 && env::var("MARACUJA_EMPTY").as_deref() != Ok("1") {
         for (title, status, tag) in [
             ("Definir a linguagem visual do workspace", "done", "Design"),
@@ -237,6 +238,7 @@ fn snapshot(db: &Connection, cache: &Cache, pid: i64, channel: i64) -> Result<Ar
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     messages.reverse();
+    chat::enrich(db, &mut messages)?;
     // One indexed range scan for all visible receipts, including replies outside the window.
     if let Some(first) = messages.first().and_then(|m| m["id"].as_i64()) {
         let mut receipts = db.prepare_cached(
@@ -320,10 +322,11 @@ pub(crate) fn conversation(db: &Connection, pid: i64, since: i64, id: i64) -> Re
         FROM thread JOIN messages m USING(id) LEFT JOIN bot_replies r ON r.message=m.id
         WHERE m.pid=?2 AND m.id>?3 AND m.channel_id=?4 ORDER BY depth DESC",
     )?;
-    let messages = stmt.query_map([id,pid,since,channel], |r| Ok(json!({
+    let mut messages = stmt.query_map([id,pid,since,channel], |r| Ok(json!({
         "id":r.get::<_,i64>(0)?, "author":r.get::<_,String>(1)?, "bot":r.get::<_,bool>(2)?,
         "text":r.get::<_,String>(3)?, "created":r.get::<_,i64>(4)?, "replyTo":r.get::<_,Option<i64>>(5)?
     })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    chat::enrich(db, &mut messages)?;
     if messages.is_empty() {
         return Err(Error(404, "Mensagem indisponível."));
     }

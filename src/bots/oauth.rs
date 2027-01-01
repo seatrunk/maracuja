@@ -447,7 +447,7 @@ pub async fn inspect(
                 }
                 let raw_bots = db
                     .prepare_cached(
-                        "SELECT b.rowid,b.handle,b.platform,b.board,b.phase,n.name,b.seen IS NULL
+                        "SELECT b.rowid,b.handle,b.platform,b.board,b.phase,n.name,b.seen IS NULL,b.owner=?3
                          FROM bots b LEFT JOIN bot_display_names n USING(handle)
                          WHERE b.pid=?1 AND b.phase IN ('active','ready') AND (?2 OR b.owner=?3)
                          ORDER BY (b.seen IS NULL) DESC, b.rowid DESC",
@@ -461,11 +461,12 @@ pub async fn inspect(
                             r.get::<_, String>(4)?,
                             r.get::<_, Option<String>>(5)?,
                             r.get::<_, bool>(6)?,
+                            r.get::<_, bool>(7)?,
                         ))
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 let mut bots = Vec::with_capacity(raw_bots.len());
-                for (rowid, handle, platform, board, phase, display_name, unconnected) in raw_bots {
+                for (rowid, handle, platform, board, phase, display_name, unconnected, own) in raw_bots {
                     if unconnected
                         && best_unconnected
                             .as_ref()
@@ -476,6 +477,7 @@ pub async fn inspect(
                     bots.push(json!({
                         "handle": handle,
                         "platform": platform,
+                        "canPair": platform != "OpenBot" || own && webhook::available(db, &handle)?,
                         "board": board,
                         "phase": phase,
                         "displayName": display_name,
@@ -574,6 +576,7 @@ pub async fn decision(
 
             let create_new = d.mode.as_deref() == Some("new");
             let mut mutated = false;
+            let mut allow_wake = d.allow_wake.unwrap_or(false);
             if create_new {
                 if !u.admin {
                     return Err(Error(
@@ -634,14 +637,14 @@ pub async fn decision(
                 bump(&tx, pid)?;
                 mutated = true;
             } else {
-                let row: Option<(i64, String)> = tx
+                let row: Option<(i64, String, String)> = tx
                     .query_row(
-                        "SELECT owner,phase FROM bots WHERE pid=? AND handle=?",
+                        "SELECT owner,phase,platform FROM bots WHERE pid=? AND handle=?",
                         params![pid, raw_handle],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()?;
-                let Some((owner, phase)) = row else {
+                let Some((owner, phase, platform)) = row else {
                     return Err(Error(404, "Bot não encontrado neste projeto."));
                 };
                 if !matches!(phase.as_str(), "active" | "ready") {
@@ -650,9 +653,11 @@ pub async fn decision(
                 if !u.admin && owner != u.id {
                     return Err(Error(403, "Você só pode autorizar seus próprios bots."));
                 }
+                if platform == "OpenBot" {
+                    allow_wake = allow_wake && owner == u.id && webhook::available(&tx, &raw_handle)?;
+                }
             }
 
-            let allow_wake = d.allow_wake.unwrap_or(false);
             let raw_code = auth::random();
             let code_hash = auth::digest(&raw_code);
             tx.execute(
@@ -909,14 +914,14 @@ pub async fn token(State(app): State<App>, h: HeaderMap, body: Bytes) -> Respons
             let pid = stored.pid;
             let handle = stored.handle;
             let allow_wake = stored.allow_wake;
-            let current_phase: Option<(String, bool)> = tx
+            let current_phase: Option<(String, bool, String)> = tx
                 .query_row(
-                    "SELECT phase,token IS NOT NULL FROM bots WHERE handle=? AND pid=?",
+                    "SELECT phase,token IS NOT NULL,platform FROM bots WHERE handle=? AND pid=?",
                     params![handle, pid],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let Some((phase, had_token)) = current_phase else {
+            let Some((phase, had_token, platform)) = current_phase else {
                 tx.commit()?;
                 return Ok(Err(("invalid_grant", "Bot não encontrado.")));
             };
@@ -963,7 +968,14 @@ pub async fn token(State(app): State<App>, h: HeaderMap, body: Bytes) -> Respons
                     params![token_hash, pid, handle],
                 )?;
             }
-            if allow_wake {
+            // Only a completed code exchange can offer the signed OpenBot ticket.
+            // Use the selected bot's platform, never the OAuth client's display name.
+            if platform == "OpenBot" {
+                tx.execute("DELETE FROM wake_pairing WHERE handle=?", [&handle])?;
+                if allow_wake {
+                    webhook::prepare(&tx, &handle)?;
+                }
+            } else if allow_wake {
                 tx.execute(
                     "INSERT OR REPLACE INTO wake_pairing(handle,expires,pending) VALUES(?,?,0)",
                     params![handle, now() + WAKE_WINDOW_MS],

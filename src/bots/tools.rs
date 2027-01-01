@@ -89,8 +89,17 @@ fn schemas(board: bool) -> Vec<Value> {
     );
     add(
         "maracuja_send",
-        "Publique no canal indicado ou no padrão. Use @nome para mencionar e replyTo para responder no canal original.",
-        json!({"text":text,"replyTo":mid,"channelId":mid}),
+        "Publique no canal. Use @nome para mencionar e replyTo para responder. Para planejar, envie questions em resposta a uma pessoa. Ela recebe um formulário e as respostas voltam no mesmo fio, visíveis no canal. Para uma lista compartilhada use checklist. Não combine os dois. Nunca solicite segredos.",
+        json!({"text":text,"replyTo":mid,"channelId":mid,
+            "checklist":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"string","minLength":1,"maxLength":100}},
+            "questions":{"type":"array","minItems":1,"maxItems":5,
+                "items":{"type":"object","additionalProperties":false,"required":["label","type"],"properties":{
+                    "label":{"type":"string","minLength":1,"maxLength":80},
+                    "type":{"type":"string","enum":["yesno","select","checks","multi","text"]},
+                    "options":{"type":"array","minItems":2,"maxItems":8,"description":"Somente para select (uma opção), checks (caixas) ou multi (lista suspensa).","items":{"type":"string","minLength":1,"maxLength":48}}
+                }}
+            }
+        }),
         &["text"],
         true,
     );
@@ -193,6 +202,7 @@ fn messages(
         "created":r.get::<_,u64>(4)?,"task":r.get::<_,Option<String>>(5)?,"replyTo":r.get::<_,Option<i64>>(6)?,
         "channelId":r.get::<_,i64>(7)?,"channel":r.get::<_,String>(8)?
     })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    chat::enrich(db, &mut rows)?;
     if direction == "DESC" {
         rows.reverse()
     }
@@ -350,6 +360,8 @@ fn wakeup(db: &Connection, bot: &Bot, a: &Value) -> Result<(Value, bool)> {
         }));
     }
 
+    chat::enrich(db, &mut mentions)?;
+
     // Mark identity checked on wakeup too (replaces mandatory maracuja_members check)
     db.execute(
         "INSERT INTO bot_identity_checks(handle,checked) VALUES(?,?)
@@ -430,7 +442,17 @@ fn validate(schema: &Value, args: &Value) -> Result<()> {
                     return Err(invalid());
                 }
                 for item in items {
-                    validate(&spec["items"], item)?;
+                    if spec["items"]["type"] == "string" {
+                        let s = item.as_str().ok_or_else(invalid)?;
+                        if s.trim().is_empty()
+                            || s.chars().count()
+                                > spec["items"]["maxLength"].as_u64().unwrap_or(96) as usize
+                        {
+                            return Err(invalid());
+                        }
+                    } else {
+                        validate(&spec["items"], item)?;
+                    }
                 }
             }
             Some("integer")
@@ -555,6 +577,7 @@ fn write(db: &Connection, bot: &Bot, name: &str, a: &Value) -> Result<Value> {
             board::link_reply(db, mid, id)?;
             ack(id)?;
         }
+        chat::bot_part(db, mid, parent, a)?;
         address(db, mid, text, Some(key), false)?;
         return Ok(json!({"message":mid}));
     }
