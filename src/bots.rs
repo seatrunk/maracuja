@@ -511,6 +511,8 @@ fn apply_change(
                 | "Gemini"
                 | "Meta Muse"
                 | "OpenRouter"
+                | "DeepSeek"
+                | "Qwen"
                 | "LLM"
                 | "Claude Code"
                 | "Codex"

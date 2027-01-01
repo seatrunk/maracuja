@@ -600,6 +600,8 @@ pub async fn decision(
                                 | "Gemini"
                                 | "Meta Muse"
                                 | "OpenRouter"
+                                | "DeepSeek"
+                                | "Qwen"
                                 | "LLM"
                                 | "Claude Code"
                                 | "Codex"
