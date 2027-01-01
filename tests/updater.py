@@ -20,6 +20,60 @@ OLD = Path(os.environ.get("PREVIOUS_BINARY", NEW))
 HOST = "maracuja.test"
 
 
+class PublicRepository(unittest.TestCase):
+    def test_anonymous_https_only(self):
+        self.assertEqual(u.REPO, "https://github.com/seatrunk/maracuja.git")
+        with patch.object(u.subprocess, "check_output", return_value=b"a"*64 + b"\trefs/heads/main\n") as run:
+            self.assertEqual(u.head(), "a"*64)
+        cmd, = run.call_args.args
+        env = run.call_args.kwargs["env"]
+        self.assertEqual(cmd[-4:], ["ls-remote", "--exit-code", u.REPO, u.MAIN])
+        for setting in ("credential.helper=", "http.followRedirects=false", "http.sslVerify=true"):
+            self.assertIn(setting, cmd)
+        self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "https")
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], "/dev/null")
+        self.assertEqual(env["HOME"], "/dev/null")
+        self.assertNotIn("GIT_SSH_COMMAND", env)
+        self.assertNotIn("SSH_AUTH_SOCK", env)
+
+    def test_install_has_no_keys_or_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with (patch.multiple(u, ETC=root, STATE=root/"state", UNITS=root, BIN=root/"app"),
+                  patch.object(u, "current"), patch.object(u, "probe") as probe,
+                  patch.object(u.sys.stdin, "isatty", return_value=True),
+                  patch.object(u.os, "uname") as platform, patch.object(u.shutil, "which", return_value=True) as which,
+                  patch.object(u.subprocess, "run") as run, patch("builtins.input", side_effect=AssertionError)):
+                platform.return_value.machine = "x86_64"
+                u.install()
+                probe.assert_called_once()
+                self.assertEqual((root/"auto_update.py").read_bytes(), Path(u.__file__).read_bytes())
+                self.assertEqual((root/"maracuja-update.service").read_bytes(), u.SERVICE)
+                self.assertEqual((root/"maracuja-update.timer").read_bytes(), u.TIMER)
+                self.assertFalse(any((root/"state").iterdir()))
+                self.assertFalse(any(root.glob("update_*")))
+                self.assertTrue(all(c.args[0][0] == "systemctl" for c in run.call_args_list))
+                self.assertFalse(any(c.args[0].startswith("ssh") for c in which.call_args_list))
+
+    def test_cannot_read_stops_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            existing = root/"auto_update.py"
+            existing.write_bytes(b"previous")
+            with (patch.multiple(u, ETC=root, STATE=root/"state", UNITS=root, BIN=root/"app"),
+                  patch.object(u, "current"), patch.object(u, "probe", side_effect=RuntimeError("no fetch")),
+                  patch.object(u.sys.stdin, "isatty", return_value=True),
+                  patch.object(u.os, "uname") as platform, patch.object(u.shutil, "which", return_value=True),
+                  patch.object(u.subprocess, "run") as run):
+                platform.return_value.machine = "x86_64"
+                with self.assertRaisesRegex(RuntimeError, "no fetch"):
+                    u.install()
+                self.assertEqual(existing.read_bytes(), b"previous")
+                run.assert_not_called()
+
+
 class Updater(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -28,7 +82,7 @@ class Updater(unittest.TestCase):
         self.repo = root / "remote"
         paths = patch.multiple(u, ETC=root / "etc", STATE=root / "state",
                                DATA=root / "data", BIN=root / "bin", PORT=0,
-                               REPO=self.repo.as_uri(), service=self.service)
+                               REPO=self.repo.as_uri(), GIT_PROTOCOL="file", service=self.service)
         paths.start()
         self.addCleanup(paths.stop)
         u.ETC.mkdir()
@@ -123,6 +177,12 @@ class Updater(unittest.TestCase):
                 u.check()
             build.assert_not_called()
             publish("99.0.0")
+            with patch.object(u, "activate") as activate:
+                prior = u.git("--git-dir=repo.git", "rev-parse", u.MAIN)
+                self.assertEqual(u.probe(), (u.head(), "99.0.0"))
+                self.assertEqual(prior, u.git("--git-dir=repo.git", "rev-parse", u.MAIN))
+                activate.assert_not_called()
+                build.assert_not_called()
             build.side_effect = RuntimeError("build failed")
             with self.assertRaisesRegex(RuntimeError, "build failed"):
                 u.check()

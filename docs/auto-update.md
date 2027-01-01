@@ -1,6 +1,6 @@
 # Atualizações automáticas na VPS
 
-Para a instalação padrão do Maracujá com uma conta criada, Ubuntu 24.04 x86_64 e systemd. O timer consulta a `main` do repositório `seatrunk/maracuja` a cada cinco minutos. A primeira consulta ocorre cerca de 30 segundos após a ativação. Não há porta nova, alteração do Caddy ou dependência do GitHub Actions.
+Para a instalação padrão do Maracujá com uma conta criada, Ubuntu 24.04 x86_64 e systemd. O timer consulta a `main` do repositório público `seatrunk/maracuja` por HTTPS anônimo a cada cinco minutos. A primeira consulta ocorre cerca de 30 segundos após a ativação. Não há porta nova, alteração do Caddy ou dependência do GitHub Actions.
 
 ## Ativar uma vez
 
@@ -8,13 +8,21 @@ Na VPS, use a raiz do projeto ou a pasta extraída do pacote do atualizador.
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y git openssh-client ca-certificates curl build-essential
+sudo apt-get install -y git ca-certificates curl build-essential
 sudo python3 -I deploy/auto_update.py install
 ```
 
-Copie a linha pública `ssh-ed25519 ... maracuja-vps` para [Deploy keys do Maracujá](https://github.com/seatrunk/maracuja/settings/keys/new). Use o título `maracuja-vps`, deixe **Allow write access** desmarcado e salve. Volte ao terminal e pressione Enter. O instalador verifica a leitura antes de habilitar o timer. Se repetir a instalação, ele reutiliza a chave existente. A chave privada fica em `/etc/maracuja/update_ed25519`.
+O instalador testa a leitura e o download da `main` em um diretório temporário antes de ativar o timer. O servidor precisa de saída HTTPS para o GitHub, Rust e crates.io. A consulta Git não usa SSH, tokens, credenciais do usuário nem redirecionamentos HTTP. Se o repositório deixar de ser público, a consulta falha sem tentar outro meio de autenticação.
 
-É necessário acesso de saída a github.com pela porta SSH 22 e a Rust e crates.io via HTTPS. A chave pública do host GitHub está fixada no instalador. Em caso de rotação, confirme a [chave oficial](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) antes de atualizar o instalador.
+### Migrar uma instalação com chave de leitura
+
+O atualizador é instalado separadamente. Faça uma cópia protegida de `/opt/maracuja/auto_update.py` e confira a versão da aplicação e a da `main` antes de reinstalar. Com o timer ativo, uma versão estável superior pode ser publicada automaticamente. Se houver versão pendente, siga o procedimento de manutenção antes de prosseguir.
+
+1. Execute o instalador acima a partir do código revisado. Se o timer estava pausado, lembre que o instalador o habilita.
+2. Execute `sudo python3 -I /opt/maracuja/auto_update.py probe`. O teste lê a referência, baixa o código em cache temporário e informa commit e versão. Ele não compila nem troca o aplicativo. Confira também um ciclo normal nos logs do serviço.
+3. Compare a impressão de `sudo ssh-keygen -lf /etc/maracuja/update_ed25519.pub` com a chave de leitura nas configurações de deploy do repositório. Só depois de confirmar a correspondência e o funcionamento por HTTPS, revogue a chave exclusiva do atualizador e retire o par antigo e o arquivo dedicado `/var/lib/maracuja-updater/known_hosts`. Preserve as chaves de acesso à VPS.
+
+Antes da revogação, é possível restaurar a cópia protegida do atualizador. Depois dela, use uma versão revisada com HTTPS. O transporte com validação TLS não substitui a revisão de código nem autentica uma assinatura de release.
 
 ## Publicar uma versão
 
