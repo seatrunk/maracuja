@@ -19,10 +19,9 @@ DATA = Path("/var/lib/maracuja")
 STATE = Path("/var/lib/maracuja-updater")
 UNITS = Path("/etc/systemd/system")
 PORT = 8713
-REPO = "git@github.com:seatrunk/maracuja.git"
+REPO = "https://github.com/seatrunk/maracuja.git"
+GIT_PROTOCOL = "https"
 MAIN = "refs/heads/main"
-# https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
-HOST_KEY = b"github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
 SERVICE = b"""[Unit]
 Description=Check for Maracuja releases
 After=network-online.target maracuja.service
@@ -77,14 +76,14 @@ def replace(path, content, mode=0o600):
             tmp.unlink(missing_ok=True)
 
 
-def git(*args):
-    ssh = ("ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "
-           "-o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=12 "
-           f"-o UserKnownHostsFile={STATE}/known_hosts -i {ETC}/update_ed25519")
+def git(*args, state=None):
     return subprocess.check_output(
-        ["git", *args], cwd=STATE, timeout=90,
-        env=dict(PATH="/usr/bin:/bin", HOME=str(STATE), GIT_CONFIG_NOSYSTEM="1",
-                 GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND=ssh))
+        ["git", "-c", "credential.helper=", "-c", "http.extraHeader=",
+         "-c", "http.followRedirects=false", "-c", "http.sslVerify=true",
+         "-c", "core.hooksPath=/dev/null", *args], cwd=state or STATE, timeout=90,
+        env=dict(PATH="/usr/bin:/bin", HOME="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+                 GIT_CONFIG_GLOBAL="/dev/null", GIT_TERMINAL_PROMPT="0",
+                 GIT_ALLOW_PROTOCOL=GIT_PROTOCOL))
 
 
 def head():
@@ -94,22 +93,38 @@ def head():
     return sha
 
 
-def candidate(sha):
+def candidate(sha, *, state=None):
+    state = state or STATE
+
+    def local_git(*args):
+        return git(*args, state=state)
+
     repo = "--git-dir=repo.git"
-    if not (STATE / "repo.git").exists():
+    if not (state / "repo.git").exists():
         algorithm = "sha256" if len(sha) == 64 else "sha1"
-        git("init", "--bare", "-q", "--object-format=" + algorithm, "repo.git")
-    cached = git(repo, "branch", "--list", "main", "--format=%(objectname)").strip()
+        local_git("init", "--bare", "-q", "--object-format=" + algorithm, "repo.git")
+    cached = local_git(repo, "branch", "--list", "main", "--format=%(objectname)").strip()
     if cached != sha.encode():
-        git(repo, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
-            "--depth=1", REPO, "+" + MAIN + ":" + MAIN)
-    if git(repo, "rev-parse", MAIN).decode().strip() != sha:
+        local_git(repo, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
+                  "--depth=1", REPO, "+" + MAIN + ":" + MAIN)
+    if local_git(repo, "rev-parse", MAIN).decode().strip() != sha:
         raise RuntimeError("A main mudou. Aguardando a próxima verificação.")
-    manifest = git(repo, "show", sha + ":Cargo.toml").decode()
+    manifest = local_git(repo, "show", sha + ":Cargo.toml").decode()
     package = tomllib.loads(manifest)["package"]
     if package["name"] != "maracuja":
         raise RuntimeError("Projeto inesperado.")
     return package["version"]
+
+
+def probe():
+    # Always fetch into a disposable repository. Never build, activate or alter the live cache.
+    sha = head()
+    with tempfile.TemporaryDirectory() as tmp:
+        version = candidate(sha, state=Path(tmp))
+    if head() != sha:
+        raise RuntimeError("A main mudou durante a verificação.")
+    print(f"HTTPS OK {sha} {version}")
+    return sha, version
 
 
 def stable(version):
@@ -258,21 +273,12 @@ def check():
 def install():
     if not sys.stdin.isatty() or os.uname().machine != "x86_64":
         raise SystemExit("Use um terminal privado na VPS x86_64.")
-    for tool in ("git", "ssh", "ssh-keygen", "cc", "curl", "tar", "systemd-run"):
+    for tool in ("git", "cc", "curl", "tar", "systemd-run"):
         if not shutil.which(tool):
             raise SystemExit("Dependência ausente: " + tool)
     current()
     STATE.mkdir(mode=0o700, exist_ok=True)
-    replace(STATE / "known_hosts", HOST_KEY)
-    key = ETC / "update_ed25519"
-    if not key.exists():
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "",
-                        "-C", "maracuja-vps", "-f", str(key)], check=True)
-    print("Cadastre esta chave pública em https://github.com/seatrunk/maracuja/settings/keys/new")
-    print("Título sugerido: maracuja-vps. Deixe Allow write access desmarcado.")
-    print(key.with_suffix(".pub").read_text())
-    input("Depois de salvar no GitHub, pressione Enter para testar e ativar. ")
-    print("Acesso à main confirmado em", head()[:12])
+    probe()
     replace(BIN.parent / "auto_update.py", Path(__file__).read_bytes())
     replace(UNITS / "maracuja-update.service", SERVICE, 0o644)
     replace(UNITS / "maracuja-update.timer", TIMER, 0o644)
@@ -287,7 +293,7 @@ def interrupted(*_):
 
 
 if __name__ == "__main__":
-    if os.geteuid() or sys.argv[1:] not in (["install"], ["check"]):
+    if os.geteuid() or sys.argv[1:] not in (["install"], ["check"], ["probe"]):
         raise SystemExit("Execute sudo python3 -I auto_update.py install")
     os.umask(0o077)
     os.chdir("/")
@@ -295,6 +301,8 @@ if __name__ == "__main__":
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if sys.argv[1] == "install":
             install()
+        elif sys.argv[1] == "probe":
+            probe()
         else:
             signal.signal(signal.SIGTERM, interrupted)
             check()
